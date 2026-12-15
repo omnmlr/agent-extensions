@@ -1,5 +1,6 @@
 """Compare externally specified requirements to immutable-in-memory artifact snapshots."""
 
+from collections.abc import Iterable, Iterator
 from hashlib import sha256
 from pathlib import Path
 
@@ -34,33 +35,61 @@ def validate_check(item: dict) -> None:
             require(not isinstance(item["equals"], (dict, list)), "equals must be a JSON scalar")
 
 
-def evaluate(check: dict, data: bytes, digest: str) -> tuple[str, str]:
-    if "sha256" in check and digest != check["sha256"]:
-        return "fail", "digest_mismatch"
-    if "at" in check:
-        if len(data) > MIB:
-            return "unknown", "json_limit"
-        try:
-            value = strict_json(data)
-        except InputError:
-            return "fail", "invalid_json"
-        for key in check["at"]:
-            if isinstance(value, dict) and key in value:
-                value = value[key]
-            elif isinstance(value, list) and type(key) is int and key < len(value):
-                value = value[key]
-            else:
-                return "fail", "missing_field"
-        if "array_length" in check:
-            if not isinstance(value, list):
-                return "fail", "not_array"
-            if len(value) != check["array_length"]:
-                return "fail", "array_length_mismatch"
-            return "pass", "matched"
+def _assert_json(check: dict, value: object) -> tuple[str, str]:
+    for key in check["at"]:
+        if isinstance(value, dict) and key in value:
+            value = value[key]
+        elif isinstance(value, list) and type(key) is int and key < len(value):
+            value = value[key]
+        else:
+            return "fail", "missing_field"
+    if "array_length" in check:
+        if not isinstance(value, list):
+            return "fail", "not_array"
+        if len(value) != check["array_length"]:
+            return "fail", "array_length_mismatch"
+    else:
         expected = check["equals"]
         if type(value) is not type(expected) or value != expected:
             return "fail", "value_mismatch"
     return "pass", "matched"
+
+
+def _decode(data: bytes) -> tuple[object, tuple[str, str] | None]:
+    if len(data) > MIB:
+        return None, ("unknown", "json_limit")
+    try:
+        return strict_json(data), None
+    except InputError:
+        return None, ("fail", "invalid_json")
+
+
+def _without_json(check: dict, digest: str) -> tuple[str, str] | None:
+    if "sha256" in check and digest != check["sha256"]:
+        return "fail", "digest_mismatch"
+    return None if "at" in check else ("pass", "matched")
+
+
+def evaluate(check: dict, data: bytes, digest: str) -> tuple[str, str]:
+    result = _without_json(check, digest)
+    if result is not None:
+        return result
+    value, problem = _decode(data)
+    return problem if problem is not None else _assert_json(check, value)
+
+
+def _verdicts(checks: Iterable[dict], data: bytes, digest: str) -> Iterator[tuple[str, str]]:
+    """Reuse JSON only within this exact snapshot and only after the check's hash gate."""
+    decoded = None
+    for check in checks:
+        result = _without_json(check, digest)
+        if result is not None:
+            yield result
+        else:
+            if decoded is None:
+                decoded = _decode(data)
+            value, problem = decoded
+            yield problem if problem is not None else _assert_json(check, value)
 
 
 def verify(manifest: Path, root: Path, pin: str | None = None) -> dict:
@@ -91,8 +120,13 @@ def verify(manifest: Path, root: Path, pin: str | None = None) -> dict:
             continue
         allowance -= len(data)
         artifact_hash = sha256(data).hexdigest()
-        for item in items:
+        if len(items) == 1:
+            item = items[0]
             results[item["id"]] = evaluate(item, data, artifact_hash)
+        else:
+            for item, verdict in zip(items, _verdicts(items, data, artifact_hash), strict=True):
+                results[item["id"]] = verdict
+        del data
     rows = [{"id": item["id"], "verdict": results[item["id"]][0],
              "reason": results[item["id"]][1]} for item in checks]
     states = {row["verdict"] for row in rows}
