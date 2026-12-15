@@ -1,0 +1,166 @@
+# REVIEW ONLY: deliberately not registered in .github/workflows.
+# A later authorized operator can activate this exact file on the one named
+# branch only. Do not merge it, use pull_request_target, or change default CI.
+name: One-PR Windows isolation fixture proof
+
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+    paths:
+      - '.github/workflows/ae-isolation-proof-7e91ab.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  first-party-benign-fixture:
+    if: >-
+      ${{
+        github.event_name == 'pull_request' &&
+        github.event.action == 'opened' &&
+        github.run_attempt == 1 &&
+        github.repository == 'omnmlr/agent-extensions' &&
+        github.event.repository.visibility == 'public' &&
+        github.event.pull_request.draft == true &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.head.repo.id == github.event.repository.id &&
+        github.event.pull_request.base.repo.full_name == github.repository &&
+        github.event.pull_request.base.ref == 'main' &&
+        github.event.pull_request.head.ref == 'ci/windows-isolation-once-20261215-d0db2ebb-7e91ab'
+      }}
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Recheck the exact first-party draft event before checkout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $event = Get-Content -Raw -LiteralPath $env:GITHUB_EVENT_PATH | ConvertFrom-Json
+          $pr = $event.pull_request
+          if ($env:GITHUB_REPOSITORY -cne 'omnmlr/agent-extensions' -or
+              $env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $event.action -cne 'opened' -or $event.repository.visibility -cne 'public' -or
+              $event.repository.full_name -cne 'omnmlr/agent-extensions' -or
+              $pr.draft -ne $true -or $pr.head.repo.full_name -cne 'omnmlr/agent-extensions' -or
+              $pr.base.repo.full_name -cne 'omnmlr/agent-extensions' -or
+              $pr.head.repo.id -ne $event.repository.id -or
+              $pr.base.repo.id -ne $event.repository.id -or $pr.base.ref -cne 'main' -or
+              $pr.head.ref -cne 'ci/windows-isolation-once-20261215-d0db2ebb-7e91ab' -or
+              $pr.head.sha -cnotmatch '^[0-9a-f]{40}$') {
+            throw 'Blocked: expected the single reviewed first-party draft branch.'
+          }
+      - name: Check out only the fixed source from the verified head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_LFS_SKIP_SMUDGE: '1'
+        with:
+          repository: omnmlr/agent-extensions
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: ae-reviewed-source
+          fetch-depth: 1
+          sparse-checkout: /scripts/native/windows_isolation_preflight.c
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+          lfs: false
+          submodules: false
+          set-safe-directory: false
+      - name: Verify source bytes, use the preinstalled SDK, run only the fixed fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          if ($PSVersionTable.PSVersion -lt [version]'7.4') {
+            throw 'Blocked: native stdout must support byte-preserving redirection.'
+          }
+          $event = Get-Content -Raw -LiteralPath $env:GITHUB_EVENT_PATH | ConvertFrom-Json
+          $head = $event.pull_request.head.sha
+          if ($head -cnotmatch '^[0-9a-f]{40}$') { throw 'Blocked: invalid event head.' }
+          $checkout = Join-Path $env:GITHUB_WORKSPACE 'ae-reviewed-source'
+          $git = (Get-Command git.exe -CommandType Application -ErrorAction Stop).Source
+          $resolved = & $git -C $checkout rev-parse --verify HEAD 2>$null
+          if ($LASTEXITCODE -ne 0 -or $resolved -cne $head) {
+            throw 'Blocked: checkout did not match the reviewed event head.'
+          }
+          $blob = $head + ':scripts/native/windows_isolation_preflight.c'
+          $size = & $git -C $checkout cat-file -s $blob 2>$null
+          if ($LASTEXITCODE -ne 0 -or $size -cne '21271') {
+            throw 'Blocked: unexpected fixed source size.'
+          }
+          $box = Join-Path $env:RUNNER_TEMP ('ae-fixed-fixture-' + [Guid]::NewGuid().ToString('N'))
+          New-Item -Path $box -ItemType Directory | Out-Null
+          $files = @('fixture.c', 'build.cmd', 'fixture.obj', 'fixture.exe')
+          Push-Location $box
+          try {
+            # Use original blob bytes, not an autocrlf-translated working file.
+            & $git -C $checkout cat-file blob $blob 2>$null > fixture.c
+            $blobExit = $LASTEXITCODE
+            if ($blobExit -ne 0 -or (Get-FileHash -LiteralPath fixture.c -Algorithm SHA256).Hash.ToLowerInvariant() -cne
+                'd0db2ebb83857cfeaa6932906d3d9f95132d2a86545286b45468844e408bfb8d') {
+              throw 'Blocked: the fixture source does not match the reviewed SHA-256.'
+            }
+            $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+            if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) { throw 'Blocked: MSVC locator unavailable.' }
+            $install = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+            if ($LASTEXITCODE -ne 0 -or $install -isnot [string] -or -not $install) {
+              throw 'Blocked: the preinstalled x64 toolchain could not be identified.'
+            }
+            $dev = Join-Path $install 'Common7\Tools\VsDevCmd.bat'
+            if (-not (Test-Path -LiteralPath $dev -PathType Leaf)) { throw 'Blocked: developer prompt unavailable.' }
+            $env:AE_LOCAL_VSDEV = $dev
+            @'
+          @echo off
+          call "%AE_LOCAL_VSDEV%" -arch=x64 -host_arch=x64 >nul
+          if errorlevel 1 exit /b 2
+          cl.exe /nologo /std:c17 /W4 /WX /utf-8 /TC /Fo:fixture.obj /Fe:fixture.exe fixture.c
+          exit /b %errorlevel%
+          '@ | Set-Content -LiteralPath 'build.cmd' -Encoding ascii
+            & $env:ComSpec /d /c build.cmd *> $null
+            $build = $LASTEXITCODE
+            if ($build -ne 0 -or -not (Test-Path -LiteralPath 'fixture.exe' -PathType Leaf)) {
+              throw 'Blocked: the fixed fixture did not compile with the runner SDK.'
+            }
+            $raw = & .\fixture.exe --disposable-github-runner 2>$null
+            $code = $LASTEXITCODE
+            if ($raw -isnot [string] -or $raw.Length -gt 400) {
+              throw 'Blocked: fixture did not return one bounded receipt.'
+            }
+            $receipt = $raw | ConvertFrom-Json -AsHashtable
+            if ($receipt -isnot [System.Collections.IDictionary]) {
+              throw 'Blocked: fixture receipt is not an object.'
+            }
+            if ($code -ne 0 -or $receipt.status -cne 'passed') {
+              $stage = 'unknown'
+              if ($receipt.stage -is [string] -and $receipt.stage -cmatch '^[a-z-]{1,40}$') { $stage = $receipt.stage }
+              $clean = $receipt.cleanup -eq $true
+              Write-Output ('{"status":"blocked","stage":"' + $stage + '","cleanup":' + ([string]$clean).ToLowerInvariant() + '}')
+              throw 'Blocked: native containment not qualified. Do not run clients.'
+            }
+            foreach ($flag in @('fixture_only', 'cleanup', 'zero_capabilities')) {
+              if ($receipt[$flag] -isnot [bool] -or -not $receipt[$flag]) {
+                throw 'Blocked: incomplete benign-fixture boolean evidence.'
+              }
+            }
+            foreach ($field in @('positive_loopback_controls', 'isolated_stdio_receipts')) {
+              $count = $receipt[$field]
+              if (($count -isnot [long] -and $count -isnot [int]) -or $count -ne 2) {
+                throw 'Blocked: incomplete benign-fixture count evidence.'
+              }
+            }
+            if ($receipt.remote_probe -isnot [bool] -or $receipt.remote_probe -ne $false -or
+                $receipt.loopback_probe_denied -isnot [System.Collections.IList] -or
+                ($receipt.loopback_probe_denied -join ',') -cne 'ipv4,ipv6') {
+              throw 'Blocked: incomplete benign-fixture loopback evidence.'
+            }
+          } finally {
+            Remove-Item Env:\AE_LOCAL_VSDEV -ErrorAction SilentlyContinue
+            Pop-Location
+            foreach ($name in $files) {
+              $local = Join-Path $box $name
+              if (Test-Path -LiteralPath $local -PathType Leaf) { Remove-Item -LiteralPath $local }
+            }
+            if (Get-ChildItem -LiteralPath $box -Force) { throw 'Blocked: unexpected owned temporary contents.' }
+            Remove-Item -LiteralPath $box
+          }
+          Write-Output '{"status":"passed","fixture_only":true,"stdio_receipts":2,"loopback_denied":["ipv4","ipv6"],"remote_probe":false,"cleanup":true}'
