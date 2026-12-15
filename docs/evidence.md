@@ -158,3 +158,37 @@ See [provenance checks and the refusal example](research/detection-provenance.md
 before using someone else's repeated runs as a measurement baseline.
 
 Exit codes: **0** completed without an adverse signal; **1** definite failure, over-budget observation or observed regression; **2** invalid, unknown, incomparable or insufficient data. A mixed batch with any unknown uses **2** and reports separate counts. Preserve reports yourself; these commands store no history or telemetry.
+
+### Check sensitivity before collecting data
+
+A small benchmark can report no signal even when repeated tasks really do
+change. Before collecting outcomes, run a few plausible scenarios:
+
+```sh
+agent-extensions detect-plan --tasks 100 --changed 20 --worse-percent 75 --repetitions 3
+```
+
+This does not run models or read results. It **conditions** on exactly 20 of
+100 matched tasks changing in total pass count, with independent directions
+and a hypothetical 75% chance that each changed task worsens. The sign gate
+alone trips toward deterioration in 61.7% of that scenario. The full alert
+also needs a drop of at least five percentage points across **all** trials.
+With three repeats, the size of each change is unknown: depending on those
+sizes, the full-alert probability spans 2.4%–61.7%. Each bound is reachable
+under an extreme magnitude model, not a confidence interval. With one repeat,
+each change has unit size and the bounds coincide.
+
+If there are m changed tasks, k of which worsen, and r repeats per task, the
+net number of lost passes is between k − r(m − k) and rk − (m − k). The command
+computes the exact binomial tail for the required count of worsening tasks,
+rounding only the displayed probabilities. Any probability rounded to zero or
+one from an interior value is named in `rounded_to_probability_endpoint`. A
+null threshold means no count could satisfy that gate in this scenario.
+Conditional sign testing is
+standard; see [Fay and Lumbard on matched pairs](https://pmc.ncbi.nlm.nih.gov/articles/PMC9447366/).
+Use `--planned-comparisons` as you would for the eventual fixed comparison
+family. Try ranges from an independent pilot for the hypothetical change count
+and whole-number worsening percentage, not the outcomes you are testing. The
+five-point rule is a threshold for the observed drop, not a confidence bound
+on effect size. This command does not estimate the assumptions, account for
+correlated tasks, or establish actual statistical power for a model or drift.
