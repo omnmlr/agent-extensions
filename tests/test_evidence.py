@@ -172,6 +172,97 @@ class VerificationTests(TempCase):
         self.assertEqual((result["exit_code"], result["verdict"]), (0, "pass"))
         self.assertEqual([c["verdict"] for c in result["checks"]], ["pass", "pass"])
 
+    def test_receipt_identifies_exact_bytes_without_rereading(self):
+        first = b'{"answer":[true]}'
+        second = b'three'
+        paths = (("alpha.json", first), ("beta.txt", second))
+        b_digest = sha256(second).hexdigest()
+        manifest = self.write({"schema": "ae.verify.v1", "checks": [
+            {"file": "beta.txt", "id": "raw", "sha256": b_digest},
+            self.rule(file="alpha.json"),
+            {"file": "alpha.json", "id": "array", "at": ["answer"], "array_length": 1},
+        ]})
+        spec = json.loads(manifest.read_bytes())
+        pin = sha256(manifest.read_bytes()).hexdigest()
+        alias = self.root / "another-export"
+        alias.mkdir()
+        for name, data in paths:
+            (self.root / name).write_bytes(data)
+            (alias / name).write_bytes(data)
+        original = cli("verify", manifest, "--root", self.root, "--pin", pin)
+        with patch("agent_extensions.evidence.verification.read_file", wraps=_input.read_file) as reads:
+            report = verify(manifest, self.root, pin, evidence_digest=True)
+        observed_paths = [call.args[0] for call in reads.call_args_list]
+        self.assertEqual(observed_paths, [manifest, Path("beta.txt"), Path("alpha.json")])
+        receipt = report.pop("evidence")
+        expected = sha256(b"ae.verify.artifacts.v1\0alpha.json\0" + sha256(first).digest() +
+                          b"beta.txt\0" + sha256(second).digest()).hexdigest()
+        self.assertEqual(receipt, {"scheme": "ae.verify.artifacts.v1", "coverage": "complete",
+                                  "sha256": expected, "expected": 2, "read": 2,
+                                  "not_found": 0, "unavailable": 0})
+        self.assertEqual(report, original)
+        self.assertEqual(report["exit_code"], 0)
+        self.assertEqual(cli("verify", manifest, "--root", alias, "--pin", pin,
+                             "--evidence-digest")["evidence"], receipt)
+        with (alias / "alpha.json").open("ab") as target:
+            target.write(b" ")
+        changed = cli("verify", manifest, "--root", alias, "--pin", pin, "--evidence-digest")
+        self.assertNotEqual(changed.pop("evidence")["sha256"], expected)
+        self.assertEqual(changed, original)
+        # The absolute root does not identify the snapshot; a selected logical name does.
+        (alias / "alpha.json").write_bytes(first)
+        (alias / "alpha.json").rename(alias / "renamed.json")
+        for check in spec["checks"][1:]:
+            check["file"] = "renamed.json"
+        self.write(spec)
+        renamed = cli("verify", manifest, "--root", alias, "--evidence-digest")
+        self.assertEqual(renamed["exit_code"], 0)
+        self.assertNotEqual(renamed["evidence"]["sha256"], expected)
+
+    def test_receipt_marks_missing_and_unavailable_without_partial_digest(self):
+        manifest = self.write({"schema": "ae.verify.v1", "checks": [
+            self.rule(),
+            self.rule(file="absent.json", id="missing"),
+            self.rule(file="folder.json", id="not-regular"),
+        ]})
+        self.write({"answer": [True]}, "record.json")
+        (self.root / "folder.json").mkdir()
+        result = cli("verify", manifest, "--root", self.root, "--evidence-digest")
+        self.assertEqual(result["exit_code"], 2)
+        self.assertEqual(result["evidence"], {
+            "scheme": "ae.verify.artifacts.v1", "coverage": "partial", "sha256": None,
+            "expected": 3, "read": 1, "not_found": 1, "unavailable": 1,
+        })
+        self.assertNotIn("absent.json", json.dumps(result))
+        self.assertNotIn("folder.json", json.dumps(result))
+        self.assertNotIn(json.dumps(str(self.root))[1:-1], json.dumps(result))
+        missing_root = self.root / "absent-root"
+        result = cli("verify", manifest, "--root", missing_root, "--evidence-digest")
+        self.assertEqual(result["exit_code"], 2)
+        self.assertEqual(result["evidence"], {
+            "scheme": "ae.verify.artifacts.v1", "coverage": "none", "sha256": None,
+            "expected": 3, "read": 0, "not_found": 0, "unavailable": 3,
+        })
+
+    def test_receipt_respects_byte_limits_and_does_not_replace_verdict(self):
+        a = self.write("good", "a.bin")
+        b = self.write("bad", "b.bin")
+        manifest = self.write({"schema": "ae.verify.v1", "checks": [
+            {"file": a.name, "id": "a", "sha256": sha256(b"good").hexdigest()},
+            {"file": b.name, "id": "b", "sha256": sha256(b"ok").hexdigest()},
+        ]})
+        with patch("agent_extensions.evidence.verification._MAX_TOTAL", 4):
+            partial = verify(manifest, self.root, evidence_digest=True)
+        self.assertEqual((partial["verdict"], partial["exit_code"]), ("unknown", 2))
+        self.assertEqual(partial["evidence"], {
+            "scheme": "ae.verify.artifacts.v1", "coverage": "partial", "sha256": None,
+            "expected": 2, "read": 1, "not_found": 0, "unavailable": 1,
+        })
+        full = verify(manifest, self.root, evidence_digest=True)
+        self.assertEqual((full["verdict"], full["exit_code"]), ("fail", 1))
+        self.assertEqual(full["evidence"]["coverage"], "complete")
+        self.assertEqual(len(full["evidence"]["sha256"]), 64)
+
     def test_rejected_root_is_unknown_and_only_manifest_is_opened(self):
         manifest = self.write({"schema": "ae.verify.v1", "checks": [self.rule()]})
         with (

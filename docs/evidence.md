@@ -17,6 +17,43 @@ Write the acceptance manifest **before** generation. Keep it outside the agent's
 - Use a dedicated, stable, local directory of **non-sensitive** exports. Regular files only; artifact names start with an ASCII letter or digit and contain only those, dots, hyphens and underscores. No traversal, hidden paths, artifact links, FIFOs or device names. On systems without directory-relative opens, do not let another process change the tree during verification. The manifest and checks must be trusted, not generated commands from a model. The 1 MiB manifest has an 8 MiB per-file, 1 MiB JSON and 32 MiB total artifact read limit.
 - On Windows, file identity and comparable metadata are checked before reading, then both change snapshots are taken from the same open file descriptor. Cross-API `st_ctime_ns` is not a stable equality check ([CPython #157671](https://github.com/python/cpython/issues/157671)). These checks detect observable changes; they are not filesystem locking.
 
+### Bind a receipt to the bytes inspected
+
+By default, two different artifacts can produce identical verification results
+if the checked fields agree. If you intend to compare or explicitly approve
+sharing one selected snapshot, add `--evidence-digest`:
+
+```sh
+agent-extensions verify requirements.json --root inspected-exports --pin "$REVIEWED_REQUIREMENTS_SHA256" --evidence-digest
+```
+
+The optional `evidence` field counts distinct **exact manifest filenames**,
+not distinct physical files. Multiple checks on one basename still use one
+read under the same limits. `not_found` means the initial artifact lookup
+reported no such file; `unavailable` covers other unreadable, unsafe or
+over-limit inputs, including a root rejected during validation. These counts
+describe the observed lookup, not proof
+that files do not exist. There is no digest if coverage is partial or none.
+Complete coverage says bytes were read, **not** that assertions passed; check
+the verdict, CLI exit status and manifest pin separately.
+
+Under scheme `ae.verify.artifacts.v1`, the digest uses the same bytes that
+the verifier checked. It is SHA-256 of the ASCII scheme plus a NUL, followed
+by each ASCII basename in sorted order, a NUL and that artifact's 32-byte
+SHA-256. A different absolute root with the same selected names and bytes
+gets the same digest; renaming a selected artifact or changing unchecked
+bytes changes it. The receipt adds no absolute paths, basenames, raw file
+errors, values or per-file digests. Still, an aggregate digest can identify
+known files or expose low-entropy content by matching guesses; use
+non-sensitive exports and share only with explicit approval. There is no
+upload or remote logging by this command.
+
+A receipt is not a trusted timestamp, an atomic directory snapshot or signed
+proof that an agent ran a test. A stale export can pass the same checks. If
+the intended run or source revision matters, add that known external value
+to a separately prepared, pinned manifest and collect each run in a fresh
+directory; even that only checks what the selected exports say.
+
 ### Check the list, not just the stated count
 
 Two matching entries and a `count` field of 2 do not rule out a third, failing

@@ -4,12 +4,13 @@ from collections.abc import Iterable, Iterator
 from hashlib import sha256
 from pathlib import Path
 
-from ._input import InputError, LABEL, MIB, SHA256, matches, read_file, require, strict_json
+from ._input import ArtifactNotFound, InputError, LABEL, MIB, SHA256, matches, read_file, require, strict_json
 
 _MAX_ARTIFACT = 8 * MIB
 _MAX_TOTAL = 32 * MIB
 # Even [0,0,...] takes 2n + 1 bytes for n > 0.
 _MAX_ARRAY_LENGTH = (MIB - 1) // 2
+_ARTIFACT_SCHEME = "ae.verify.artifacts.v1"
 
 
 def validate_check(item: dict) -> None:
@@ -92,7 +93,23 @@ def _verdicts(checks: Iterable[dict], data: bytes, digest: str) -> Iterator[tupl
             yield problem if problem is not None else _assert_json(check, value)
 
 
-def verify(manifest: Path, root: Path, pin: str | None = None) -> dict:
+def _artifact_receipt(hashes: dict[str, str], expected: int, not_found: int) -> dict:
+    observed = len(hashes)
+    complete = observed == expected
+    digest = None
+    if complete:
+        aggregate = sha256(_ARTIFACT_SCHEME.encode("ascii") + b"\0")
+        for name, fingerprint in sorted(hashes.items()):
+            # Portable flat ASCII name, then an unambiguous separator and fixed-width hash.
+            aggregate.update(name.encode("ascii") + b"\0" + bytes.fromhex(fingerprint))
+        digest = aggregate.hexdigest()
+    return {"scheme": _ARTIFACT_SCHEME, "sha256": digest,
+            "coverage": "complete" if complete else "partial" if observed else "none",
+            "expected": expected, "read": observed, "not_found": not_found,
+            "unavailable": expected - observed - not_found}
+
+
+def verify(manifest: Path, root: Path, pin: str | None = None, *, evidence_digest: bool = False) -> dict:
     """No commands, remote operations, directory traversal or other executable checks."""
     raw = read_file(manifest, MIB)
     digest = sha256(raw).hexdigest()
@@ -110,16 +127,22 @@ def verify(manifest: Path, root: Path, pin: str | None = None) -> dict:
     require(len({item["id"] for item in checks}) == len(checks), "duplicate check id")
 
     results = {}
+    hashes = {} if evidence_digest else None
+    not_found = 0
     allowance = _MAX_TOTAL
     for name, items in by_file.items():
         try:
             data = read_file(Path(name), min(_MAX_ARTIFACT, allowance), root=root)
-        except InputError:
+        except InputError as error:
+            if hashes is not None and isinstance(error, ArtifactNotFound):
+                not_found += 1
             for item in items:
                 results[item["id"]] = ("unknown", "unavailable_or_unsafe")
             continue
         allowance -= len(data)
         artifact_hash = sha256(data).hexdigest()
+        if hashes is not None:
+            hashes[name] = artifact_hash
         if len(items) == 1:
             item = items[0]
             results[item["id"]] = evaluate(item, data, artifact_hash)
@@ -131,5 +154,8 @@ def verify(manifest: Path, root: Path, pin: str | None = None) -> dict:
              "reason": results[item["id"]][1]} for item in checks]
     states = {row["verdict"] for row in rows}
     verdict = "fail" if "fail" in states else "unknown" if "unknown" in states else "pass"
-    return {"verdict": verdict, "checks": rows, "manifest_sha256": digest,
-            "manifest_pinned": pin is not None, "exit_code": {"pass": 0, "fail": 1, "unknown": 2}[verdict]}
+    result = {"verdict": verdict, "checks": rows, "manifest_sha256": digest,
+              "manifest_pinned": pin is not None, "exit_code": {"pass": 0, "fail": 1, "unknown": 2}[verdict]}
+    if hashes is not None:
+        result["evidence"] = _artifact_receipt(hashes, len(by_file), not_found)
+    return result

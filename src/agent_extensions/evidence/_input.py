@@ -18,6 +18,10 @@ class InputError(ValueError):
     """Safe to display. Never interpolate arbitrary input or OS errors."""
 
 
+class ArtifactNotFound(InputError):
+    """Initial metadata lookup of the selected artifact reported it missing."""
+
+
 def require(condition: object, message: str) -> None:
     if not condition:
         raise InputError(message)
@@ -70,7 +74,12 @@ def _matches_open(before: os.stat_result, opened: os.stat_result) -> bool:
 
 
 def _read_at(path: Path, limit: int, directory: int | None, artifact: bool) -> bytes:
-    before = os.stat(path, dir_fd=directory, follow_symlinks=False)
+    try:
+        before = os.stat(path, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        if artifact:
+            raise ArtifactNotFound("file missing or inaccessible") from None
+        raise
     require(_local(before) and stat.S_ISREG(before.st_mode), "expected a regular non-link file")
     if artifact:
         require(before.st_nlink == 1, "artifact hardlinks are not allowed")

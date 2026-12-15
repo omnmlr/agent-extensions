@@ -25,7 +25,11 @@ def register(subparsers):
     check.add_argument("manifest", type=_path_argument)
     check.add_argument("--root", required=True, type=_path_argument, help="Dedicated flat artifact directory")
     check.add_argument("--pin", help="Expected SHA-256 of trusted manifest bytes")
-    check.set_defaults(handler=lambda args: verify(args.manifest, args.root, args.pin))
+    check.add_argument("--evidence-digest", action="store_true",
+                       help="Opt in to an aggregate snapshot digest; share only with explicit approval")
+    check.set_defaults(handler=lambda args: verify(
+        args.manifest, args.root, args.pin, evidence_digest=args.evidence_digest,
+    ))
 
     count = subparsers.add_parser("usage", help="Summarize one explicitly exported CLI JSONL log")
     count.add_argument("log", type=_path_argument)
