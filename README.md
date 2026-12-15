@@ -92,7 +92,7 @@ as the CLI.
 | [Collaboration](docs/runtime.md) | `runtime delegate`, `claim`, `submit`, `review` | Workers must participate. A label is not proof of identity. |
 | [Verification](docs/evidence.md) | `verify` a file digest, typed JSON value or array length against a manifest | Agreement with supplied criteria does not establish their correctness. |
 | [Observability](docs/evidence.md) | `usage`, `benchmark`, `detect` on supplied records; `detect-plan` for offline scenarios | A measured difference does not reveal why a model changed. |
-| [Interoperability](docs/adapters.md) | `capabilities`, `doctor`, `enable`, `repair`, `connect` | Finding a binary does not prove login or host compatibility. |
+| [Interoperability](docs/adapters.md) | `capabilities`, `doctor`, `enable`, `repair`, `connect`, `inspect-skill` | Local inspection is not native host qualification. |
 | [Perception](docs/perception.md) | `perception inspect`, `watch`, `listen`, `compare` on local media | Requires FFmpeg and ffprobe. Timestamped samples and levels are not transcription or continuous video understanding. |
 
 Use `agent-extensions capabilities --extensions` for a [static JSON catalog](docs/agent-assisted-install.md#discover-extension-options-before-choosing-skills).

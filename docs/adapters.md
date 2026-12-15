@@ -184,6 +184,54 @@ agent-extensions uninstall --agent codex --extension memory
   Remove any manually installed MCP entry in the host separately before
   uninstalling the package with `python -m pip uninstall agent-extensions`.
 
+## Inspect a Skill before considering installation
+
+The optional local check accepts one named file, not a directory:
+
+```sh
+agent-extensions inspect-skill ./table-recap/SKILL.md
+```
+
+It reads a bounded prefix of an ordinary local file and stops at a
+recognized closing separator. If the separator is missing, the prefix can
+include body-like bytes, but the check never assesses or displays the
+Markdown body. It does not look at companion files, scan directories,
+change state or settings, call a host, or execute the skill. Result codes
+and line numbers do not reproduce file contents. Select an unchanged
+regular file (not an alias, share, symlink, junction or hardlink).
+
+This is a dependency-free **metadata triage**, not a YAML parser or whole
+skill validator. It accepts an exact opening and closing separator, LF or
+CRLF, a small set of known keys, and simple single-line strings (plain or
+quoted without escapes). The supported nested map is limited to common
+author/version/short-description fields and the OpenCode catalog marker.
+Complex YAML, unknown fields or ambiguous scalars produce
+`not_assessed`, even when another tool accepts them. Limits are a 256 KiB
+file, an 8 KiB header, and 64 header lines. Exit 0 means the restricted
+subset was observed, 1 means a mismatch against this command's common
+profile (not a native host rejection), and 2 means not assessed. None
+means that a skill is safe to install.
+
+- The common checks cover an ASCII portable slug, the selected parent name,
+  and description and compatibility lengths. Declarations about licenses,
+  compatibility or tools do not establish actual obligations, dependencies,
+  or permission.
+- Claude Code markers are reported as declarations. For Codex, invocation
+  policy in the separate `agents/openai.yaml` remains uninspected.
+- OpenCode v2's catalog marker takes precedence over its Claude-style
+  alias. Catalog suppression is not a permission boundary. OpenCode v1
+  does not use these markers to establish that the skill is explicit-only.
+
+See the [Agent Skills specification](https://agentskills.io/specification),
+[Claude Code fields](https://code.claude.com/docs/en/skills#frontmatter-reference),
+[Codex skill metadata](https://developers.openai.com/codex/skills/), and
+[OpenCode v2](https://opencode.ai/docs/skills/#frontmatter) and
+[v1](https://opencode.ai/v1/docs/skills/#write-frontmatter). For wider
+format validation use the separate reference validator on content you are
+authorized to inspect. Review the full selected skill, its companions and
+the actual readers before any installation. This command does not change
+any installation policy.
+
 ## Require the same preview before writing
 
 If review and apply are separate actions, add `--plan-digest` to an eligible
