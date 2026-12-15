@@ -201,15 +201,61 @@ including manual claims. Switching to a smaller cap does not revoke existing wor
 The limits are enforced at claim time across processes. They change work
 scheduling, not model inference, reasoning, quota or token price. Faster
 dispatch is not a promise of faster completion. See
-[the local benchmark](../benchmarks/runtime_profiles.py). It times four
-independent 4 MiB digest checks under each profile and a direct sequential
-baseline, rotates order across four repetitions and reports every trial.
-Setup and enqueue are excluded. The direct baseline reads each file once;
-queued modes also re-read accepted digests for freshness, so the difference
-is not just thread or dispatch overhead. Run
-`PYTHONPATH=src python benchmarks/runtime_profiles.py` from the source tree.
-This measures a local scheduler on cached files, not AI quality, token consumption
-or provider cost.
+[the local benchmark](../benchmarks/runtime_profiles.py). It runs the same
+four 4 MiB SHA-256 checks as independent jobs or a strict prerequisite chain.
+Five paired rounds rotate the methods and alternate the graph order. Each
+queue run includes a final freshness reread; both direct controls use the same
+file checker but no SQLite, graph enforcement, or leases. The two-pass control
+matches the number of file checks; the one-pass control does not. Timers
+exclude setup, enqueue, trace readout and a separate `close` operation. The
+report includes per-trial timing, peak outstanding job leases, dispatch
+offsets and gaps, the exact matched SHA-256 outputs and read counts. A lease
+cap is not a promise of simultaneous execution or a speedup.
+
+```sh
+PYTHONPATH=src python benchmarks/runtime_profiles.py
+PYTHONPATH=src python -m unittest discover -s tests -p test_runtime.py -k live_faster_to_slower
+```
+
+Example: Linux x86-64, Python 3.12.16, SQLite 3.55.0, five paired rounds.
+Numbers are median wall time in milliseconds. Across 50 runs all 200 primary
+checks agreed; the 30 queued runs each rechecked all four files, with no stale
+result. The 10 direct two-pass runs also reread all four files.
+
+| Mode | Independent | Chain | Peak outstanding leases observed (independent / chain) |
+| --- | ---: | ---: | --- |
+| Direct one pass | 10.080 | 10.338 | Not applicable |
+| Direct two passes | 19.539 | 19.215 | Not applicable |
+| Slower | 6,025.879 | 6,028.298 | 1 / 1 |
+| Normal | 775.321 | 775.375 | 1 / 1 |
+| Faster | 47.334 | 48.015 | 2–4 / 1 |
+
+Normal's 250 ms spacing and slower's 2 s spacing dominated these small
+checks. Faster admitted several independent jobs but only one chain job at
+a time. The median within-pair faster chain difference was **+0.040 ms**;
+individual differences went both ways. This does not establish a reliable
+parallel speedup. The comparison is descriptive, using cached synthetic
+files; it says nothing about AI quality, inference speed, token consumption,
+provider cost or performance on another machine.
+
+The [first run](../benchmarks/results/runtime-profiles-linux-2026-12-15/first.json)
+and [independent reproduction](../benchmarks/results/runtime-profiles-linux-2026-12-15/reproduction.json)
+include all trials. Every accepted output agreed in both runs. The reproduction
+saw a +7.231 ms median faster chain difference instead of +0.040 ms, reinforcing
+that the measured difference is workload- and host-specific. Queue and direct
+timings also differ in guards and event tracking, not just scheduling.
+
+The switch regression holds four real, guarded local file checks with live
+leases at a read gate and keeps two additional checks queued. A disposable
+SQLite task switches to slower half a second after the last faster
+admission on an injected clock. The first four leases are neither expired
+nor revoked, and each can accept its original result. One remaining
+lease still blocks admission at slower capacity; once it finishes, pacing
+blocks admission until 2 seconds since the last dispatch. The two new jobs
+are admitted at 2 and 4 seconds. The sixth is refused even after the spacing
+window elapses until the fifth releases the single slot. All six finish on
+attempt one with the expected result and digest and pass the final freshness reread. This tests
+the admission order, not the host clock or operating-system scheduling.
 
 ### Safety and durability boundaries
 

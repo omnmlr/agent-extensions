@@ -15,9 +15,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from agent_extensions.runtime import LostLease, Runtime, RuntimeProblem
+from agent_extensions.runtime import LostLease, Runtime, RuntimeProblem, _runner
 from agent_extensions.runtime._checks import inspect_file
-from agent_extensions.runtime._store import _SCHEMA_V1, _directory, initialize
+from agent_extensions.runtime._evidence import snapshot
+from agent_extensions.runtime._store import _SCHEMA_V1, _directory, initialize, transaction
 
 
 class RuntimeTests(unittest.TestCase):
@@ -409,6 +410,97 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(r.claim(t, "w")["claimed"])
         r.profile(t, "faster")
         self.assertTrue(r.claim(t, "w")["claimed"])
+
+    def test_live_faster_to_slower_keeps_running_checks_and_paces_new_leases(self):
+        r, t = self.r, self.t
+        started_at = self.now
+        fixtures = []
+        for n in range(1, 7):
+            label = f"switch-{n}.bin"
+            sample = bytes([n]) * 1024
+            (self.root / label).write_bytes(sample)
+            digest = hashlib.sha256(sample).hexdigest()
+            r.check(t, label, kind="sha256", expected=digest)
+            fixtures.append((label, digest))
+
+        epoch = r.status(t)["epoch"]
+
+        def claim():
+            # A distinct Runtime connection exercises actual persisted admission.
+            return self.open()._claim(t, "local-check", epoch=epoch)
+
+        held = [claim() for _ in range(4)]  # Tokens stay in-process.
+        self.assertEqual([item["job_id"] for item in held], [1, 2, 3, 4])
+        self.assertEqual([item["task_leases"] for item in held], [1, 2, 3, 4])
+        entered = [threading.Event() for _ in held]
+        release = [threading.Event() for _ in held]
+
+        def guarded_check(root, current, guard):
+            n = current["job_id"] - 1
+            guard()  # Real ownership passed before the controller switches.
+            entered[n].set()
+            if not release[n].wait(10):
+                raise AssertionError("test did not release the local check")
+            return inspect_file(root, current, guard)
+
+        with patch.object(_runner, "inspect_file", guarded_check), \
+                concurrent.futures.ThreadPoolExecutor(4) as pool:
+            futures = [pool.submit(_runner._execute, r, self.root, item) for item in held]
+            try:
+                for entry in entered:
+                    self.assertTrue(entry.wait(10))
+                self.now = started_at + 0.5
+                slower = self.open().profile(t, "slower")
+                self.assertEqual((slower["concurrency"], slower["spacing_seconds"]), (1, 2.0))
+                status = r.status(t)
+                self.assertEqual(status["epoch"], epoch)
+                self.assertEqual([j["state"] for j in status["jobs"]], ["running"] * 4 + ["queued"] * 2)
+                self.assertEqual([j["expires"] for j in status["jobs"][:4]], [j["expires"] for j in held])
+                self.assertEqual(claim(), {"claimed": False, "reason": "capacity"})
+
+                self.now = started_at + 1.5
+                for event, future in zip(release[:3], futures[:3]):
+                    event.set()
+                    self.assertEqual(future.result(timeout=10)["state"], "accepted")
+                self.assertEqual(claim(), {"claimed": False, "reason": "capacity"})
+
+                self.now = started_at + 1.75
+                release[3].set()
+                self.assertEqual(futures[3].result(timeout=10)["state"], "accepted")
+                self.assertEqual(claim(), {"claimed": False, "reason": "paced", "wait_seconds": 0.25})
+            finally:
+                for event in release:
+                    event.set()
+
+        self.now = started_at + 2.0
+        fifth = claim()
+        self.assertEqual((fifth["job_id"], fifth["task_leases"]), (5, 1))
+        self.assertEqual(claim(), {"claimed": False, "reason": "capacity"})
+        self.now = started_at + 4.0  # Pacing has elapsed, but fifth still owns the slot.
+        self.assertEqual(claim(), {"claimed": False, "reason": "capacity"})
+        self.assertEqual(_runner._execute(r, self.root, fifth)["state"], "accepted")
+        sixth = claim()
+        self.assertEqual((sixth["job_id"], sixth["task_leases"]), (6, 1))
+        self.assertEqual(_runner._execute(r, self.root, sixth)["state"], "accepted")
+        report = r.run(t)
+        self.assertEqual(report["checks"], [])  # Freshness only; no replay or discarded work.
+        self.assertEqual(report["verified_checks"], list(range(1, 7)))
+        self.assertEqual(report["stale_checks"], [])
+        self.assertTrue(report["ready_to_close"])
+        self.assertEqual(report["exit_code"], 0)
+        jobs = r.status(t)["jobs"]
+        self.assertEqual([(j["state"], j["attempt"], j["result"]) for j in jobs],
+                         [("accepted", 1, "sha256 passed; 1024 bytes")] * 6)
+        with transaction(r._path, write=False) as db:
+            self.assertEqual(snapshot(db, t).files,
+                             tuple((jid, label, digest)
+                                   for jid, (label, digest) in enumerate(fixtures, 1)))
+        events = r.events(t)["events"]
+        self.assertFalse({"expired", "requeued", "paused"} & {event["event"] for event in events})
+        self.assertEqual(
+            [(row["job_id"], row["at"] - started_at) for row in events if row["event"] == "claimed"],
+            [(1, 0), (2, 0), (3, 0), (4, 0), (5, 2), (6, 4)],
+        )
 
     def test_pause_resume_and_terminal_stop_fence_claims(self):
         r, t = self.r, self.t
