@@ -1,0 +1,13 @@
+{
+  "schema": "ae.verify.v1",
+  "checks": [
+    {"id":"summary-kind","file":"node-summary.json","at":["schema"],"equals":"ae.example.node-test-summary.v1"},
+    {"id":"run-reports-success","file":"node-summary.json","at":["success"],"equals":true},
+    {"id":"expected-count","file":"node-summary.json","at":["counts","tests"],"equals":2},
+    {"id":"pass-count","file":"node-summary.json","at":["counts","passed"],"equals":2},
+    {"id":"no-failures","file":"node-summary.json","at":["counts","failed"],"equals":0},
+    {"id":"no-cancellations","file":"node-summary.json","at":["counts","cancelled"],"equals":0},
+    {"id":"no-skips","file":"node-summary.json","at":["counts","skipped"],"equals":0},
+    {"id":"no-todos","file":"node-summary.json","at":["counts","todo"],"equals":0}
+  ]
+}

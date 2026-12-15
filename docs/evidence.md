@@ -2,6 +2,11 @@
 
 These commands only read files you select. No shell, model, provider API, account, remote pricing lookup or session search. The examples are **synthetic**, not scores or bills for any provider. Run from the checkout with `agent-extensions` installed locally.
 
+To check a test run's reported counts without pasting raw logs, try the
+[Node test report walkthrough](../examples/node-test-evidence.md). You run the
+trusted tests and record the runner's exit separately; the toolkit checks only
+the bounded report against independently set requirements.
+
 Explicit share and device path prefixes are rejected. Windows also rejects ambiguous names and redirecting or inaccessible ancestors of the input paths you select. Use ordinary paths on a trusted local drive: a drive letter alone cannot establish that the underlying filesystem is physically local.
 
 ## Test an artifact, not an assertion
@@ -221,6 +226,51 @@ not change the outcome verdict.
 - In one comparison, at least six **non-tied** tasks are needed for a possible alert: five losses with seven ties yield p = 0.0625. Compare `non_tied_tasks` with `minimum_non_tied_for_alpha`. `insufficient_tasks` means the whole suite is too small to reach the threshold even if all tasks change; larger suites with too many ties report `no_signal`, not equivalence. Require `p_two_sided < alpha` and an overall pass-rate change of ≥5 percentage points in the same direction for an alert. This is not sequential testing: unplanned looks, changing metrics or correlated task families can invalidate the nominal error rate. Use preregistered held-out tasks and an independent confirmation run. Cause and provider intent remain unknown.
 
 Run `python benchmarks/evidence_calibration.py` to enumerate all sign-count probabilities for 12 independent tasks with three perfectly correlated repeats each. Under fair signs the **regression** alert rate is 1.93% vs 7.30% if repeats are wrongly treated as independent. At 75% task-loss probability the paired method alerts only 39.07% of the time: a small suite can miss real drift. This calculation assumes the stated synthetic distribution; it is not a measured production false-positive rate.
+
+### Count independent task families, not unique hashes
+
+Distinct prompt or context hashes do not make variants independent. A shared
+source document, codebase flaw or setup can move their outcomes together.
+The [exact paired sign test](https://pmc.ncbi.nlm.nih.gov/articles/PMC9447366/)
+assumes independence across pairs under the null, not just distinct pair IDs.
+
+Run `python -I -B benchmarks/detection_correlated_families.py` for an exact
+synthetic control. Twelve independent families each contain four distinct
+variants. All individual before/after outcomes change by one binary pass,
+with fair change directions under the null. Within each family, with
+probability rho the four variants share one fair sign; otherwise their signs
+are independent. Here rho is also their pairwise sign correlation. For one
+comparison the alert still requires a nominal two-sided task-level
+p < 0.05 and a drop of at least five percentage points.
+
+| Within-family sign correlation | Treat all 48 variant signs as independent | One preselected representative per family |
+|---:|---:|---:|
+| 0 (truly independent signs) | 1.47% | 1.93% |
+| 0.25 | 5.07% | 1.93% |
+| 0.50 | 8.65% | 1.93% |
+| 1 (four copies of one direction) | 19.38% | 1.93% |
+
+These are exact **false regression alert** probabilities for the synthetic
+null, not measured production error rates. For example, if eight of twelve
+fully linked families worsen, the two representations have the same
+33⅓ percentage-point drop. Treating those as 32 of 48 independent losses yields
+a nominal p = 0.0293; twelve family representatives give p = 0.3877.
+Ten fixed comparisons still give a 7.30% false regression rate **per
+comparison** in this perfect-correlation control when task units are wrong.
+Multiplicity correction across comparisons cannot repair invalid p-values
+within a comparison.
+
+Before observing outcomes, write down what can share a failure and pin which
+one representative from each independently sampled family goes into your primary
+suite. Keep the rest of the variants as descriptive evidence. Do not choose
+families or representatives after grading, or call different prompts repeated
+attempts of the same input. A declared family can still share an execution-batch
+or environment effect with other families. In that case, check independence
+at the batch level and report descriptive changes when you cannot justify
+calibrated inference. The script's separate family-majority control is valid
+under this specific symmetric model, not a general correction.
+[Winkler et al.](https://pmc.ncbi.nlm.nih.gov/articles/PMC4644991/)
+describe why blocked analysis requires justified exchangeability assumptions.
 
 ### Plan multiple comparisons before the first run
 
