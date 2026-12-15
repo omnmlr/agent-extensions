@@ -20,6 +20,32 @@ def _path_argument(raw: str) -> Path:
     return Path(raw)
 
 
+_TOKEN_SCOPE = {
+    "codex": "codex_completed_turn_usage",
+    "claude-code": "claude_code_main_agent_loop",
+    "opencode": "opencode_selected_session_finished_steps",
+}
+_REPORTED_COST_SCOPE = {
+    "claude-code": "claude_code_pipeline_estimate_may_include_restored_session_totals",
+    "opencode": "opencode_sum_of_reported_selected_session_step_costs",
+}
+
+
+def _usage_cli(args):
+    result = usage(args.log, args.log_format, args.token_budget, args.elapsed_ms)
+    if args.explain_scope:
+        result["scope"] = {
+            "observed_tokens": _TOKEN_SCOPE[args.log_format],
+            "budget": "retrospective_threshold_on_observed_tokens_only",
+            "coverage": "recognized_usage_in_supplied_export",
+            "observed_tokens_per_hour": "observed_tokens_per_elapsed_hour",
+            "reported_cost_usd": (_REPORTED_COST_SCOPE[args.log_format]
+                                  if result["reported_cost_usd"] is not None else "not_reported"),
+            "billing_usd": "unknown",
+        }
+    return result
+
+
 def register(subparsers):
     check = subparsers.add_parser("verify", help="Check trusted SHA-256 or JSON expectations")
     check.add_argument("manifest", type=_path_argument)
@@ -36,9 +62,9 @@ def register(subparsers):
     count.add_argument("--format", choices=FORMATS, required=True, dest="log_format")
     count.add_argument("--token-budget", type=int, help="Retrospective threshold, not a spending cap")
     count.add_argument("--elapsed-ms", type=int, help="Known wall time to report tokens per hour")
-    count.set_defaults(handler=lambda args: usage(
-        args.log, args.log_format, args.token_budget, args.elapsed_ms
-    ))
+    count.add_argument("--explain-scope", action="store_true",
+                       help="Label the scope of the token, budget and cost figures in the JSON report.")
+    count.set_defaults(handler=_usage_cli)
 
     score = subparsers.add_parser("benchmark", help="Grade captured outputs against a test plan")
     score.add_argument("plan", type=_path_argument)
