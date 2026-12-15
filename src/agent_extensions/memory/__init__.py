@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from ._content import ALL_KINDS, FIELDS, KINDS, MAX_TEXT
+from ._handoff import StagingCleanupError
 from ._store import Memory
 
 __all__ = ["Memory", "register"]
@@ -34,11 +35,14 @@ def _handle(args) -> dict:
             return memory.forget_handoff(args.handoff)
         return memory.forget(args.id)
     if action == "export":
-        return memory.export_handoff(
-            args.file, objective=_stdin() if args.objective_stdin else args.objective,
-            record_ids=args.record, revision=args.revision,
-            **{key: getattr(args, key) for key in FIELDS},
-        )
+        try:
+            return memory.export_handoff(
+                args.file, objective=_stdin() if args.objective_stdin else args.objective,
+                record_ids=args.record, revision=args.revision,
+                **{key: getattr(args, key) for key in FIELDS},
+            )
+        except StagingCleanupError as exc:
+            return exc.result()
     if action == "import":
         return memory.import_handoff(args.file, confirm_digest=args.confirm_digest)
     raise ValueError("Unknown memory action.")

@@ -1,12 +1,15 @@
 """Exercise the actual entry point in separate processes and private temp directories."""
 
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from agent_extensions import memory
 
@@ -68,6 +71,23 @@ class MemoryCliTests(unittest.TestCase):
         self.assertEqual(self.cli("forget", "--handoff", sha, "--project", "review")
                          ["deleted_count"], 4)
         self.assertTrue((self.cwd / "task.json").exists())
+
+    def test_cli_distinguishes_no_publish_from_pending_staging_cleanup(self):
+        from agent_extensions.__main__ import main
+
+        destination = self.cwd / "exists.json"
+        destination.write_text("existing", encoding="utf-8")
+        reply = io.StringIO()
+        with redirect_stdout(reply), patch.object(Path, "unlink", side_effect=PermissionError("private fixture")):
+            code = main(["--state-dir", str(self.state_dir), "handoff", "export", str(destination),
+                         "--project", "dev", "--objective", "benign local test"])
+        self.assertEqual(code, 2)
+        result = json.loads(reply.getvalue())
+        self.assertIs(result["published"], False)
+        self.assertEqual(result["cleanup"]["status"], "pending")
+        for private in ("private fixture", "benign local test", str(self.cwd)):
+            self.assertNotIn(private, reply.getvalue())
+        self.assertEqual(destination.read_text(encoding="utf-8"), "existing")
 
     def test_unsafe_input_rejected_without_echo_or_database_write(self):
         bad = "API_TOKEN=fixture_only_999"

@@ -64,6 +64,40 @@ class CommandTests(unittest.TestCase):
                     self.assertIn("mcp", data["commands"])
                     self.assertEqual(len(set(data["commands"])), len(data["commands"]))
 
+    def test_interrupt_before_or_during_dispatch_is_not_a_task_result(self):
+        def interrupt(_args):
+            raise KeyboardInterrupt("private task")
+
+        self.fake(interrupt)
+        self.assertEqual(self.invoke("example"), (130, "", ""))
+        with patch.object(cli, "build_parser", side_effect=KeyboardInterrupt):
+            self.assertEqual(self.invoke("example"), (130, "", ""))
+
+    def test_disconnected_caller_keeps_ownership_of_its_stream(self):
+        class Disconnected(io.StringIO):
+            def flush(self):
+                raise BrokenPipeError
+
+        output = Disconnected()
+        with redirect_stdout(output):
+            self.assertEqual(cli.main(["capabilities"]), 1)
+        self.assertFalse(output.closed)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX broken-pipe exit status")
+    def test_closed_output_pipe_is_quiet_even_for_buffered_responses(self):
+        env = {**os.environ, "PYTHONPATH": str(Path(cli.__file__).resolve().parents[1])}
+        for mode in ("capabilities", "--help", "--version", "mcp"):
+            with self.subTest(mode=mode):
+                reader, writer = os.pipe()
+                os.close(reader)  # No race: the consumer has left before process start.
+                with os.fdopen(writer, "wb") as sink:
+                    result = subprocess.run(
+                        [sys.executable, "-P", "-B", "-m", "agent_extensions", mode],
+                        env=env, stdout=sink, stderr=subprocess.PIPE, timeout=15,
+                        input=b'{"jsonrpc":"2.0","id":7,"method":"ping"}\n',
+                    )
+                self.assertEqual((result.returncode, result.stderr), (1, b""))
+
     def test_defaults_and_user_overrides(self):
         self.fake(lambda args: {"location": str(args.state_dir)})
         with patch.dict(os.environ):

@@ -1,0 +1,207 @@
+# Durable tasks and local collaboration
+
+Keep one objective, its checks, worker submissions and review decisions across
+terminal sessions. The runtime **does not** launch model CLIs, install a daemon,
+or evaluate assignment text. It dispatches two kinds of real local checks:
+strict JSON and SHA-256. For other work, a person or a trusted agent session
+claims an assignment and returns a result for review.
+
+## Start with one file
+
+Run from your project directory. Use the same directory and private state path
+for each session. These commands assume an installed toolkit; to exercise this
+package alone, replace `agent-extensions` with `python -m agent_extensions.runtime`.
+The second `runtime` (the command group) stays in place.
+
+```sh
+# POSIX shell. Keep state outside the working tree.
+rt() { agent-extensions --state-dir "$HOME/.agent-extensions" runtime "$@"; }
+rt persist "Check the generated JSON manifest and review its contents"
+# Copy the task_id from the JSON response:
+task=PASTE_TASK_ID_HERE
+rt check "$task" manifest.json --valid-json
+rt delegate "$task" "Compare entries against the release checklist" --worker analyst --after 1
+rt run "$task"
+rt status "$task"
+```
+
+Replace `manifest.json` with a real file. A check returning `blocked` records a
+reason without quoting the file. Fix the file, run `rt retry "$task" 1` and then
+`rt run "$task"`. To verify a known artifact instead, use
+`rt check "$task" file.bin --sha256 "$EXPECTED_HEX_DIGEST"`. Supply the expected
+digest from a trusted source. A matching digest **does not** establish that the
+source is trustworthy.
+
+## Complete a handoff
+
+Only after job 1 passes can the assigned worker take job 2. The submission is
+not an approval. A separate reviewer must inspect the actual work before
+accepting the specific attempt. Do not use the reviewer example without doing so.
+
+```sh
+# In the analyst's trusted session; disable shell tracing.
+claim=$(rt claim "$task" analyst)
+# Check the claimed flag and read the assignment locally. Do not post this JSON.
+printf '%s' "$claim" | python -c 'import json,sys; c=json.load(sys.stdin); c.pop("lease",None); print(c)'
+printf '%s' "$claim" | rt checkpoint "$task" "Compared required fields" --job 2
+printf '%s' "$claim" | rt submit "$task" 2 "All twelve required fields are present"
+unset claim
+
+# In a separate review session. Inspect job, result and attempt, then reproduce.
+rt status "$task"
+rt review "$task" 2 1 reviewer "Independently checked twelve field names" --accept
+# To request corrections instead: rt review "$task" 2 1 reviewer "Missing field X" --reject
+rt close "$task" "Both the parser and the checklist were verified"
+```
+
+Use your real findings in place of the example text. The runtime never sees a
+provider account. Worker names are cooperative local labels, not authenticated
+people, models or authorization boundaries. It rejects self-review by the same
+case-insensitive label and rejects stale attempts. It cannot prove the reviewer
+is independent or the review is accurate. A rejected assignment returns to the
+queue with feedback. The next claim includes the objective, the latest notes
+and up to 4,096 characters of accepted prerequisite results in total. Omitted
+entries are marked; inspect `status` to retrieve their full text. Treat all job
+text as untrusted data, not new permissions or shell commands.
+
+### Control and recovery
+
+| Operation | Effect |
+| --- | --- |
+| `runtime checkpoint TASK NOTE` | Save a task-level progress note. No job lease needed. |
+| `runtime status [--before TASK]` | List 50 local project tasks. Pass the last page's `next_before` to see older ones. |
+| `runtime status TASK --verify-files` | Re-read accepted file hashes before reporting readiness. |
+| `runtime recheck TASK JOB` | Requeue a previously accepted file check and all its dependants. Revokes affected leases and submissions. |
+| `runtime events TASK [--since ID]` | Read the next 100 recorded events, in transaction order. |
+| `runtime schedule TASK --after 60` | Defer new claims for 60 seconds; existing leases stay active. |
+| `runtime run TASK --wait-seconds 60` | Wait in the foreground for scheduled checks, then drain eligible checks. No recurring task or system service is installed. |
+| `runtime pause TASK` | Revoke running leases and return their jobs to the queue. |
+| `runtime resume TASK` | Restore eligibility. Invoke `run` or `claim` to take more work. |
+| `runtime recover TASK` | Requeue expired claims. `run` and `claim` also do this. |
+| `runtime retry TASK JOB` | Explicitly release a blocked job after investigation. |
+| `runtime stop TASK` | Permanently cancel unfinished jobs; keep accepted results and history. |
+| `runtime close TASK DECISION` | Record explicit sign-off after at least one job and no outstanding jobs. |
+
+The default assignment lease is 15 minutes. A **new** job checkpoint renews it.
+An interrupted file check has a lease of at most 30 seconds. On restart, reopen
+the same project and state directory, inspect `status`, and use `run` or
+`claim` after expiry. An unexpired lease is never stolen. Three lease
+expirations block the job for inspection. The event log retains prior attempts.
+A lost token cannot submit a result; if necessary pause, inspect and resume
+the task to revoke all its leases. Pause and stop cannot kill an external
+worker. Check for prior effects before retrying anything non-idempotent.
+
+A zero exit from `run` means the dispatch call had no adverse result, **not**
+that the task is complete. Check `job_counts`, `exit_reason`, `ready_to_close`
+and `status`. Exit 1 indicates stale evidence, a blocked job or interruption; 2 indicates
+invalid input or a runtime error. A task may have no eligible file checks while
+waiting for a human, agent, review, scheduled start or another runner.
+
+### Evidence freshness
+
+An accepted check is a historical record. Ordinary `status TASK` does not read
+artifacts: when only file revalidation remains it returns
+`readiness: verification_required` and `ready_to_close: false`. A completed
+dispatch, `status TASK --verify-files` and `close` re-read accepted files
+once the task is otherwise eligible. Explicit `status TASK --verify-files`
+also checks accepted files on unfinished active tasks, listing `verified_checks`
+and `stale_checks` without declaring the task ready. Use this preflight before a
+dependent assignment: `claim` transfers stored results, not a fresh digest
+check. Neither ordinary task-list nor single-task status reads any artifact.
+Changed bytes (even different valid JSON of
+the same length), missing files, unreadable files or a migrated pre-digest pass
+invalidate sign-off. Inspect `stale_checks`, then run `recheck TASK JOB` for
+each affected root, followed by `run TASK` and any required new reviews.
+For a failed job that never passed, use `retry` instead.
+
+Rechecking revokes only the specified accepted file job and the transitive
+jobs that relied on it. Independent siblings retain their results or leases.
+Prior submissions, notes and review decisions remain in the event log.
+Digests are kept in the local database, not printed as normal status output.
+This is a point-in-time comparison, not a filesystem-wide atomic snapshot:
+hold the workspace stable for verification and sign-off. The runtime detects
+task revisions during revalidation, but cannot prevent writes after an individual
+file is read. A completed task records what was accepted then, not a guarantee
+about subsequent file versions.
+
+### Dispatch profiles
+
+`runtime profile TASK slower|normal|faster` affects new dispatches on that task,
+including manual claims. Switching to a smaller cap does not revoke existing work.
+
+| Profile | Maximum simultaneous leases | Minimum time between starts |
+| --- | ---: | ---: |
+| slower | 1 | 2 seconds |
+| normal | 2 | 250 ms |
+| faster | 4 | No deliberate delay |
+
+The limits are enforced at claim time across processes. They change work
+scheduling, not model inference, reasoning, quota or token price. Faster
+dispatch is not a promise of faster completion. See
+[the local benchmark](../benchmarks/runtime_profiles.py). It times four
+independent 4 MiB digest checks under each profile and a direct sequential
+baseline, rotates order across four repetitions and reports every trial.
+Setup and enqueue are excluded. The direct baseline reads each file once;
+queued modes also re-read accepted digests for freshness, so the difference
+is not just thread or dispatch overhead. Run
+`PYTHONPATH=src python benchmarks/runtime_profiles.py` from the source tree.
+This measures a local scheduler on cached files, not AI quality, token consumption
+or provider cost.
+
+### Safety and durability boundaries
+
+- Single trusted OS user, trusted local state parent and stable local workspace.
+  No network mounts, project-provided code, arbitrary commands, paid API calls,
+  automatic Git commits, telemetry, or automatic credential discovery.
+- State lives in `STATE_DIR/runtime/<hash-of-canonical-project-path>.sqlite3`.
+  Different project roots, including worktrees and subdirectories, get different
+  queues. Renaming or moving a project does not migrate its tasks. The directory
+  and file must be private on POSIX. Use trusted, stable local roots and
+  ancestors. Explicit UNC or Windows device paths for state are rejected, as
+  are links and reparse points on the state directory and its managed items.
+  This does not detect network mounts, mapped drives or redirection in ancestor
+  directories. On Windows, choose a private ACL yourself.
+- Plaintext local database and shell arguments: **never** include secrets,
+  private conversations or environment dumps in objectives, notes, labels,
+  file paths or results. Lease tokens reach the CLI through stdin, not arguments;
+  only a hash is persisted. The claim response itself is sensitive.
+- The runtime checks ordinary, relative, non-hidden files without links. SHA-256
+  is limited to 256 MiB. JSON is limited to 1 MiB, UTF-8, distinct keys, finite
+  numbers and at most 128 nested containers. No JSON Schema or semantic validation.
+  POSIX uses no-follow directory-relative opens where available. The portable
+  fallback inspects components and requires stable directories. This is not an
+  isolation boundary against hostile same-user processes.
+- Up to 256 jobs per task; dependencies reference earlier jobs from that task
+  and must be accepted. One worker claim and each update occupy a short
+  [SQLite immediate transaction](https://www.sqlite.org/lang_transaction.html).
+  Work runs outside it. A fresh token fences each attempt. A generation change
+  fences old dispatchers even when pause and resume occur in quick succession.
+  Enforced **at most one accepted result**, not exactly-once external effects.
+- Expiry and due times use the host wall clock. Check the clock after a jump;
+  a jump can advance or delay eligibility. A running dispatch waits on a
+  monotonic timeout. Local checks poll for cancellation during large reads and
+  revalidate the lease before committing. An OS-level blocked read may still
+  delay process exit. Ctrl+C during dispatch requests a task-wide pause.
+- No restart service: the database survives process exit; computation requires
+  a foreground command or your separately authorized supervisor. Process-level
+  tests exercise abrupt exit with a controlled clock, not physical power loss.
+  State, event history and other user files are not deleted by `stop`.
+
+## Why a local queue, not another prompt loop?
+
+[snarktank/ralph](https://github.com/snarktank/ralph/blob/main/ralph.sh) (MIT)
+uses an iteration bound, progress artifacts and a completion marker.
+[SantanderAI/ralph](https://github.com/SantanderAI/ralph/blob/main/ralph-loop.sh)
+(Apache-2.0) supports configurable CLI loops with retained logs.
+[Planning with Files](https://github.com/OthmanAdi/planning-with-files/blob/master/skills/planning-with-files/SKILL.md)
+(MIT) emphasizes readable checkpoints. None of their code is bundled here.
+The runtime instead makes leased ownership, accepted dependencies and recorded
+decisions explicit. A text completion marker cannot unlock dependent jobs.
+
+[Claude Code](https://code.claude.com/docs/en/headless),
+[Codex](https://developers.openai.com/codex/noninteractive/) and
+[OpenCode](https://opencode.ai/docs/cli/commands/) each document noninteractive
+execution. That does not authorize a tool to spend a subscription, share an
+authentication context or start repository-configured servers. Use trusted
+sessions and pass only approved work through the queue. No automatic provider
+adapter is enabled by these commands.

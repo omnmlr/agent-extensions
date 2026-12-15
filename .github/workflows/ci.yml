@@ -1,0 +1,58 @@
+name: Local checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-extensions-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: ${{ matrix.os }} · Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+        python: ["3.11", "3.15"]
+        include:
+          - {os: ubuntu-24.04, python: "3.12"}
+          - {os: ubuntu-24.04, python: "3.13"}
+          - {os: ubuntu-24.04, python: "3.14"}
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PIP_NO_INPUT: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install only the hash-pinned build backend
+        run: >-
+          python -m pip install --only-binary=:all: --no-deps
+          --require-hashes -r .github/build-requirements.txt
+      - name: Report media fixture prerequisites
+        shell: python
+        run: |
+          import shutil
+          missing = [tool for tool in ("ffmpeg", "ffprobe") if not shutil.which(tool)]
+          if missing:
+              print("::notice::Optional FFmpeg fixtures may skip; missing: " + ", ".join(missing))
+          else:
+              print("FFmpeg and ffprobe found on PATH. See test results for fixture coverage.")
+      - name: Check clean build staging and wheel integrity
+        run: python -I -m unittest discover -s scripts -p test_check_wheel.py -v
+      - name: Build and test the installed wheel without the checkout on the import path
+        run: python -I scripts/check_wheel.py

@@ -1,0 +1,186 @@
+"""Private, single-machine SQLite storage. A transaction never runs a job."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import sqlite3
+import stat
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+# Explicit statements: executescript() can commit a pending transaction.
+_MAX_JOBS = 256
+_APP_ID = 0x41455852  # AEXR
+_SCHEMA_V1 = (
+    """CREATE TABLE tasks (
+        task_id TEXT PRIMARY KEY, objective TEXT NOT NULL, project TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('active','paused','stopped','completed')),
+        profile TEXT NOT NULL, created REAL NOT NULL, due REAL NOT NULL,
+        dispatched REAL, epoch INTEGER NOT NULL DEFAULT 0, note TEXT, decision TEXT
+    )""",
+    """CREATE TABLE jobs (
+        task_id TEXT NOT NULL REFERENCES tasks, job_id INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('assignment','sha256','json')),
+        label TEXT NOT NULL, expected TEXT, assignee TEXT, worker TEXT,
+        state TEXT NOT NULL CHECK(state IN
+            ('queued','running','submitted','accepted','blocked','cancelled')),
+        attempt INTEGER NOT NULL DEFAULT 0, interruptions INTEGER NOT NULL DEFAULT 0,
+        lease_hash BLOB, expires REAL, note TEXT, result TEXT,
+        reviewer TEXT, feedback TEXT,
+        PRIMARY KEY(task_id, job_id),
+        CHECK((state='running') = (lease_hash IS NOT NULL)),
+        CHECK((state='running') = (expires IS NOT NULL))
+    )""",
+    """CREATE TABLE dependencies (
+        task_id TEXT NOT NULL, job_id INTEGER NOT NULL, prerequisite INTEGER NOT NULL,
+        PRIMARY KEY(task_id,job_id,prerequisite),
+        CHECK(prerequisite < job_id),
+        FOREIGN KEY(task_id, job_id) REFERENCES jobs,
+        FOREIGN KEY(task_id, prerequisite) REFERENCES jobs
+    )""",
+    """CREATE TABLE events (
+        event_id INTEGER PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks,
+        at REAL NOT NULL, event TEXT NOT NULL, job_id INTEGER, detail TEXT
+    )""",
+    "CREATE INDEX events_by_task ON events(task_id, event_id)",
+    "PRAGMA user_version = 1",
+)
+
+
+class RuntimeProblem(ValueError):
+    """The requested operation is invalid in the current queue state."""
+
+
+class LostLease(RuntimeProblem):
+    """A previous claim no longer owns the job."""
+
+
+def _require_local_prefix(value):
+    # Check the spelling before mkdir, lstat or resolve, including on POSIX.
+    # Explicit Windows device namespaces are intentionally unsupported.
+    if os.fsdecode(value).replace("\\", "/").startswith("//"):
+        raise RuntimeProblem("use a local path, not a network or device namespace")
+
+
+def _redirect(info):
+    attributes = getattr(info, "st_file_attributes", 0)
+    return stat.S_ISLNK(info.st_mode) or bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _directory(path, *, parents=False):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        path.mkdir(parents=parents, mode=0o700, exist_ok=True)
+        info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or _redirect(info):
+        raise RuntimeProblem("runtime storage must be a local directory without links")
+    return info
+
+
+def _private(info, *, folder: bool) -> None:
+    if folder:
+        ok = stat.S_ISDIR(info.st_mode)
+    else:
+        ok = stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+    if _redirect(info):
+        ok = False
+    if os.name == "posix":
+        ok = ok and info.st_uid == os.getuid() and not info.st_mode & 0o077
+    if not ok:
+        raise RuntimeProblem("runtime storage must be private, owned and not a link")
+
+
+def initialize(state_dir: Path, project: Path) -> Path:
+    """Require a trusted local parent; never chmod or repair another user's files."""
+    _require_local_prefix(state_dir)
+    state_dir = Path(state_dir).expanduser()
+    _require_local_prefix(state_dir)
+    info = _directory(state_dir, parents=True)
+    if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o022):
+        raise RuntimeProblem("use a trusted, local state directory")
+    directory = state_dir.resolve() / "runtime"
+    _private(_directory(directory), folder=True)
+    key = hashlib.sha256(os.fsencode(os.path.normcase(project))).hexdigest()
+    path = directory / f"{key}.sqlite3"
+    try:
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        pass
+    _private(path.lstat(), folder=False)
+    with transaction(path) as db:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        app_id = db.execute("PRAGMA application_id").fetchone()[0]
+        if version == 0:
+            if app_id or db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
+                raise RuntimeProblem("refusing to initialize a nonempty, unknown database")
+            for statement in _SCHEMA_V1:
+                db.execute(statement)
+            version = 1
+        if version == 1:
+            # Only migrate this toolkit's precise first schema. Historical checks
+            # have no bound digest: preserve them but require explicit rechecking.
+            definitions = {r[0] for r in db.execute("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL")}
+            if app_id or definitions != set(_SCHEMA_V1[:-1]):
+                raise RuntimeProblem("unknown runtime storage schema")
+            db.execute("ALTER TABLE jobs ADD COLUMN artifact_sha256 TEXT")
+            db.execute(f"PRAGMA application_id = {_APP_ID}")
+            db.execute("PRAGMA user_version = 2")
+        elif version != 2 or app_id != _APP_ID:
+            raise RuntimeProblem("unsupported runtime database version; update the toolkit")
+        if db.execute(
+            "SELECT 1 FROM tasks WHERE project != ? LIMIT 1", (str(project),)
+        ).fetchone():
+            raise RuntimeProblem("runtime state belongs to another project")
+    return path
+
+
+@contextmanager
+def transaction(path: Path, *, write: bool = True):
+    """One connection per operation. Writers serialize before checking leases."""
+    try:
+        kwargs = {"timeout": 5.0, "isolation_level": None}
+        if hasattr(sqlite3, "LEGACY_TRANSACTION_CONTROL"):
+            kwargs["autocommit"] = sqlite3.LEGACY_TRANSACTION_CONTROL
+        with closing(sqlite3.connect(path, **kwargs)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys = ON")
+            db.execute("PRAGMA trusted_schema = OFF")
+            db.execute("PRAGMA synchronous = FULL")
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            try:
+                yield db
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
+    except sqlite3.Error as exc:
+        raise RuntimeProblem("runtime storage unavailable; check locks and disk space") from exc
+
+
+def record(db, tid, now, event, job_id=None, detail=None):
+    db.execute(
+        "INSERT INTO events(task_id,at,event,job_id,detail) VALUES (?,?,?,?,?)",
+        (tid, now, event, job_id, detail),
+    )
+
+
+def task(db, tid, *, active=False):
+    row = db.execute("SELECT * FROM tasks WHERE task_id=?", (tid,)).fetchone()
+    if row is None:
+        raise RuntimeProblem("unknown task")
+    if active and row["state"] != "active":
+        raise RuntimeProblem("task is not active")
+    return row
+
+
+def job(db, tid, jid):
+    if type(jid) is not int or not 1 <= jid <= _MAX_JOBS:
+        raise RuntimeProblem(f"job ID must be between 1 and {_MAX_JOBS}")
+    row = db.execute(
+        "SELECT * FROM jobs WHERE task_id=? AND job_id=?", (tid, jid)
+    ).fetchone()
+    if row is None:
+        raise RuntimeProblem("unknown job in this task")
+    return row

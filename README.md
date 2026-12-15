@@ -1,17 +1,124 @@
-# Agent Extensions
+# <img src="assets/mark.svg" width="36" height="36" alt=""> Agent Extensions
 
-Local tools for developers who want to extend their coding agent without replacing it.
+Keep work moving when you switch between **Claude Code, Codex and OpenCode**.
+Save a decision, hand off just the context you choose, and check the resulting
+files against criteria you set in advance.
 
-**This is a development snapshot, not a release.** It contains the shared CLI, read-only MCP capability discovery, project memory and explicit handoff, artifact verification, usage import paired benchmark comparison, and bounded local image, video and audio inspection. Persistence, Collaboration, and an installer for Claude Code, Codex and OpenCode are in separate development and review; they are not in this branch.
+A local Python CLI does the work. Project skills help agents use it. No hosted
+service, account, API key or background telemetry is required.
 
-With Python 3.11 or newer:
+**Development build.** Install from a trusted checkout. There is no official
+package release yet.
+
+## Try a failed check and recovery
+
+Use Python 3.11 or newer with SQLite. If your Python 3 command is `python3` or
+`py -3`, use it to create the environment. From a trusted directory:
+
+```sh
+git clone https://github.com/omnmlr/agent-extensions.git
+cd agent-extensions
+python -m venv .venv
+```
+
+Activate the environment with `. .venv/bin/activate` on macOS/Linux or
+`.\.venv\Scripts\Activate.ps1` in Windows PowerShell. Then:
 
 ```sh
 python -m pip install .
 agent-extensions capabilities
-agent-extensions verify examples/evidence/manifest.json --root examples/evidence/output
+python -I examples/resume.py
 ```
 
-Run the offline tests with `PYTHONPATH=src python -m unittest discover -s tests` (POSIX shells). Model accounts and hosted infrastructure are not required for these tools. Explicitly imported data is local; token input is not model access or billing data. Perception requires FFmpeg and ffprobe. Its frames and signal levels do not constitute speech transcription or native model audiovisual understanding. See [Memory](docs/memory.md), [Evidence](docs/evidence.md), [Perception](docs/perception.md), and the [research comparison](docs/research/comparison.md).
+[The example](examples/resume.py) queues two checks in a temporary directory.
+The manifest is valid, but the report has the wrong checksum. It saves the
+failure, pauses, repairs the report and retries **only the failed check**.
+Every command runs in a fresh process.
 
-[MIT](LICENSE)
+```json
+{"first_pass": ["accepted", "blocked"], "checkpoint_restored": true, "attempts": [1, 2], "state": "completed"}
+```
+
+The CLI has no third-party runtime dependencies. Pip may fetch the build
+backend. With setuptools 77+ already installed, use
+`python -m pip install --no-index --no-build-isolation --no-deps .` to build offline.
+
+## Choose what to enable
+
+In a **trusted project** where you want the skills, preview changes first:
+
+```sh
+agent-extensions doctor
+agent-extensions enable memory --agent codex --show-content
+```
+
+If any OpenCode client can read this project, [check its version first](docs/adapters.md#check-the-opencode-version-before-installing-skills).
+OpenCode can discover other hosts' skills. For v1 or unknown clients, use
+the CLI or manual MCP only. Supply `--opencode-major 2` only after verifying
+every OpenCode reader supports v2.
+
+Review the paths and templates. To install, repeat the second command with
+`--apply` and any required version confirmation. Choose `claude-code`, `codex`
+or `opencode`. Preview all skills for one host with
+`agent-extensions init --agent opencode`, or removal with
+`agent-extensions uninstall --agent codex --extension memory`.
+
+Skills are instructions, not permissions. Installing them neither signs in
+to an agent nor enables MCP. `agent-extensions connect --agent claude-code`
+prints a configuration **preview**. The [local MCP server](docs/mcp.md)
+exposes read-only discovery, not a shell.
+
+## What you can do
+
+| Extension | Try it | Limit |
+| --- | --- | --- |
+| [Persistence](docs/runtime.md) | `runtime persist`, `checkpoint`, `pause`, `resume`, `run` | Durable queue, not an always-on service. |
+| [Memory](docs/memory.md) | `remember`, `recall`, `forget`, `handoff` | Selected notes and reviewed JSON snapshots, not a live session transfer. |
+| [Collaboration](docs/runtime.md) | `runtime delegate`, `claim`, `submit`, `review` | Workers must participate. A label is not proof of identity. |
+| [Verification](docs/evidence.md) | `verify` a file digest or typed JSON value against a manifest | Agreement with supplied criteria does not establish their correctness. |
+| [Observability](docs/evidence.md) | `usage`, `benchmark`, `detect` on explicitly supplied records | A measured difference does not reveal why a model changed. |
+| [Interoperability](docs/adapters.md) | `capabilities`, `doctor`, `enable`, `repair`, `connect` | Finding a binary does not prove login or host compatibility. |
+| [Perception](docs/perception.md) | `perception inspect`, `watch`, `listen`, `compare` on local media | Requires FFmpeg and ffprobe. Timestamped samples and levels are not transcription or continuous video understanding. |
+
+Use `agent-extensions --help` to see exactly what your checkout contains.
+Prefix queue actions with `agent-extensions runtime`. The slower, normal and
+faster profiles control dispatch timing and concurrency, not model reasoning
+or subscription limits.
+
+### Check an artifact against its manifest
+
+Run these against the included synthetic fixtures from the checkout:
+
+```sh
+agent-extensions verify examples/evidence/manifest.json --root examples/evidence/output
+agent-extensions usage examples/evidence/codex.jsonl --format codex
+```
+
+Try changing a **copy** of the verified output. The first command should fail
+when pointed at that copy. For real work, keep the acceptance manifest outside
+the producing agent's writable output and pin its digest from a trusted source.
+
+### State and privacy
+
+A foreground interruption (Ctrl+C) during command dispatch exits with 130.
+If an output pipe closes, the CLI can exit with 1 before reporting a result.
+Neither means a change rolled back or a task paused. Inspect files and task
+status before retrying.
+
+State location, in order: `--state-dir PATH` before the command,
+`AGENT_EXTENSIONS_STATE_DIR`, then `~/.agent-extensions`. Use a private local
+directory outside version control. Notes and task history are plaintext.
+Never put credentials in them. Review exports before sharing. Removing skills
+does not remove the package, handoff files or local state.
+
+## Development
+
+Run `python -I -m unittest discover -s tests -v` after installation. See
+[CI](.github/workflows/ci.yml) for target platforms. Configured jobs are not
+evidence of passing runs. See [benchmarks](benchmarks/) for reproducible
+experiments and [source comparisons](docs/research/comparison.md) for design
+trade-offs.
+
+[MIT license](LICENSE)
+
+[Architecture](docs/architecture.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)

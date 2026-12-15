@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import sys
+from contextlib import suppress
 from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
@@ -97,7 +98,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv=None) -> int:
+def _dispatch(argv) -> int:
     args = build_parser().parse_args(argv)
     if not hasattr(args, "command"):
         args.command = args._ae_command
@@ -124,6 +125,26 @@ def main(argv=None) -> int:
         return 1
     except (ValueError, OSError):
         return _error("Command failed. Check inputs, access permissions and dependencies.", help_command)
+
+
+def main(argv=None) -> int:
+    try:
+        try:
+            return _dispatch(argv)
+        finally:
+            # Includes argparse's --help/--version SystemExit paths. At interpreter
+            # shutdown it is too late to handle a buffered write to a closed pipe.
+            sys.stdout.flush()
+    except KeyboardInterrupt:
+        # A foreground interrupt is not evidence of a pause or a rollback.
+        return 130
+    except BrokenPipeError:
+        if sys.stdout is sys.__stdout__:
+            # Never close a caller's replacement stream. Closing the real one
+            # avoids Python's second flush and its unrelated shutdown status 120.
+            with suppress(BrokenPipeError):
+                sys.stdout.close()
+        return 1
 
 
 if __name__ == "__main__":

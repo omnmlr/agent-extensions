@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from agent_extensions.memory import Memory
+from agent_extensions.memory._handoff import StagingCleanupError, _cleanup_stage
 
 
 class MemoryTests(unittest.TestCase):
@@ -315,6 +316,52 @@ class MemoryTests(unittest.TestCase):
             self.a.export_handoff(new, objective="test")
             for path in (new, self.a.path, self.a.path.parent):
                 self.assertEqual(stat.S_IMODE(path.stat().st_mode) & 0o077, 0)
+
+    def test_published_export_survives_failed_staging_cleanup(self):
+        with patch.object(Path, "unlink", side_effect=PermissionError("private fixture detail")):
+            result = self.a.export_handoff(self.file, objective="benign local test")
+        self.assertIs(result["published"], True)
+        self.assertEqual(result["cleanup"]["status"], "pending")
+        self.assertIn("Do not retry", result["warning"])
+        self.assertNotIn(str(self.root), json.dumps(result))
+        self.assertNotIn("benign local test", json.dumps(result))
+        self.assertNotIn("private fixture detail", json.dumps(result))
+        stage = self.root / result["cleanup"]["name"]
+        self.assertTrue(stage.name.startswith(".handoff-"))
+        self.assertTrue(stage.samefile(self.file))
+        self.assertEqual(result["sha256"], self.a.preview_handoff(self.file)["sha256"])
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            self.a.export_handoff(self.file, objective="not published")
+        stage.unlink()
+        self.assertEqual(list(self.root.iterdir()), [self.file])
+        self.assertEqual(self.a.preview_handoff(self.file)["handoff"]["objective"], "benign local test")
+
+    def test_failed_publication_reports_staging_separately_without_touching_destination(self):
+        self.file.write_text("previous object", encoding="utf-8")
+        with patch.object(Path, "unlink", side_effect=PermissionError("private fixture detail")):
+            with self.assertRaises(StagingCleanupError) as failure:
+                self.a.export_handoff(self.file, objective="benign local test")
+        result = failure.exception.result()
+        self.assertIs(result["published"], False)
+        self.assertEqual(result["exit_code"], 2)
+        self.assertEqual(result["cleanup"]["status"], "pending")
+        self.assertIn("already exists", result["error"])
+        self.assertNotIn("private fixture detail", json.dumps(result))
+        self.assertEqual(self.file.read_text(encoding="utf-8"), "previous object")
+        stage = self.root / result["cleanup"]["name"]
+        self.assertFalse(stage.samefile(self.file))
+        stage.unlink()
+        self.assertEqual(list(self.root.iterdir()), [self.file])
+
+    def test_cleanup_does_not_consume_an_unrelated_path(self):
+        original, unrelated = self.root / "original", self.root / "other"
+        original.write_text("first", encoding="utf-8")
+        unrelated.write_text("second", encoding="utf-8")
+        result = _cleanup_stage(unrelated, original.stat())
+        self.assertEqual(result, {"status": "identity_unverified", "name": "other"})
+        self.assertEqual(unrelated.read_text(encoding="utf-8"), "second")
+        self.assertEqual(original.read_text(encoding="utf-8"), "first")
+        self.assertIsNone(_cleanup_stage(self.root / "missing", original.stat()))
 
     @unittest.skipUnless(os.name == "posix", "POSIX metadata and links")
     def test_links_and_nonregular_inputs(self):

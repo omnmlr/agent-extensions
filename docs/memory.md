@@ -96,6 +96,15 @@ owned by the caller and not writable by others, and the memory subdirectory and
 database must be private. On Windows verify the enclosing ACL yourself. Export
 uses an exclusive hard link in the destination directory; filesystems without
 hard-link support are not supported. The data is plaintext, not a key vault.
+If an export reports a `cleanup` condition, check `published` before retrying.
+When true, the command published the destination; leave it in place. In your trusted
+output directory, remove only the named `.handoff-` staging entry after confirming
+it is another hard link to the destination (for example, with Python's
+`os.path.samefile`). When false, this command did not publish; an existing
+destination is unchanged. Inspect the staging name privately before manual
+cleanup. If the condition is `identity_unverified`, leave an unrelated or
+unrecognized entry alone. These checks do not secure a directory shared with
+other writers. A process interruption can also leave plaintext staging.
 [SQLite secure deletion](https://www.sqlite.org/pragma.html#pragma_secure_delete)
 is requested; deletion does not scrub backups, logs, snapshots or storage media.
 

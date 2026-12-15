@@ -91,27 +91,78 @@ def preview(path: Path) -> dict:
             "handoff": _normalize(doc)}
 
 
+class StagingCleanupError(ValueError):
+    """This export did not publish, and removal of its private staging file was not verified."""
+
+    def __init__(self, message: str, cleanup: dict[str, str]):
+        super().__init__(message)
+        self.cleanup = cleanup
+
+    def result(self) -> dict:
+        return {
+            "error": str(self), "published": False, "exit_code": 2, "cleanup": self.cleanup,
+            "warning": (
+                "Inspect the named staging entry in your private output directory. "
+                "Do not remove an existing destination."
+            ),
+        }
+
+
+def _cleanup_stage(temporary: Path, original: os.stat_result | None) -> dict[str, str] | None:
+    """Only remove a matching staging entry in the caller's trusted directory."""
+    status = None
+    try:
+        current = temporary.lstat()
+        if original is None or not stat.S_ISREG(current.st_mode) or not os.path.samestat(original, current):
+            status = "identity_unverified"
+        else:
+            temporary.unlink()
+    except FileNotFoundError:
+        pass  # No staging entry remains at the generated path.
+    except OSError:
+        status = "pending"
+    return {"status": status, "name": temporary.name} if status else None
+
+
 def write(path: Path, data: bytes) -> dict:
-    """Use a new private inode and atomic, no-clobber publication on a local filesystem."""
+    """Use a private staging inode and atomic, no-clobber publication."""
     path = _path(path)
+    io_error = "Use a writable local directory with hard-link support."
     try:
         if path.parent.is_symlink():
             raise ValueError("Choose a regular handoff output directory.")
-        fd, temporary = tempfile.mkstemp(prefix=".handoff-", dir=path.parent)
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(data)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.link(temporary, path)
-        finally:
-            os.unlink(temporary)
-    except FileExistsError:
-        raise ValueError("Handoff destination already exists; choose a new file.") from None
+        fd, staging_name = tempfile.mkstemp(prefix=".handoff-", dir=path.parent)
     except OSError:
-        raise ValueError("Use a writable local directory with hard-link support.") from None
-    return {"schema": SCHEMA, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-            "warning": "Plaintext. Use handoff preview before sharing."}
+        raise ValueError(io_error) from None
+    temporary = Path(staging_name)
+    original, failure = None, None
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            original = os.fstat(handle.fileno())
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            failure = "Handoff destination already exists; choose a new file."
+    except OSError:
+        failure = io_error
+    finally:
+        cleanup = _cleanup_stage(temporary, original)
+    if failure:
+        if cleanup:
+            raise StagingCleanupError(failure, cleanup) from None
+        raise ValueError(failure) from None
+    result = {"schema": SCHEMA, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+              "warning": "Plaintext. Use handoff preview before sharing."}
+    if cleanup:
+        result.update(
+            published=True, cleanup=cleanup,
+            warning=("Handoff exported in plaintext. Do not retry or remove the destination. "
+                     "Inspect the named staging entry in your private output directory."),
+        )
+    return result
 
 
 def entries(doc: dict):

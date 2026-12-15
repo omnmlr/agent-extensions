@@ -1,0 +1,58 @@
+# Architecture and trust boundaries
+
+Agent Extensions is a Python package with two entry points into the same
+command registry: a terminal CLI and read-only MCP discovery. A host skill
+describes how to invoke the CLI. It is not executable authority.
+
+```text
+Developer or authorized host
+    ├─ agent-extensions COMMAND ──► registered handler ──► JSON + exit status
+    │                                    ├─ selected files or media
+    │                                    ├─ private local state
+    │                                    └─ project skills, only on explicit apply
+    └─ agent-extensions mcp ─────► ae_capabilities (stdio snapshot only)
+```
+
+## Where the data goes
+
+| Component | Reads and writes | Trust boundary |
+| --- | --- | --- |
+| [Interoperability](adapters.md) | Inspects available executables and known project skill paths. Prints configuration previews. Writes managed project skills on explicit apply. | Review the destination and template. Keep the checkout stable. The host controls discovery and permissions. |
+| [Persistence and collaboration](runtime.md) | A project-specific SQLite database stores objectives, job state, attempts, checkpoints and review decisions. Local checks read selected files. | A lease controls a job attempt, not a person's identity. Workers join explicitly. An ordinary status read does not recheck files; use `status TASK --verify-files`. |
+| [Memory](memory.md) | A separate SQLite database stores selected notes by project label. Reviewed JSON files carry handoffs. | Import requires the reviewed digest. Imported records are excluded from ordinary recall. Confirmation does not authenticate the source or authorize actions. |
+| [Verification and observability](evidence.md) | Reads a manifest or plan and selected artifacts, or one exported usage log. Reports results without keeping a history. | Set criteria separately from outputs. A valid report does not prove the producer's identity, the truth of its inputs or a provider's intent. |
+| [Perception](perception.md) | Runs local FFmpeg tools on explicit media and can write excerpts into a new directory. | Samples can miss events. Decode only with trusted binaries; the process limits are not a sandbox. |
+| [MCP](mcp.md) | Returns a startup snapshot of commands and executable presence. | No path arguments, task access or command execution. The calling host may forward results. |
+
+State defaults to `~/.agent-extensions`. Select a private root with
+`AGENT_EXTENSIONS_STATE_DIR` or an overriding global `--state-dir` option.
+Use separate OS accounts for independent users. Keep recovered notes,
+exports and queue state out of version control. There is no shared cloud
+database, implicit model session or background worker in this design.
+
+The adapter templates request explicit invocation. Client versions matter:
+OpenCode v2 discovery respected explicit selection in the tested build.
+The legacy v1 MCP option only changes configuration syntax. Do not rely on
+v1 to prevent automatic skill use. See [host qualification](adapters.md)
+for the actual scope of each client test.
+
+## Extend the command registry
+
+1. Put the behavior and its tests in the module that owns it. The five
+   implementation modules cover seven product areas. A new command does
+   not need a new service.
+2. Register the parser in `register(subparsers)` and use
+   `set_defaults(handler=...)`. A handler receives the parsed namespace
+   and returns a JSON-compatible dictionary. Outside discovery, the CLI
+   resolves `args.state_dir` to a path but does not create it for you.
+3. Omit `exit_code` for success or set the integer explicitly: 0 for
+   success, 1 for an adverse finding, 2 for invalid or insufficient input.
+   Report a safe reason, not raw input or exception text. Keep reserved
+   statuses distinct from task completion.
+4. If a separate module is necessary, add its package-owned name to
+   `_MODULES` in [the entry point](../src/agent_extensions/__main__.py).
+   Imports and registration must be free of writes, provider requests and
+   subprocesses. The CLI does not search projects for plugins.
+5. Exercise the installed entry point, failure paths and capability listing.
+   A registered command name can appear in discovery; that does not expose
+   an MCP tool to run it. See [contribution checks](../CONTRIBUTING.md).
