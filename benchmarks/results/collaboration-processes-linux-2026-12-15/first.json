@@ -1,0 +1,122 @@
+{
+  "python": "3.12.16",
+  "os": "Linux",
+  "sqlite": "3.55.0",
+  "median_wall_ms": {
+    "1": 2900.856,
+    "4": 1430.172
+  },
+  "trials": [
+    {
+      "pair": 1,
+      "width": 1,
+      "wall_ms": 2917.279,
+      "manual_jobs_accepted": 8,
+      "dependent_file_checks": 1,
+      "capacity_refusals": 4,
+      "premature_close_refusals": 2,
+      "same_label_review_refusals": 2,
+      "duplicate_attempts": 0
+    },
+    {
+      "pair": 1,
+      "width": 4,
+      "wall_ms": 1407.737,
+      "manual_jobs_accepted": 8,
+      "dependent_file_checks": 1,
+      "capacity_refusals": 4,
+      "premature_close_refusals": 2,
+      "same_label_review_refusals": 2,
+      "duplicate_attempts": 0
+    },
+    {
+      "pair": 2,
+      "width": 4,
+      "wall_ms": 1395.78,
+      "manual_jobs_accepted": 8,
+      "dependent_file_checks": 1,
+      "capacity_refusals": 4,
+      "premature_close_refusals": 2,
+      "same_label_review_refusals": 2,
+      "duplicate_attempts": 0
+    },
+    {
+      "pair": 2,
+      "width": 1,
+      "wall_ms": 2617.465,
+      "manual_jobs_accepted": 8,
+      "dependent_file_checks": 1,
+      "capacity_refusals": 4,
+      "premature_close_refusals": 2,
+      "same_label_review_refusals": 2,
+      "duplicate_attempts": 0
+    },
+    {
+      "pair": 3,
+      "width": 1,
+      "wall_ms": 2925.426,
+      "manual_jobs_accepted": 8,
+      "dependent_file_checks": 1,
+      "capacity_refusals": 4,
+      "premature_close_refusals": 2,
+      "same_label_review_refusals": 2,
+      "duplicate_attempts": 0
+    },
+    {
+      "pair": 3,
+      "width": 4,
+      "wall_ms": 1512.553,
+      "manual_jobs_accepted": 8,
+      "dependent_file_checks": 1,
+      "capacity_refusals": 4,
+      "premature_close_refusals": 2,
+      "same_label_review_refusals": 2,
+      "duplicate_attempts": 0
+    },
+    {
+      "pair": 4,
+      "width": 4,
+      "wall_ms": 1430.172,
+      "manual_jobs_accepted": 8,
+      "dependent_file_checks": 1,
+      "capacity_refusals": 4,
+      "premature_close_refusals": 2,
+      "same_label_review_refusals": 2,
+      "duplicate_attempts": 0
+    },
+    {
+      "pair": 4,
+      "width": 1,
+      "wall_ms": 2900.856,
+      "manual_jobs_accepted": 8,
+      "dependent_file_checks": 1,
+      "capacity_refusals": 4,
+      "premature_close_refusals": 2,
+      "same_label_review_refusals": 2,
+      "duplicate_attempts": 0
+    },
+    {
+      "pair": 5,
+      "width": 1,
+      "wall_ms": 2893.446,
+      "manual_jobs_accepted": 8,
+      "dependent_file_checks": 1,
+      "capacity_refusals": 4,
+      "premature_close_refusals": 2,
+      "same_label_review_refusals": 2,
+      "duplicate_attempts": 0
+    },
+    {
+      "pair": 5,
+      "width": 4,
+      "wall_ms": 1479.144,
+      "manual_jobs_accepted": 8,
+      "dependent_file_checks": 1,
+      "capacity_refusals": 4,
+      "premature_close_refusals": 2,
+      "same_label_review_refusals": 2,
+      "duplicate_attempts": 0
+    }
+  ],
+  "scope": "Installed CLI subprocess startup, SQLite coordination and explicit receipt checks; cached fixture. Reviewer is a separate cooperative label compared against predeclared values. No provider, independent account, model work, or general speedup claim."
+}

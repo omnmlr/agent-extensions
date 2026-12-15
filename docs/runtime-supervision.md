@@ -10,10 +10,14 @@ An explicitly started [Linux background checker](background-checks.md) can
 continue a selected finite plan after a terminal closes in the tested setup.
 It uses a separate state directory and does not start work on its own.
 
-When a foreground worker handles Ctrl+C, the CLI exits with 130 and returns its
-`interrupted` receipt. Check `runtime status TASK` to confirm the stored worker
-state. An abrupt termination may produce no receipt; do not assume the task
-paused or the lease was released. A later worker needs a fresh, explicit start.
+After Ctrl+C or abrupt termination, check `runtime status TASK` in the same
+project and state directory before retrying. Exit 130 alone does not establish
+what happened. A selected `runtime worker` handling Ctrl+C normally emits an
+`interrupted` receipt without revoking other workers' manual claims.
+`runtime run` can instead pause the whole task, revoke those claims and return
+no JSON. `runtime background wait` interrupts only observation. See
+[what Ctrl+C interrupts](runtime.md#what-ctrlc-interrupts). A later worker
+needs a fresh, explicit start.
 
 **Design only for automatic restart:** closing a terminal, logging out and
 rebooting are different events. An optional future supervisor would need a separate grant, not just a
