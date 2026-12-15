@@ -16,6 +16,14 @@ MAX_TEXT = 2048
 MAX_ITEMS = 16
 MAX_BYTES = 65_536
 
+# Keep the literal ASCII reservation aligned with runtime's local lease guard.
+# Reject incomplete markers too; a user may have copied only part of a lease.
+_RUNTIME_LEASE_PREFIX = "ae_lease_"
+
+
+def has_runtime_lease_marker(value: str) -> bool:
+    return _RUNTIME_LEASE_PREFIX in value
+
 # A last line of defence, not a guarantee that arbitrary text is safe to share.
 _SENSITIVE = re.compile(
     r"-----BEGIN [^\n]*PRIVATE KEY-----|"
@@ -39,7 +47,7 @@ def clean(value: str, length: int = MAX_TEXT) -> str:
     result = unicodedata.normalize("NFC", value.replace("\r\n", "\n").replace("\r", "\n")).strip()
     if not result or len(result) > length:
         raise ValueError("Expected nonblank text within the size limit.")
-    if _SENSITIVE.search(result):
+    if has_runtime_lease_marker(result) or _SENSITIVE.search(result):
         raise ValueError("Possible credential, personal detail or transcript. Use a safe summary.")
     return result
 

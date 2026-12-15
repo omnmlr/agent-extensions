@@ -101,6 +101,12 @@ is requested; deletion does not scrub backups, logs, snapshots or storage media.
 
 Checks for likely credentials, transcript prefixes, home paths and personal
 details can both miss content and reject safe notes. Summarize rather than paste.
+The literal lowercase Runtime lease marker is reserved: Memory rejects it in
+notes and handoffs, even if the value is incomplete. An older stored note with
+the marker in its body or tags is withheld from text search and handoff export.
+When listed without a query it shows an empty body, no tags, and
+`"withheld": true`. To remove it, use `forget` with its displayed ID. Nothing
+is deleted automatically. Remove any already-exported copies separately.
 A host that reads a preview or recalled text may send it to its own provider.
 Never auto-import or execute a suggestion, add untrusted data to an agent's
 instruction files, or treat a supplied evidence string as a passed test.

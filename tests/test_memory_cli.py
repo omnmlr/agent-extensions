@@ -73,6 +73,11 @@ class MemoryCliTests(unittest.TestCase):
         bad = "API_TOKEN=fixture_only_999"
         message = self.cli("remember", "--project", "a", "--stdin", stdin=bad, expect_success=False)
         self.assertNotIn(bad, message)
+        fake_lease = "ae_lease_fixture-not-a-credential"
+        message = self.cli("remember", "--project", "a", "--stdin", stdin=fake_lease,
+                           expect_success=False)
+        self.assertNotIn(fake_lease, message)
+        self.assertEqual(json.loads(message)["exit_code"], 2)
         self.cli("remember", "unscoped", expect_success=False)
         self.cli("remember", "--project", "a", "--stdin", stdin="x" * 3000, expect_success=False)
         self.cli("handoff", "import", "missing.json", "--project", "a", expect_success=False)

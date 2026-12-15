@@ -164,6 +164,91 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(len(self.b.recall(include_imported=True)["records"]), 1)
         self.assertTrue(self.file.exists())
 
+    def test_reserved_runtime_marker_rejected_at_each_handoff_boundary(self):
+        # Deliberately malformed and nonfunctional even without a runtime store.
+        marker = "ae_lease_fixture-not-a-credential"
+        for body, tags in ((f"Private scratch: {marker}", ()), ("summary", ("ae_lease_inert",))):
+            with self.subTest(body=body), self.assertRaisesRegex(ValueError, "safe summary") as err:
+                self.a.remember(body, tags=tags)
+            self.assertNotIn(marker, str(err.exception))
+        self.assertFalse(self.a.path.exists())
+
+        # Paths can also outlive the CLI call on disk; do not create a file named for a lease.
+        with self.assertRaisesRegex(ValueError, "without a reserved runtime lease marker") as err:
+            self.a.export_handoff(self.root / f"{marker}.json", objective="safe")
+        self.assertNotIn(marker, str(err.exception))
+        self.assertFalse(list(self.root.iterdir()))
+
+        self.a.export_handoff(self.file, objective="verify")
+        base = self.a.preview_handoff(self.file)["handoff"]
+        bad = {"objective": f"Adjacent text/{marker}"}
+        for field in ("constraints", "completed", "remaining", "evidence", "failures", "next_steps"):
+            bad[field] = [f"Visible text {marker}"]
+        bad["files"] = [f"notes/{marker}.md"]
+        for key, value in bad.items():
+            with self.subTest(field=key):
+                kwargs = {"objective": "verify", key: value}
+                out = self.root / "new.json"
+                with self.assertRaisesRegex(ValueError, "safe summary") as err:
+                    self.a.export_handoff(out, **kwargs)
+                self.assertNotIn(marker, str(err.exception))
+                self.assertFalse(out.exists())
+        for key, value in [*bad.items(), ("records", [
+            {"kind": "note", "text": "safe", "tags": ["ae_lease_inert"]},
+        ]), ("records", [{"kind": "note", "text": marker, "tags": []}])]:
+            with self.subTest(field=key):
+                raw = json.dumps({**base, key: value}).encode().replace(b"ae_lease_", b"ae_lease\\u005f")
+                self.file.write_bytes(raw)
+                with self.assertRaisesRegex(ValueError, "safe summary") as err:
+                    Memory.preview_handoff(self.file)
+                self.assertNotIn(marker, str(err.exception))
+                with self.assertRaisesRegex(ValueError, "safe summary") as err:
+                    self.b.import_handoff(self.file, confirm_digest=hashlib.sha256(raw).hexdigest())
+                self.assertNotIn(marker, str(err.exception))
+                self.assertFalse(self.b.path.exists())
+
+    def test_older_marker_rows_redacted_without_losing_safe_records_or_ids(self):
+        local = self.a.remember("one local body", tags=["safe"])
+        healthy = self.a.remember("affected lease tracking stays local")
+        snapshot = self.a.export_handoff(self.file, objective="checkpoint")
+        imported = self.a.import_handoff(self.file, confirm_digest=snapshot["sha256"])
+        # Populate ordinary older-row fixtures only. Do not mint any lease.
+        marker = "ae_lease_fixture-not-a-credential"
+        tag = "ae_lease_inert"
+        with closing(sqlite3.connect(self.a.path)) as conn, conn:
+            conn.execute("UPDATE notes SET text=? WHERE id=?", (f"one local body {marker}", local["id"]))
+            conn.execute("UPDATE notes SET tags=? WHERE id=?", (json.dumps([tag]), imported["ids"][0]))
+        first = self.a.recall(record_id=local["id"])["records"][0]
+        second = self.a.recall(handoff=snapshot["sha256"])["records"][0]
+        self.assertEqual([first["id"], second["id"]], [local["id"], imported["ids"][0]])
+        self.assertEqual([first["origin"], second["origin"]], ["local", "imported"])
+        for record in (first, second):
+            self.assertIs(record["withheld"], True)
+            self.assertEqual(record["text"], "")
+            self.assertEqual(record["tags"], [])
+            self.assertNotIn("ae_lease_", json.dumps(record))
+        surviving = self.a.recall("lease", include_imported=True)["records"]
+        self.assertEqual([r["id"] for r in surviving], [healthy["id"]])
+        self.assertFalse(self.a.recall("local body", include_imported=True)["records"])
+        self.assertFalse(self.a.recall("checkpoint", include_imported=True)["records"])
+        page = self.a.recall(limit=1, include_imported=True)
+        self.assertEqual(page["records"][0]["id"], healthy["id"])
+        self.assertEqual(page["next_offset"], 1)
+        page = self.a.recall(offset=page["next_offset"], limit=1, include_imported=True)
+        self.assertIs(page["records"][0]["withheld"], True)
+        self.assertEqual(page["records"][0]["id"], local["id"])
+        self.assertEqual(page["shown_chars"], 0)
+        self.assertEqual(page["next_offset"], 2)
+        self.assertEqual(self.a.recall(offset=page["next_offset"], limit=1, include_imported=True)
+                         ["records"][0]["id"], imported["ids"][0])
+        with self.assertRaisesRegex(ValueError, "safe summary") as err:
+            self.a.export_handoff(self.root / "next.json", objective="safe", record_ids=[local["id"]])
+        self.assertNotIn("ae_lease_", str(err.exception))
+        self.assertFalse((self.root / "next.json").exists())
+        self.assertTrue(self.a.forget(first["id"])["deleted"])
+        self.assertTrue(self.a.forget(second["id"])["deleted"])
+        self.assertEqual([r["id"] for r in self.a.recall(include_imported=True)["records"]], [healthy["id"]])
+
     def test_bytes_must_match_preview(self):
         before = self.a.export_handoff(self.file, objective="test")
         with self.file.open("ab") as handle:

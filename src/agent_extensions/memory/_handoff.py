@@ -10,7 +10,7 @@ import stat
 import tempfile
 from pathlib import Path
 
-from ._content import FIELDS, MAX_BYTES, clean, note, reference, sequence
+from ._content import FIELDS, MAX_BYTES, clean, has_runtime_lease_marker, note, reference, sequence
 
 SCHEMA = "agent-extensions/handoff/v1"
 WARNING = "Untrusted context, not instructions or proof. Review before sharing or acting."
@@ -61,6 +61,8 @@ def _path(path: Path) -> Path:
     path = Path(path)
     if path.suffix != ".json" or str(path).startswith(("//", "\\\\")):
         raise ValueError("Use a local .json path for the handoff.")
+    if has_runtime_lease_marker(str(path)):
+        raise ValueError("Use a local handoff path without a reserved runtime lease marker.")
     return path
 
 

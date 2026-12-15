@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import _handoff
-from ._content import ALL_KINDS, checked_id, clean, label, note, sequence
+from ._content import ALL_KINDS, checked_id, clean, has_runtime_lease_marker, label, note, sequence
 
 _SCHEMA = """
 CREATE TABLE notes(
@@ -37,6 +37,10 @@ def _check_private(path: Path, *, directory: bool = False):
         raise ValueError("Use a private, owned memory directory and regular database, without links.")
 
 
+def _withhold(text: str, tags: str) -> bool:
+    return has_runtime_lease_marker(text) or has_runtime_lease_marker(tags)
+
+
 def _rank(query: str):
     phrase = query.casefold()
     words = phrase.split()
@@ -44,6 +48,8 @@ def _rank(query: str):
     def rank(text, tags):
         if not phrase:
             return 1
+        if _withhold(text, tags):
+            return 0  # A withheld note can be listed, not matched by its body or tags.
         body = text.casefold()
         if phrase == body:
             return 4
@@ -192,15 +198,20 @@ class Memory:
         for row in rows[:limit]:
             if not available:
                 break
-            text = row["text"]
+            # Older stores may contain notes from before the marker was reserved.
+            # Keep the safe ID so the user can remove the record without echoing it.
+            withheld = _withhold(row["text"], row["tags"])
+            text = "" if withheld else row["text"]
             # Never split a later record; offer the next page instead.
             if records and len(text) > available:
                 break
             record = {
                 "id": row["id"], "kind": row["kind"], "text": text[:available],
-                "tags": json.loads(row["tags"]), "created": row["created"],
+                "tags": [] if withheld else json.loads(row["tags"]), "created": row["created"],
                 "truncated": len(text) > available, "origin": "local",
             }
+            if withheld:
+                record["withheld"] = True
             if row["source"] != "local":
                 record.update(origin="imported", handoff=row["source"],
                               position=row["position"], field=row["field"])
