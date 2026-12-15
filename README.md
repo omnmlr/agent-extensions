@@ -39,6 +39,10 @@ Every command runs in a fresh process.
 {"first_pass": ["accepted", "blocked"], "checkpoint_restored": true, "attempts": [1, 2], "state": "completed"}
 ```
 
+With FFmpeg and ffprobe installed, try the [two-role screenshot review](examples/review_screenshot.md).
+It shows how to hand off only the selected context, verify a report against a
+separate pin, and refuse sign-off after the receipt changes. No model runs.
+
 The CLI has no third-party runtime dependencies. Pip may fetch the build
 backend. With setuptools 77+ already installed, use
 `python -m pip install --no-index --no-build-isolation --no-deps .` to build offline.
