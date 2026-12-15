@@ -24,9 +24,9 @@ python -m venv .venv
 Activate the environment with `. .venv/bin/activate` on macOS/Linux or
 `.\.venv\Scripts\Activate.ps1` in Windows PowerShell. Then:
 
-The capability report can look up programs on PATH. Use it with trusted
-local PATH entries and a known-local working directory on Windows, or skip
-that line and run the offline example directly.
+On Windows the capability report does not search PATH: `null` means
+presence is unknown, not absent. On macOS and Linux use trusted local PATH
+entries, or skip the report and run the offline example directly.
 
 ```sh
 python -m pip install .
@@ -57,8 +57,7 @@ backend. With setuptools 77+ already installed, use
 
 The CLI already works without installing anything into an agent. Install
 project skills only if you want native shortcuts and know which clients will
-read the checkout. With a trusted project and trusted local PATH entries,
-preview first:
+read the checkout. From a trusted local project, preview first:
 
 ```sh
 agent-extensions doctor
@@ -66,9 +65,11 @@ agent-extensions enable memory --agent codex --show-content --plan-digest
 ```
 
 [Choose the reader case for this project](docs/adapters.md#check-the-opencode-version-before-installing-skills)
-before applying, even for a Claude Code or Codex skill. A PATH result or a
-clean preview cannot tell you whether another client will read it. With v1
-or unknown OpenCode readers, use the CLI or manual read-only MCP instead.
+before applying, even for a Claude Code or Codex skill. On Windows, use
+`--no-opencode-readers` for a verified Codex- or Claude-only project, or
+`--opencode-major 2` for verified v2 readers. A PATH result or a clean preview
+cannot tell you whether another client will read it. With v1 or unknown
+OpenCode readers, use the CLI or manual read-only MCP instead.
 
 Review the paths and templates. Choose `claude-code`, `codex` or `opencode`
 and [bind apply to the reviewed preview](docs/adapters.md#require-the-same-preview-before-writing).
@@ -79,8 +80,8 @@ Preview all skills for one host with
 Skills are instructions, not permissions. Installing them neither signs in
 to an agent nor enables MCP. `agent-extensions connect --agent claude-code`
 prints a configuration **preview**. The [local MCP server](docs/mcp.md)
-exposes read-only discovery, not a shell. Its capability checks can look up
-programs on PATH too.
+exposes read-only discovery, not a shell. It reports the same PATH status
+as the CLI.
 
 ## What you can do
 
