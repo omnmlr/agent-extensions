@@ -120,6 +120,27 @@ are noisy. A single 8192×2048 full repaint stress run counted all 16,777,216
 changes in both modes (2.26 s global, 2.26 s grouped with mask). This stress
 test needs extra memory for fixture generation, decoding and PNG compression.
 
+## Read timestamp gaps (optional)
+
+    agent-extensions perception watch recording.mp4 --start 2 --seconds 4 --sampling-gaps
+
+With this option, visual.sampling_gaps describes timestamps in two different
+sets: the decoded 64×36 probes used for change scoring and the selected frames
+listed or exported. For each set it reports first and last timestamps, time from
+the requested start to the first and from the last to the requested exclusive end,
+and the widest interval strictly between adjacent samples. That interval contains
+its two endpoints and duration (earliest wins a tie), or null when there is
+only one sample. A seek with no frame still fails; it does not return a zero-gap
+or a no-event receipt. No extra media is decoded, sampled or written.
+
+The boundary times describe the **request**, not the video stream. For a still,
+or a stream ending before the request ends, a long tail need not contain video.
+The two sets represent sample instants, not observed continuous intervals. The
+widest interval can help pick a shorter window for a recheck; it does not prove
+an event occurred, rule out an event, measure the source's frame cadence or
+guarantee detection of events longer than the gap. Decode, scaling, contrast
+thresholds, view obstruction and transient state changes can all hide evidence.
+
 ## Sampling and limits
 
 * `--start`: 0–86,400 seconds. `--seconds`: 0.05–60 seconds (default 20).

@@ -309,7 +309,42 @@ def _select(times, scores, count):
     return sorted(chosen.items()), ranked
 
 
-def _visual(source, start, seconds, hz, count, deadline):
+def _sampling_gaps(probe_times, selected_times, start, seconds):
+    # The decoded timestamps and requested bounds already have microsecond
+    # precision; integer arithmetic makes equal-gap tie-breaking predictable.
+    scale = 1_000_000
+    start_tick = round(start * scale)
+    end_tick = start_tick + round(seconds * scale)
+
+    def describe(times):
+        ticks = [round(t * scale) for t in times]
+        widest = max(zip(ticks, ticks[1:]), key=lambda span: span[1] - span[0],
+                    default=None)
+        return {
+            "first_s": times[0],
+            "last_s": times[-1],
+            "before_first_seconds": (ticks[0] - start_tick) / scale,
+            "after_last_seconds": (end_tick - ticks[-1]) / scale,
+            "largest_between": (
+                None if widest is None else {
+                    "after_s": widest[0] / scale,
+                    "before_s": widest[1] / scale,
+                    "duration_s": (widest[1] - widest[0]) / scale,
+                }
+            ),
+        }
+
+    return {
+        "basis": "decoded-frame-timestamps-only",
+        "boundary_scope": "requested-window-not-source-extent",
+        "requested_start_s": start_tick / scale,
+        "requested_end_s_exclusive": end_tick / scale,
+        "probes": describe(probe_times),
+        "selected_frames": describe(selected_times),
+    }
+
+
+def _visual(source, start, seconds, hz, count, deadline, *, sampling_gaps=False):
     maximum = math.ceil(seconds * hz)
     filters = f"{_grid(seconds, hz)},scale=64:36:flags=area,format=rgb24,{_stamp()}"
     data, times = source.decode(
@@ -329,7 +364,7 @@ def _visual(source, start, seconds, hz, count, deadline):
         rgb = [round(sum(probes[i][c::3]) / (_GRID_BYTES // 3)) for c in range(3)]
         frames.append({"time_s": times[i], "reason": reason, "mean_rgb": rgb,
                        "probe_index": i})
-    return {
+    result = {
         "method": "sampled-rgb-difference", "max_probes_per_second": hz,
         "probe_count": len(times), "last_probe_s": times[-1],
         "candidate_count": len(ranked),
@@ -339,6 +374,11 @@ def _visual(source, start, seconds, hz, count, deadline):
         ],
         "frames": frames,
     }
+    if sampling_gaps:
+        result["sampling_gaps"] = _sampling_gaps(
+            times, [frame["time_s"] for frame in frames], start, seconds,
+        )
+    return result
 
 
 def _signal(source, start, seconds, deadline, destination):
@@ -530,7 +570,8 @@ def _compare(sources, start, seconds, deadline, *, regions=None, mask_output=Non
 
 
 def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
-                  hz=4, frames=6, output=None, regions=None, mask_output=None) -> dict:
+                  hz=4, frames=6, output=None, regions=None, mask_output=None,
+                  sampling_gaps=False) -> dict:
     """Return timestamped JSON-compatible evidence. No processing runs on import."""
     if mode not in ("inspect", "watch", "listen", "compare"):
         raise MediaError("unknown perception mode")
@@ -540,6 +581,8 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
         raise MediaError("only compare supports --regions and --mask-output")
     if regions is not None and (type(regions) is not int or regions not in TILE_SIZES):
         raise MediaError("--regions requires a tile size of 32, 64, 128 or 256 pixels")
+    if type(sampling_gaps) is not bool or (sampling_gaps and mode != "watch"):
+        raise MediaError("only watch supports --sampling-gaps")
     if output is not None and mode not in ("watch", "listen"):
         raise MediaError("only watch and listen can export media")
     if not 0 <= start <= 86400 or not 0.05 <= seconds <= _MAX_SECONDS:
@@ -575,7 +618,9 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
         if mode == "watch":
             if "video" not in source.info:
                 raise MediaError("no visual stream; use listen for audio")
-            result["visual"] = _visual(source, start, seconds, hz, frames, deadline)
+            result["visual"] = _visual(
+                source, start, seconds, hz, frames, deadline, sampling_gaps=sampling_gaps,
+            )
         if mode == "listen" or (mode == "watch" and "audio" in source.info):
             if "audio" not in source.info:
                 raise MediaError("no audio stream")
@@ -602,6 +647,7 @@ def _handle(args):
             hz=getattr(args, "hz", 4), frames=getattr(args, "frames", 6),
             output=getattr(args, "output", None), regions=getattr(args, "regions", None),
             mask_output=getattr(args, "mask_output", None),
+            sampling_gaps=getattr(args, "sampling_gaps", False),
         )
     except MediaError as exc:
         return {"error": str(exc), "exit_code": 2}
@@ -633,6 +679,8 @@ def _commands(parser):
         if mode == "watch":
             p.add_argument("--hz", type=int, default=4, help="Probe buckets per second (1..8).")
             p.add_argument("--frames", type=int, default=6, help="Maximum selected frames (1..12).")
+            p.add_argument("--sampling-gaps", action="store_true",
+                           help="Report gaps between actual sample times, not event coverage.")
             p.add_argument("--output", help="New directory for timestamp-matched PNGs.")
         if mode == "listen":
             p.add_argument("--output", help="New directory for a 16 kHz mono WAV excerpt.")

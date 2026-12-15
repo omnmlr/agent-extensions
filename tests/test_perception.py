@@ -29,7 +29,8 @@ class GuardTests(unittest.TestCase):
             for kw in ({"seconds": float("nan")}, {"seconds": 61}, {"start": -1},
                        {"start": float("inf")}, {"frames": 0}, {"frames": 13},
                        {"hz": 9}, {"hz": 2.5}, {"mode": "inspect", "output": "unsafe"},
-                       {"mode": "compare"}, {"other": "file.png"}, {"mode": "describe"}):
+                       {"mode": "compare"}, {"other": "file.png"}, {"mode": "describe"},
+                       {"mode": "listen", "sampling_gaps": True}, {"sampling_gaps": "yes"}):
                 with self.subTest(kw=kw), self.assertRaises(p.MediaError):
                     p.inspect_media("unknown.mp4", **kw)
 
@@ -82,6 +83,14 @@ class GuardTests(unittest.TestCase):
                           line.replace(b"ae_sample=1", b"source metadata")):
             with self.subTest(data=malformed), self.assertRaises(p.MediaError):
                 p._times(malformed, 0, 1, 1)
+
+    def test_sampling_gaps_resolve_equal_microsecond_intervals_to_first(self):
+        gaps = p._sampling_gaps([0.1, 0.2, 0.3], [0.1, 0.3], 0.05, 0.3)
+        self.assertEqual(gaps["probes"]["largest_between"],
+                         {"after_s": 0.1, "before_s": 0.2, "duration_s": 0.1})
+        self.assertEqual(gaps["selected_frames"]["largest_between"]["duration_s"], 0.2)
+        self.assertEqual(gaps["probes"]["before_first_seconds"], 0.05)
+        self.assertEqual(gaps["probes"]["after_last_seconds"], 0.05)
 
     def test_runtime_bounds_and_credential_isolation(self):
         original = subprocess.Popen
@@ -249,6 +258,71 @@ class RealMediaTests(unittest.TestCase):
         self.assertEqual([x["time_s"] for x in frames], [0, 0.3, 0.9, 1.4])
         self.assertEqual([(f["width"], f["height"]) for f in frames], [(960, 540)] * 4)
         self.assertNotIn("signal", result)
+
+    def test_opt_in_sampling_gaps_measure_sparse_timestamps_without_changing_export(self):
+        path = self.base / "sparse-gaps.mkv"
+        subprocess.run([
+            p._tool("ffmpeg"), "-nostdin", "-v", "error",
+            "-f", "lavfi", "-i", "color=blue:size=64x36:rate=10:duration=1.5",
+            "-vf", r"select=eq(n\,0)+eq(n\,3)+eq(n\,9)+eq(n\,14)",
+            "-fps_mode", "passthrough", "-c:v", "ffv1", "-threads", "1", str(path),
+        ], check=True, timeout=15)
+        base = [
+            sys.executable, "-BP", "-m", "agent_extensions", "perception", "watch", str(path),
+            "--start", "0.15", "--seconds", "1.65", "--hz", "8", "--frames", "2",
+        ]
+        destinations = [self.base / "gaps-absent", self.base / "gaps-present"]
+        default, augmented = [
+            json.loads(subprocess.check_output(
+                base + ["--output", str(folder)] + (["--sampling-gaps"] if i else []),
+                text=True, timeout=30,
+            ))
+            for i, folder in enumerate(destinations)
+        ]
+        self.assertNotIn("sampling_gaps", default["visual"])
+        gaps = augmented["visual"].pop("sampling_gaps")
+        self.assertEqual(default, augmented)
+        self.assertEqual([f["time_s"] for f in augmented["visual"]["frames"]], [0.3, 1.4])
+        for frame in default["visual"]["frames"]:
+            self.assertEqual((destinations[0] / frame["file"]).read_bytes(),
+                             (destinations[1] / frame["file"]).read_bytes())
+        self.assertEqual(gaps, {
+            "basis": "decoded-frame-timestamps-only",
+            "boundary_scope": "requested-window-not-source-extent",
+            "requested_start_s": 0.15, "requested_end_s_exclusive": 1.8,
+            "probes": {
+                "first_s": 0.3, "last_s": 1.4,
+                "before_first_seconds": 0.15, "after_last_seconds": 0.4,
+                "largest_between": {"after_s": 0.3, "before_s": 0.9, "duration_s": 0.6},
+            },
+            "selected_frames": {
+                "first_s": 0.3, "last_s": 1.4,
+                "before_first_seconds": 0.15, "after_last_seconds": 0.4,
+                "largest_between": {"after_s": 0.3, "before_s": 1.4, "duration_s": 1.1},
+            },
+        })
+        # Timestamps exactly on the exclusive request end are never counted.
+        shorter = p.inspect_media(path, start=0.3, seconds=0.6, hz=8, sampling_gaps=True)
+        self.assertEqual(shorter["visual"]["probe_count"], 1)
+        self.assertEqual(shorter["visual"]["sampling_gaps"]["probes"], {
+            "first_s": 0.3, "last_s": 0.3,
+            "before_first_seconds": 0.0, "after_last_seconds": 0.6,
+            "largest_between": None,
+        })
+        with self.assertRaises(p.MediaError):
+            p.inspect_media(path, start=2, sampling_gaps=True)
+
+    def test_sampling_gaps_do_not_extend_a_still_image_into_a_video(self):
+        path = self.base / "sampling-still.png"
+        path.write_bytes(p._png(8, 8, bytes([0, 0, 0, 255]) * 64))
+        visual = p.inspect_media(path, seconds=0.5, sampling_gaps=True)["visual"]
+        self.assertEqual(visual["probe_count"], 1)
+        gaps = visual["sampling_gaps"]
+        self.assertEqual(gaps["probes"], gaps["selected_frames"])
+        self.assertEqual(gaps["probes"]["first_s"], 0.0)
+        self.assertEqual(gaps["probes"]["last_s"], 0.0)
+        self.assertIsNone(gaps["probes"]["largest_between"])
+        self.assertEqual(gaps["probes"]["after_last_seconds"], 0.5)
 
     def test_no_overwrite_or_export_if_validation_fails(self):
         sentinel = self.base / "frame-001.png"
