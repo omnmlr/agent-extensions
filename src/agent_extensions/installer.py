@@ -348,8 +348,17 @@ def _status(path: Path, actual: bytes | None, expected: bytes) -> str:
         return "missing"
     if _matches(actual, expected):
         return "current"
-    if hashlib.sha256(actual).hexdigest() in _PRIOR_DIGESTS.get(path.as_posix(), ()):
-        return "outdated"
+    prior = _PRIOR_DIGESTS.get(path.as_posix(), ())
+    if prior:
+        if hashlib.sha256(actual).hexdigest() in prior:
+            return "outdated"
+        # Treat uniform Git checkout CRLF as an encoding of an exact LF
+        # template. Comparison never rewrites the original snapshot used for
+        # preflight and rollback, and mixed endings still look like an edit.
+        lf = actual.replace(b"\r\n", b"\n")
+        if (lf != actual and b"\r" not in lf and _matches(actual, lf)
+                and hashlib.sha256(lf).hexdigest() in prior):
+            return "outdated"
     return "conflict"
 
 

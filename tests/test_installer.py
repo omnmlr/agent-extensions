@@ -247,9 +247,10 @@ class InstallerTests(unittest.TestCase):
         path = Path(".claude/skills/ae-memory/SKILL.md")
         target = self.project / path
         target.parent.mkdir(parents=True)
-        original = b"previous template"
+        previous = b"previous template\n"
+        original = previous.replace(b"\n", b"\r\n")
         target.write_bytes(original)
-        digests = {path.as_posix(): frozenset({hashlib.sha256(original).hexdigest()})}
+        digests = {path.as_posix(): frozenset({hashlib.sha256(previous).hexdigest()})}
         with mock.patch.object(installer, "_PRIOR_DIGESTS", digests):
             plan, changes = installer._plan(
                 self.project, ["claude-code"], ["memory", "perception"], "init"
@@ -305,6 +306,66 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual([], self.cli("doctor")["blocked"])
         self.cli("uninstall", "--agent", "codex", "--apply")
         self.assertFalse(list(self.project.rglob("SKILL.md")))
+
+    def test_upgrade_and_uninstall_recognize_crlf_historical_templates(self):
+        parser = installer.argparse.ArgumentParser()
+        installer.register(parser.add_subparsers(required=True))
+        expected = {
+            path: contents
+            for host in installer.HOSTS
+            for path, contents in installer._files(host, "memory").items()
+        }
+        canonical = {path: data + b"\n# First template revision.\n" for path, data in expected.items()}
+        checkout = {path: data.replace(b"\n", b"\r\n") for path, data in canonical.items()}
+        prior = {path.as_posix(): frozenset({hashlib.sha256(data).hexdigest()})
+                 for path, data in canonical.items()}
+
+        def write_checkout():
+            for path, data in checkout.items():
+                target = self.project / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+
+        def run(verb, *flags):
+            options = parser.parse_args([verb, "--project", str(self.project),
+                                         "--extension", "memory", "--agent", "all", *flags])
+            return options.handler(options)
+
+        host_config = self.project / "opencode.jsonc"
+        host_config.write_bytes(b"// preserve existing config bytes\r\n")
+        write_checkout()
+        with mock.patch.object(installer, "_PRIOR_DIGESTS", prior):
+            preview = run("init", "--opencode-major", "2")
+            self.assertFalse(preview["applied"])
+            self.assertEqual(len(expected), len(preview["files"]))
+            self.assertTrue(all(row["action"] == "update" for row in preview["files"]), preview)
+            for path, data in checkout.items():
+                self.assertEqual((self.project / path).read_bytes(), data)
+            self.assertTrue(run("init", "--opencode-major", "2", "--apply")["applied"])
+            for path, data in expected.items():
+                self.assertEqual((self.project / path).read_bytes(), data)
+
+            # A user can also remove a prior version without upgrading it first.
+            write_checkout()
+            self.assertTrue(run("uninstall", "--apply")["applied"])
+            self.assertTrue(all(not (self.project / path).exists() for path in expected))
+        self.assertEqual(host_config.read_bytes(), b"// preserve existing config bytes\r\n")
+
+    def test_crlf_historical_ownership_still_requires_the_exact_path_and_contents(self):
+        path = Path(".claude/skills/ae-memory/SKILL.md")
+        other_path = Path(".claude/skills/ae-verification/SKILL.md")
+        pinned = b"old\nskill\nbody\n"
+        good = pinned.replace(b"\n", b"\r\n")
+        foreign = (b"old\r\nskill\nbody\r\n", b"old\r\nskill\r\nedited\r\n",
+                   b"old\r\nskill\r\nbody\r", good + b"\r\n")
+        prior = {path.as_posix(): frozenset({hashlib.sha256(pinned).hexdigest()})}
+        expected = installer.render_skill("memory")
+        with mock.patch.object(installer, "_PRIOR_DIGESTS", prior):
+            self.assertEqual(installer._status(path, good, expected), "outdated")
+            self.assertEqual(installer._status(other_path, good, expected), "conflict")
+            for data in foreign:
+                with self.subTest(data=data):
+                    self.assertEqual(installer._status(path, data, expected), "conflict")
 
     @unittest.skipUnless(os.name == "posix", "POSIX hardlink installation")
     def test_transient_unlink_failure_after_publish_rolls_back(self):
