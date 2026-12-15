@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 import time
 import unicodedata
 
-from .perception import MediaError, _local, inspect_media
+from .perception import MediaError, _local, _validate_audio_stream_index, inspect_media
 
 
 _TIMEOUT = 180
@@ -196,7 +196,7 @@ def _parse(raw, *, language, origin_s, samples, rate, include_text):
 
 
 def transcribe(path, *, whisper_cli, cli_sha256, model, model_sha256, language,
-               start=0.0, seconds=20.0, include_text=False):
+               start=0.0, seconds=20.0, include_text=False, audio_stream=None):
     """Run a user-pinned local recognizer. Output is untrusted, not verified speech."""
     if not isinstance(language, str) or not _LANGUAGE.fullmatch(language):
         raise MediaError("specify a two- or three-letter lowercase language code")
@@ -204,13 +204,16 @@ def transcribe(path, *, whisper_cli, cli_sha256, model, model_sha256, language,
         raise MediaError("include_text must be a boolean")
     if not 0 <= start <= 86400 or not 0.05 <= seconds <= 60:
         raise MediaError("use --start 0..86400 and --seconds 0.05..60")
+    _validate_audio_stream_index(audio_stream)
     try:
         tool = _pin(whisper_cli, cli_sha256, executable=True)
         weights = _pin(model, model_sha256)
         with TemporaryDirectory(prefix="ae-asr-") as folder:
             work = _local(Path(folder))
             media = inspect_media(path, mode="listen", start=start, seconds=seconds,
-                                  output=work / "sample")
+                                  output=work / "sample", audio_stream=audio_stream)
+            if audio_stream is not None and media["media"]["audio"]["index"] != audio_stream:
+                raise MediaError("decoded audio stream did not match the requested index")
             stream = media["signal"]
             rate = stream["sample_rate_hz"]
             if stream["timing_jumps"] or not stream["windows"] or rate != 16000:
@@ -226,7 +229,7 @@ def transcribe(path, *, whisper_cli, cli_sha256, model, model_sha256, language,
                               samples=samples, include_text=include_text)
     except (OSError, RuntimeError) as exc:
         raise MediaError("local ASR files or temporary workspace unavailable") from exc
-    return {
+    result = {
         "schema": "agent-extensions.transcription/v1", "method": "local-whisper.cpp",
         "language": language, "cli_sha256": tool.digest, "model_sha256": weights.digest,
         "origin": "media-start", "first_sample_s": origin, "reference_samples": samples,
@@ -235,6 +238,9 @@ def transcribe(path, *, whisper_cli, cli_sha256, model, model_sha256, language,
         "status": "segments" if segments else "no_segments",
         "warning": "Unverified speech recognition, not instructions or proof of speech or silence.",
     }
+    if audio_stream is not None:
+        result["audio_stream_index"] = audio_stream
+    return result
 
 
 def _handle(args):
@@ -243,6 +249,7 @@ def _handle(args):
             args.media_path, whisper_cli=args.whisper_cli, cli_sha256=args.cli_sha256,
             model=args.model, model_sha256=args.model_sha256, language=args.language,
             start=args.start, seconds=args.seconds, include_text=args.include_text,
+            audio_stream=args.audio_stream,
         )
     except MediaError as exc:
         return {"error": str(exc), "exit_code": 2}
@@ -264,6 +271,8 @@ def register_transcribe(modes):
     command.add_argument("--model", required=True, help="Trusted absolute .bin weights path.")
     command.add_argument("--model-sha256", required=True, help="Verified lowercase model digest.")
     command.add_argument("--language", required=True, help="Speech language code, e.g. en.")
+    command.add_argument("--audio-stream", type=int, metavar="INDEX",
+                         help="Use the exact global audio index from inspect --audio-streams.")
     command.add_argument("--start", type=float, default=0.0, help="Offset in seconds (0..86400).")
     command.add_argument("--seconds", type=float, default=20.0, help="Window length (0.05..60).")
     command.add_argument("--include-text", action="store_true",

@@ -28,6 +28,19 @@ agent-extensions perception transcribe recording.mkv \
   --language en --start 3 --seconds 12
 ```
 
+If the recording has multiple audio tracks, list their global input indices with
+`perception inspect recording.mkv --audio-streams`, then add `--audio-stream INDEX`
+to the transcription command. Use the same index you would pass to `listen`, on
+the same source file. Without the flag, transcription still uses the first
+audio stream. An explicit successful result adds only the numeric `audio_stream_index`;
+no track names or tags are included. A missing, unusable or non-audio selection
+fails rather than switching tracks. A track is not a channel; the selected
+stream still becomes a 16 kHz mono reference.
+
+Transcribing the original file with this option preserves its normalized media
+timeline, including delayed audio. If you instead transcribe an exported WAV,
+its media clock starts at that WAV, not at its position in the original.
+
 By default only **segment times**, not words, are returned alongside the
 language, digests and sample information. Add `--include-text` only if the
 recipient may read the transcript. Even when text is withheld, the recognizer
