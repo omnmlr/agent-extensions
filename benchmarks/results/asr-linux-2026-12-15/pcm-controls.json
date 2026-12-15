@@ -1,0 +1,143 @@
+{
+  "schema": "agent-extensions.pcm-evidence-study/v1",
+  "seconds_per_case": 11,
+  "paired_runs_per_case": 3,
+  "whisper_cli_sha256": "11e0608e998f7d4e0361271c007ae3a31a437f549fa140f1a29a6a505f31c0e3",
+  "model_sha256": "c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b",
+  "method": "Local opt-in tiny.en Q5_1; network-denied; generated waveforms only",
+  "decode_only_control_is_not_skip_policy": true,
+  "calibration": [
+    {
+      "source": "exact_zero_mono",
+      "source_channels": 1,
+      "source_nonzero_samples": 0,
+      "reference_nonzero_samples": 0,
+      "reference_total_samples": 176000,
+      "reference_all_samples_zero": true,
+      "identical_prior_result_when_new_field_removed": 3,
+      "nonempty_hypotheses": 3,
+      "failed_recognizer_calls": 0,
+      "seconds": {
+        "existing_asr": [
+          1.0624353519997385,
+          0.8057211150007788,
+          0.9332543520004037
+        ],
+        "measured_flag_asr": [
+          1.023282965999897,
+          0.8485208209995108,
+          0.8064177599999311
+        ],
+        "decode_only_control": [
+          0.13644931799990445,
+          0.13466288500058,
+          0.13477690599938796
+        ]
+      },
+      "median_seconds": {
+        "existing_asr": 0.9332543520004037,
+        "measured_flag_asr": 0.8485208209995108,
+        "decode_only_control": 0.13477690599938796
+      }
+    },
+    {
+      "source": "one_count_single_sample",
+      "source_channels": 1,
+      "source_nonzero_samples": 1,
+      "reference_nonzero_samples": 1,
+      "reference_total_samples": 176000,
+      "reference_all_samples_zero": false,
+      "identical_prior_result_when_new_field_removed": 3,
+      "nonempty_hypotheses": 3,
+      "failed_recognizer_calls": 0,
+      "seconds": {
+        "existing_asr": [
+          0.9460741020002388,
+          0.7932520670001395,
+          0.8222631970002112
+        ],
+        "measured_flag_asr": [
+          0.8841545989998849,
+          0.8132336730004681,
+          0.8412075279993587
+        ],
+        "decode_only_control": [
+          0.13597061800010124,
+          0.13509620100012398,
+          0.13516505700044945
+        ]
+      },
+      "median_seconds": {
+        "existing_asr": 0.8222631970002112,
+        "measured_flag_asr": 0.8412075279993587,
+        "decode_only_control": 0.13516505700044945
+      }
+    },
+    {
+      "source": "quiet_440_hz_peak_two_counts",
+      "source_channels": 1,
+      "source_nonzero_samples": 146960,
+      "reference_nonzero_samples": 146960,
+      "reference_total_samples": 176000,
+      "reference_all_samples_zero": false,
+      "identical_prior_result_when_new_field_removed": 3,
+      "nonempty_hypotheses": 3,
+      "failed_recognizer_calls": 0,
+      "seconds": {
+        "existing_asr": [
+          0.7951121960004457,
+          0.8710080000000744,
+          0.9461440790000779
+        ],
+        "measured_flag_asr": [
+          0.815334625000105,
+          0.8406302359999245,
+          0.9381284279997999
+        ],
+        "decode_only_control": [
+          0.18691742999999406,
+          0.13524884300022677,
+          0.13485408799988363
+        ]
+      },
+      "median_seconds": {
+        "existing_asr": 0.8710080000000744,
+        "measured_flag_asr": 0.8406302359999245,
+        "decode_only_control": 0.13524884300022677
+      }
+    },
+    {
+      "source": "equal_and_opposite_stereo",
+      "source_channels": 2,
+      "source_nonzero_samples": 346500,
+      "reference_nonzero_samples": 0,
+      "reference_total_samples": 176000,
+      "reference_all_samples_zero": true,
+      "identical_prior_result_when_new_field_removed": 3,
+      "nonempty_hypotheses": 3,
+      "failed_recognizer_calls": 0,
+      "seconds": {
+        "existing_asr": [
+          0.850194179999562,
+          0.7882556980002846,
+          0.7862199840001267
+        ],
+        "measured_flag_asr": [
+          0.9727641540002878,
+          0.8063093720002144,
+          0.8530161809994752
+        ],
+        "decode_only_control": [
+          0.18514379099997313,
+          0.13466413199967064,
+          0.13475435400050628
+        ]
+      },
+      "median_seconds": {
+        "existing_asr": 0.7882556980002846,
+        "measured_flag_asr": 0.8530161809994752,
+        "decode_only_control": 0.13475435400050628
+      }
+    }
+  ]
+}

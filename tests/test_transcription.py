@@ -105,8 +105,12 @@ assert "DUMMY_PRIVATE_TOKEN" not in os.environ
 with wave.open(args[3], "rb") as stream:
     assert stream.getnchannels() == 1 and stream.getframerate() == 16000
     assert stream.getsampwidth() == 2 and stream.getnframes() > 4000
+    all_zero = not any(stream.readframes(stream.getnframes()))
 print("raw recognizer output: do not forward", file=sys.stderr)
 mode = Path(args[1]).read_text("ascii")
+if mode in ("expect_zero", "expect_nonzero"):
+    assert all_zero == (mode == "expect_zero")
+    mode = "normal"
 if mode == "wait":
     time.sleep(20)
 if mode == "fail":
@@ -182,6 +186,41 @@ class FixtureProcessTests(unittest.TestCase):
             self.assertEqual(report["segments"][0]["start_s"], 0.26)
             self.assertEqual(report["segments"][0]["end_s"], 0.5)
             self.assertEqual(list(self.base.glob("ae-asr-*")), [])
+
+    def test_zero_evidence_is_exact_mono_excerpt_and_does_not_change_hypotheses(self):
+        count = 16000
+        zeros = b"\0\0" * count
+        def one(index):
+            return zeros[:2 * index] + b"\x01\x00" + zeros[2 * index + 2:]
+        for name, channels, raw, expected, nonzero_count in (
+            ("digital zero", 1, zeros, True, 0),
+            ("one sample", 1, one(7600), False, 1),
+            ("low level", 1, b"\x01\x00" * count, False, 8000),
+            ("opposite stereo", 2, b"\x00\x10\x00\xf0" * count, True, 0),
+            ("outside excerpt", 1, one(15000), True, 0),
+        ):
+            with self.subTest(name=name):
+                with wave.open(str(self.source), "wb") as stream:
+                    stream.setparams((channels, 2, 16000, 0, "NONE", "raw"))
+                    stream.writeframes(raw)
+                folder = self.base / name
+                perception.inspect_media(self.source, mode="listen", start=0.25, seconds=0.5,
+                                         output=folder)
+                with wave.open(str(folder / "audio.wav"), "rb") as stream:
+                    self.assertEqual(stream.getparams()[:4], (1, 2, 16000, 8000))
+                    pcm = stream.readframes(stream.getnframes())
+                self.assertEqual(not any(pcm), expected)
+                self.assertEqual(sum(pcm[i:i + 2] != b"\0\0" for i in range(0, len(pcm), 2)),
+                                 nonzero_count)
+                argv = self.argv("expect_zero" if expected else "expect_nonzero")
+                report = self.execute(argv)
+                self.assertIs(report["reference_all_samples_zero"], expected)
+                self.assertEqual(report["status"], "segments")
+                self.assertEqual(report["segments"], [{"start_s": 0.26, "end_s": 0.5}])
+                self.assertFalse(report["text_included"])
+                verbose = self.execute([*argv, "--include-text"])
+                self.assertEqual(verbose["segments"], [{"start_s": 0.26, "end_s": 0.5,
+                                                        "text": "fixture words"}])
 
     def test_late_audio_in_video_uses_actual_first_sample(self):
         video = self.base / "delayed-audio.mkv"

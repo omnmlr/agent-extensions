@@ -67,6 +67,24 @@ at 0.600 s despite a requested start of 0.250 s, an offset of 300 ms maps to
 accuracy. `no_segments` does not prove silence, and the presence of words does
 not prove anyone spoke.
 
+A successful result also reports `reference_all_samples_zero`. It is true
+only when **every sample of the decoded 16 kHz, 16-bit mono excerpt sent to
+the recognizer** is exactly zero. Even one nonzero sample makes it false,
+regardless of level. The flag says nothing about samples outside the excerpt,
+original stereo channels, audibility or whether anyone spoke: downmixing
+can cancel opposite-phase channels, and resampling/quantization can erase
+small values. The recognizer still runs and its hypothesis is not modified.
+An all-zero excerpt cannot support a claim about words spoken; inspect the
+original channels and interval if the result needs investigation. No extra
+audio bytes are returned.
+
+In a [local four-control study](../benchmarks/results/asr-linux-2026-12-15/pcm-controls.json),
+all 12 paired reports matched after removing this new field. An isolated
+nonzero sample made it false; opposite-phase stereo made it true after
+downmixing. The recognizer returned text in all four speech-free controls.
+The flag is evidence about the input bytes, not a voice detector, and never
+skips or rewrites the recognizer's result.
+
 ```sh
 PYTHONPATH=src python -m unittest discover -s tests -p test_transcription.py
 ```
