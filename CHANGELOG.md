@@ -5,6 +5,12 @@
 - Local command-line toolkit with selective Claude Code, Codex and OpenCode
   skill installation, configuration previews and read-only MCP discovery.
   Optional install-plan fingerprints refuse changed selected file plans.
+- Windows development onboarding now reports executable discovery as
+  unknown (`null`), not absent, without a PATH lookup. For fresh or rewritten
+  project skills declare verified v2 readers or Windows-only `--no-opencode-readers`
+  (Codex/Claude only). Earlier Windows bare-apply automation needs that choice
+  and earlier Windows fingerprints need a fresh preview. No-op, metadata-only
+  repair and managed removal stay available; POSIX behavior is unchanged.
 - Durable local queues and review receipts, selected-file worker recovery,
   and dispatch profiles. No daemon or automatic model execution.
 - Project notes, portable handoff snapshots and private reviewed briefs.

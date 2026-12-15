@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from agent_extensions import __main__ as cli, installer
 from agent_extensions.mcp import MAX_LINE, serve
 
 VERSION = "io.modelcontextprotocol/protocolVersion"
@@ -39,6 +40,31 @@ def exchange(*messages):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_windows_unknown_metadata_reaches_cli_and_mcp_without_path_probe(self):
+        class BinaryStream:
+            def __init__(self, raw=b""):
+                self.buffer = io.BytesIO(raw)
+
+            def flush(self):
+                self.buffer.flush()
+
+        output = io.StringIO()
+        with (patch.object(installer, "_windows_policy", return_value=True),
+              patch.object(installer.shutil, "which", side_effect=AssertionError("unexpected PATH lookup"))):
+            with patch.object(sys, "stdout", output):
+                self.assertEqual(cli.main(["capabilities"]), 0)
+            expected = json.loads(output.getvalue())
+            request_bytes = packet(request("tools/call", 9, _meta=META, name="ae_capabilities"))
+            inp, out = BinaryStream(request_bytes), BinaryStream()
+            with patch.object(sys, "stdin", inp), patch.object(sys, "stdout", out):
+                self.assertEqual(cli.main(["mcp"]), 0)
+        self.assertEqual(expected["path_probe"], {"mode": "disabled_on_windows", "status": "unknown"})
+        self.assertEqual(expected["agents_on_path"], {"claude-code": None, "codex": None, "opencode": None})
+        self.assertEqual(expected["dependencies_on_path"], {"ffmpeg": None, "ffprobe": None, "git": None})
+        response = json.loads(out.buffer.getvalue())["result"]
+        self.assertEqual(response["structuredContent"], expected)
+        self.assertEqual(json.loads(response["content"][0]["text"]), expected)
+
     def test_legacy_handshake_and_ping(self):
         for version in ("2025-11-25", "2025-06-18", "2099-01-01"):
             init, early, ping, listing, result = exchange(

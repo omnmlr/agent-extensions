@@ -23,8 +23,12 @@ You can start by asking your agent:
    without agent-specific files. Do not test in the owner's existing state.
 3. If the user wants native shortcuts, confirm the target client, extension
    IDs and [OpenCode reader case](adapters.md#check-the-opencode-version-before-installing-skills).
-   Use a trusted local PATH; on Windows, also use a known-local working
-   directory. Generate a scoped preview, for example:
+   Use a trusted local project; on macOS/Linux also use a trusted PATH.
+   On Windows do not infer availability from `null`. Set `--no-opencode-readers`
+   only for a user-confirmed Codex or Claude Code project with no OpenCode
+   readers, or `--opencode-major 2` for verified v2 readers. Add the same
+   selection to preview and apply. The scoped preview below shows bare
+   macOS/Linux syntax; with unknown readers, stop at preview:
 
    ```sh
    agent-extensions enable memory --agent codex --show-content --plan-digest

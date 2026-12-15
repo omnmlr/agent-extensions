@@ -34,9 +34,10 @@ a fresh virtual environment with `python -m pip install --no-index --no-deps PAT
 
 Switch to the target project. It should be trusted and idle. These commands
 use the current directory unless you specify `--project PATH`.
-This build's diagnostics and some skill previews look at PATH. Run them only
-with trusted local PATH entries and a known-local working directory on Windows;
-if you cannot establish that, skip host checks and use direct CLI workflows.
+On Windows these diagnostics do not search PATH. Use a known-local
+working directory and project; project checks still read local skill files.
+On macOS and Linux, use trusted local PATH entries for `doctor` and skill
+previews or stick to direct CLI workflows.
 
 ```sh
 agent-extensions doctor
@@ -48,13 +49,15 @@ reader case for this project](#check-the-opencode-version-before-installing-skil
 before applying, even for a Codex or Claude Code skill. A clear preview does
 not establish who else can read the files.
 
-For a reviewed plan in a project that **no OpenCode client will read**, this
-development build can use the existing bare apply command for Codex or Claude
-Code if the preview does not set `requires_confirmation`. If it does,
-do not supply a version you did not verify; use the CLI or MCP instead:
+For a reviewed plan in a project that **no OpenCode client will read**,
+add `--no-opencode-readers` to the Codex or Claude Code preview and apply
+on Windows. On macOS and Linux use the existing bare apply syntax only if
+the preview does not set `requires_confirmation`. If the actual reader
+case is unknown, leave the plan unapplied and use the CLI or MCP instead:
 
 ```sh
-agent-extensions enable memory --agent codex --apply
+# Windows only, and only for the reviewed no-OpenCode-readers case:
+agent-extensions enable memory --agent codex --no-opencode-readers --apply
 agent-extensions doctor --agent codex --extension memory
 ```
 
@@ -82,16 +85,17 @@ For new or rewritten `SKILL.md` files, decide for the **target checkout**:
 
 | Expected OpenCode readers | What to do |
 | --- | --- |
-| None, including other people who will receive the files | Use the reviewed Codex or Claude Code plan above. If this build requests a version, leave it unapplied; do not assert v2 to mean none. |
+| None, including other people who will receive the files | On Windows add `--no-opencode-readers` to the reviewed explicit Codex or Claude Code plan. That flag is not valid for OpenCode or all hosts. On macOS/Linux use bare apply only if the preview does not require confirmation. Do not assert v2 to mean none. |
 | All readers known to support v2 explicit invocation | Add `--opencode-major 2` to the reviewed plan. This is your declaration, not a version check. |
 | Any v1 reader or unknown reader | Do not create or replace project skills for any host. Run the CLI directly or review the manual [v1 MCP](https://opencode.ai/v1/docs/mcp-servers/) snippet (`connect --agent opencode --opencode-v1`). MCP discovery is not a skill install. |
 
 Consider terminal, desktop and editor clients that actually open the
 checkout, including other profiles and collaborators. Reassess before sharing
 or if a new reader joins. A file preview or a PATH match can't establish any
-of this. The current installer can accept a bare apply without a local match;
-that is not evidence that older readers are absent. It does not launch clients,
-look at their settings, or change their permissions. Per-process filters and
+of this. On Windows every `SKILL.md` creation or replacement requires one
+explicit operator declaration. POSIX can still accept bare apply without a
+local PATH match; that is not evidence older readers are absent. No mode
+launches clients, looks at their settings, or changes their permissions. Per-process filters and
 per-agent permissions can affect an individual reader, but do not establish
 what every reader will do and are not accepted here as universal safeguards.
 
@@ -143,19 +147,27 @@ agent-extensions repair --agent codex --extension memory --show-content
 agent-extensions uninstall --agent codex --extension memory
 ```
 
-- `doctor` checks for clients and optional tools on PATH **without running
-  them**. This does not prove versions, permissions, authentication or feature
-  availability. Normal absence of a host or a wholly absent skill returns 0.
-  Missing files in a partially installed skill and unsafe or modified entries
-  yield exit 1. Check `incomplete`, `blocked` and `skills`. Do not rely on
-  explicit-only Codex behavior until the policy is restored.
+- On Windows `doctor`, `capabilities` and its MCP equivalent report
+  `path_probe.status: unknown`. Executable and dependency entries are
+  `null`: no lookup was attempted, even for apparently local PATH spellings;
+  a drive letter might be redirected. On macOS and Linux, PATH discovery
+  remains informational and does not run programs. Neither report proves
+  host support, credentials or effective policy. The `doctor` exit status
+  still describes only the selected project files: wholly absent is normal,
+  incomplete/unsafe/modified returns 1. Check `incomplete`, `blocked` and
+  `skills`. Do not rely on explicit-only Codex behavior until its policy
+  is restored. This isn't a new sandbox for commands you explicitly run.
 - `repair` targets one named extension. Apply it only after making the
   [reader decision](#check-the-opencode-version-before-installing-skills)
   and reviewing the plan. A preview might show only missing Codex metadata,
   but apply re-plans; if `SKILL.md` disappears meanwhile the new plan may
-  recreate it. With v1 or unknown readers, leave repair unapplied. The
-  installer cannot overwrite modified files. Back up customizations
-  yourself; never delete an unfamiliar file to force a pass.
+  recreate it. With v1 or unknown readers, leave repairs that would write
+  `SKILL.md` unapplied. On Windows, an exact `--expect-plan` can protect the
+  narrower repair that writes only the missing Codex companion; Windows
+  still refuses a replan which would write a skill without a declaration.
+  On macOS/Linux leave the repair unapplied when you cannot safely establish
+  the reader case. The installer cannot overwrite modified files. Back up
+  customizations yourself; never delete an unfamiliar file to force a pass.
 - After upgrading the package in the same environment, preview `init` again.
   Only exact current templates or path-specific historical hashes shipped
   with the package qualify for managed updates. A uniform CRLF checkout of an
@@ -184,11 +196,14 @@ agent-extensions enable memory --agent codex --show-content --plan-digest
 agent-extensions enable memory --agent codex --apply --expect-plan REVIEWED_SHA256
 ```
 
-The examples assume the Codex-only reader case; include the verified v2
-declaration in **both** commands if required. A blocked or unconfirmed plan
-does not emit a digest. The digest binds the project path and its available
-filesystem identity, requested scope and selected files' before / after
-bytes. If a repair preview only wrote missing metadata but its skill became
+These bare examples assume the macOS/Linux Codex-only reader case. Include
+the same verified reader selection in **both** commands: on Windows add
+`--no-opencode-readers` for that case, or use `--opencode-major 2` for all-v2
+readers. A blocked or unconfirmed plan does not emit a digest. Windows uses
+a new fingerprint domain, so re-preview an older pin on that OS. POSIX pins
+keep the earlier format. The digest binds the project path and its available
+filesystem identity, requested scope, reader declaration and selected
+files' before / after bytes. If a repair preview only wrote missing metadata but its skill became
 missing too, the changed plan now refuses instead of installing it. This
 does not authenticate the reviewer, freeze the workspace, cover modes,
 ACLs or incidental directory cleanup, or establish compatibility. Treat
@@ -236,6 +251,14 @@ The package, the project files and host activation are separate checks:
 The recorded checks used Linux x86-64, Python 3.12.16, and a locally built
 wheel. They cover file installation, parsing and the specific discovery
 surfaces listed below, not a paid model turn or an installed user account.
+
+In the Windows installed-wheel lane, CLI file fixtures use the declared
+reader case for disposable projects and expect `null` for PATH discovery.
+A missing/legacy declaration must stop before writing a skill, and managed
+removal must not add one. Passing package tests do not establish native host
+discovery. If native isolation, provenance or standard approval is blocked,
+stop rather than turning on detection or weakening a host policy. Record
+the blocked native cell separately from the package result.
 
 | Client | Observed in these checks | Not established |
 | --- | --- | --- |

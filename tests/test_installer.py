@@ -17,6 +17,10 @@ from unittest import mock
 
 from agent_extensions import _paths, installer
 
+# These disposable projects have no OpenCode readers. Only actual Windows
+# needs the explicit fixture option; POSIX still exercises bare apply.
+_CLEAN_READER = ("--no-opencode-readers",) if os.name == "nt" else ()
+
 
 class InstallerTests(unittest.TestCase):
     def setUp(self):
@@ -94,7 +98,7 @@ class InstallerTests(unittest.TestCase):
             ("enable", "perception", "--agent", "codex", "--opencode-major", "2"),
             ("enable", "memory", "--agent", "claude-code", "--opencode-major", "2"),
             ("init", "--extension", "memory", "--agent", "codex", "--opencode-major", "2"),
-            ("enable", "memory", "--agent", "codex"),
+            ("enable", "memory", "--agent", "codex", *(("--no-opencode-readers",) if os.name == "nt" else ())),
         ):
             denied = self.cli(*change, "--expect-plan", digest, "--apply", code=2)
             self.assertFalse(denied["applied"])
@@ -110,11 +114,11 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(len(list(self.project.rglob("SKILL.md"))), 1)
 
     def test_pinned_repair_will_not_recreate_a_skill_that_went_missing(self):
-        self.cli("enable", "memory", "--agent", "codex", "--apply")
+        self.cli("enable", "memory", "--agent", "codex", *_CLEAN_READER, "--apply")
         target = self.project / ".agents/skills/ae-memory/SKILL.md"
         policy = target.parent / "agents/openai.yaml"
         policy.unlink()
-        repair = ("repair", "--agent", "codex", "--extension", "memory")
+        repair = ("repair", "--agent", "codex", "--extension", "memory", *_CLEAN_READER)
         preview = self.cli(*repair, "--plan-digest")
         self.assertEqual([row["action"] for row in preview["files"]], ["create", "keep"])
         target.unlink()
@@ -155,7 +159,7 @@ class InstallerTests(unittest.TestCase):
             self.assertFalse(list(self.project.iterdir()))
 
     def test_selective_repair_and_uninstall(self):
-        self.cli("enable", "memory", "--agent", "codex", "--apply")
+        self.cli("enable", "memory", "--agent", "codex", *_CLEAN_READER, "--apply")
         folder = self.project / ".agents/skills/ae-memory"
         policy = folder / "agents/openai.yaml"
         self.assertTrue(policy.is_file())
@@ -287,16 +291,132 @@ class InstallerTests(unittest.TestCase):
         self.cli("uninstall", "--agent", "claude-code", "--apply", code=2)
         self.assertEqual(target.read_bytes(), b"x")
 
-    def test_detect_without_executing_path_binaries(self):
+    def test_path_diagnostics_without_executing_binaries(self):
         binary = self.root / ("claude.exe" if os.name == "nt" else "claude")
         binary.write_text("#!/bin/sh\ntouch launched\n", encoding="utf-8")
         binary.chmod(0o700)
         self.env["PATH"] = str(self.root)
         report = self.cli("doctor")
-        self.assertTrue(report["agents"]["claude-code"]["on_path"])
-        self.assertFalse(report["agents"]["opencode"]["on_path"])
-        self.assertFalse(report["dependencies"]["ffmpeg"])
+        if os.name == "nt":
+            self.assertEqual(report["path_probe"], {"mode": "disabled_on_windows", "status": "unknown"})
+            self.assertTrue(all(row["on_path"] is None for row in report["agents"].values()))
+            self.assertTrue(all(value is None for value in report["dependencies"].values()))
+            # The hosted-Windows package cell exercises the actual CLI here,
+            # with no host executable invocation.
+            command = ("enable", "memory", "--agent", "claude-code")
+            plan = self.cli(*command, "--plan-digest")
+            self.assertIn("requires_confirmation", plan)
+            self.assertNotIn("plan_sha256", plan)
+            for declaration in ((), ("--opencode-major", "1")):
+                refused = self.cli(*command, *declaration, "--apply", code=2)
+                self.assertFalse(refused["applied"])
+                self.assertIn("requires_confirmation", refused)
+            self.assertFalse(list(self.project.iterdir()))
+            pin = self.cli(*command, *_CLEAN_READER, "--plan-digest")["plan_sha256"]
+            self.assertTrue(self.cli(*command, *_CLEAN_READER, "--expect-plan", pin, "--apply")["applied"])
+            self.assertTrue(self.cli("uninstall", "--agent", "claude-code", "--apply")["applied"])
+        else:
+            self.assertNotIn("path_probe", report)
+            self.assertIs(report["agents"]["claude-code"]["on_path"], True)
+            self.assertIs(report["agents"]["opencode"]["on_path"], False)
+            self.assertIs(report["dependencies"]["ffmpeg"], False)
         self.assertFalse((self.project / "launched").exists())
+
+    def simulated_windows(self):
+        parser = argparse.ArgumentParser()
+        installer.register(parser.add_subparsers(required=True))
+        self.enterContext(mock.patch.object(installer, "_windows_policy", return_value=True))
+        self.enterContext(mock.patch.object(installer.shutil, "which",
+                           side_effect=AssertionError("unexpected Windows PATH lookup")))
+        self.enterContext(mock.patch.object(installer.platform, "system",
+                           side_effect=AssertionError("unexpected platform lookup")))
+        # Only the decision and lookup layers are modeled. Ordinary project
+        # file I/O remains on this test environment's own disposable filesystem.
+        self.enterContext(mock.patch.object(installer.os.path, "expanduser", return_value=str(self.home)))
+
+        def run(*args):
+            options = parser.parse_args([*args, "--project", str(self.project)])
+            return options.handler(options)
+        return run
+
+    def test_modeled_windows_preview_and_reader_bound_pin_without_path_probe(self):
+        run = self.simulated_windows()
+        cli = ("enable", "memory", "--agent", "codex")
+        report = run("doctor", "--agent", "codex")
+        self.assertEqual(report["exit_code"], 0)
+        self.assertEqual(report["skills"], [])
+        self.assertEqual(report["path_probe"], {"mode": "disabled_on_windows", "status": "unknown"})
+        self.assertTrue(all(row["on_path"] is None for row in report["agents"].values()))
+        self.assertTrue(all(value is None for value in report["dependencies"].values()))
+        preview = run(*cli, "--plan-digest", "--show-content")
+        self.assertIn("--no-opencode-readers", preview["requires_confirmation"])
+        self.assertEqual(len(preview["templates"]), 2)
+        self.assertNotIn("plan_sha256", preview)
+        for flags in ((), ("--opencode-major", "1"), ("--expect-plan", "f" * 64)):
+            report = run(*cli, *flags, "--apply")
+            self.assertEqual(report["exit_code"], 2)
+            self.assertFalse(report["applied"])
+        for incompatible in ("opencode", "all"):
+            refused = run("enable", "memory", "--agent", incompatible, "--no-opencode-readers", "--apply")
+            self.assertEqual(refused["exit_code"], 2)
+        self.assertFalse(list(self.project.iterdir()))
+
+        none = (*cli, "--no-opencode-readers")
+        v2 = (*cli, "--opencode-major", "2")
+        a, b = (run(*command, "--plan-digest")["plan_sha256"] for command in (none, v2))
+        self.assertNotEqual(a, b)
+        for command, stale in ((none, b), (v2, a)):
+            result = run(*command, "--apply", "--expect-plan", stale)
+            self.assertEqual(result["exit_code"], 2)
+            self.assertIn("no longer matches", result["error"])
+        self.assertFalse(list(self.project.iterdir()))
+        self.assertTrue(run(*none, "--apply", "--expect-plan", a)["applied"])
+        repeated = run(*cli, "--apply")
+        self.assertTrue(repeated["applied"])
+        self.assertTrue(all(item["action"] == "keep" for item in repeated["files"]))
+
+    def test_modeled_windows_policy_only_repair_noop_and_uninstall_need_no_claim(self):
+        run = self.simulated_windows()
+        self.assertTrue(run("enable", "memory", "--agent", "codex", "--opencode-major", "2", "--apply")["applied"])
+        skill = self.project / ".agents/skills/ae-memory/SKILL.md"
+        policy = skill.parent / "agents/openai.yaml"
+        original = skill.read_bytes()
+        repair = ("repair", "--extension", "memory", "--agent", "codex")
+        policy.unlink()
+        plan = run(*repair, "--plan-digest")
+        self.assertNotIn("requires_confirmation", plan)
+        self.assertTrue(run(*repair, "--expect-plan", plan["plan_sha256"], "--apply")["applied"])
+        self.assertEqual(skill.read_bytes(), original)
+        policy.unlink()
+        plan = run(*repair, "--plan-digest")
+        skill.unlink()
+        denied = run(*repair, "--expect-plan", plan["plan_sha256"], "--apply")
+        self.assertIn("requires_confirmation", denied)
+        self.assertFalse(denied["applied"])
+        self.assertFalse(skill.exists())
+        self.assertFalse(policy.exists())
+
+        self.assertTrue(run(*repair, "--no-opencode-readers", "--apply")["applied"])
+        self.assertTrue(run("uninstall", "--agent", "codex", "--extension", "memory", "--apply")["applied"])
+        self.assertFalse(skill.exists())
+        self.assertFalse(policy.exists())
+
+    @unittest.skipUnless(os.name == "posix", "Legacy POSIX discovery and pin policy")
+    def test_posix_legacy_apply_pin_and_report_shape_unchanged(self):
+        command = ("enable", "memory", "--agent", "codex")
+        report = self.cli("doctor")
+        self.assertNotIn("path_probe", report)
+        self.assertEqual(set(report["dependencies"].values()), {False})
+        plan = self.cli(*command, "--plan-digest")
+        root = self.project.resolve()
+        files = [[path.as_posix(), None, hashlib.sha256(data).hexdigest()]
+                 for path, data in reversed(list(installer._files("codex", "memory").items()))]
+        identity = root.lstat()
+        legacy = ["agent-extensions.install-plan.v1", os.fspath(root), identity.st_dev,
+                  identity.st_ino, "enable", ["codex"], ["memory"], None, files]
+        digest = hashlib.sha256(json.dumps(legacy, ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()
+        self.assertEqual(plan["plan_sha256"], digest)
+        self.assertTrue(self.cli(*command, "--apply", "--expect-plan", digest)["applied"])
 
     def test_render_client_specific_mcp_schemas_and_never_write_configs(self):
         expected = [os.path.abspath(sys.executable), "-I", "-m", "agent_extensions", "mcp"]
@@ -342,7 +462,7 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(list(self.project.rglob("*.tmp")))
 
     def test_doctor_never_hides_missing_policy_or_orphaned_policy(self):
-        self.cli("enable", "memory", "--agent", "codex", "--apply")
+        self.cli("enable", "memory", "--agent", "codex", *_CLEAN_READER, "--apply")
         skill = self.project / ".agents/skills/ae-memory/SKILL.md"
         policy = skill.parent / "agents/openai.yaml"
         for missing in (policy, skill):
@@ -356,7 +476,7 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual([], self.cli("doctor")["incomplete"])
 
     def test_kept_policy_disappearing_before_apply_blocks_skill_creation(self):
-        self.cli("enable", "memory", "--agent", "codex", "--apply")
+        self.cli("enable", "memory", "--agent", "codex", *_CLEAN_READER, "--apply")
         skill = self.project / ".agents/skills/ae-memory/SKILL.md"
         skill.unlink()
         _, plan = installer._plan(self.project, ["codex"], ["memory"], "repair")
@@ -373,7 +493,7 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse((script.parents[1] / "SKILL.md").exists())
 
     def test_crlf_is_not_a_content_change(self):
-        self.cli("enable", "memory", "--agent", "codex", "--apply")
+        self.cli("enable", "memory", "--agent", "codex", *_CLEAN_READER, "--apply")
         for path in self.project.rglob("*"):
             if path.is_file():
                 path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
@@ -471,7 +591,7 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(pending, set(report["rollback_incomplete"]))
 
     def test_interrupt_after_unlink_restores_skill_and_permissions(self):
-        self.cli("enable", "memory", "--agent", "codex", "--apply")
+        self.cli("enable", "memory", "--agent", "codex", *_CLEAN_READER, "--apply")
         target = self.project / ".agents/skills/ae-memory/SKILL.md"
         target.chmod(0o644)
         before = target.read_bytes()
@@ -496,7 +616,7 @@ class InstallerTests(unittest.TestCase):
         plan = self.cli("enable", "memory", "--agent", "codex", "--show-content")
         self.assertFalse(list(self.project.iterdir()))
         self.assertEqual(2, len(plan["templates"]))
-        self.cli("enable", "memory", "--agent", "codex", "--apply")
+        self.cli("enable", "memory", "--agent", "codex", *_CLEAN_READER, "--apply")
         for relative, content in plan["templates"].items():
             self.assertEqual(content.encode(), (self.project / relative).read_bytes())
         repeated = self.cli("enable", "memory", "--agent", "codex", "--show-content")

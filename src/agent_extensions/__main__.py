@@ -85,13 +85,16 @@ def build_parser() -> argparse.ArgumentParser:
         if probe is not None:
             report = probe()
             # Deliberately omit paths, environments, config contents and identities.
+            unknown = report.get("path_probe") == {"mode": "disabled_on_windows", "status": "unknown"}
+            if unknown:
+                result["path_probe"] = {"mode": "disabled_on_windows", "status": "unknown"}
             result["agents_on_path"] = {
-                agent: report["agents"][agent]["on_path"] is True
+                agent: None if unknown else report["agents"][agent]["on_path"] is True
                 for agent in ("claude-code", "codex", "opencode")
                 if agent in report["agents"]
             }
             result["dependencies_on_path"] = {
-                tool: report["dependencies"][tool] is True
+                tool: None if unknown else report["dependencies"][tool] is True
                 for tool in ("ffmpeg", "ffprobe", "git")
                 if tool in report["dependencies"]
             }

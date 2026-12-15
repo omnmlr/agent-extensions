@@ -154,9 +154,12 @@ def trial(git):
         root = fixture.project
         baseline = snapshot(root)
         doctor = fixture.unchanged("doctor-empty-client-path", "doctor")
+        unknown = doctor.get("path_probe") == {"mode": "disabled_on_windows", "status": "unknown"}
         require(set(doctor["agents"]) == set(HOSTS)
-                and all(record["on_path"] is False for record in doctor["agents"].values()),
-                "client binaries unexpectedly visible to the disposable CLI")
+                and unknown == (os.name == "nt")
+                and all(record["on_path"] is (None if unknown else False)
+                        for record in doctor["agents"].values()),
+                "unexpected client discovery result in the disposable CLI")
         expected = set().union(*(managed(host, ext) for host in HOSTS for ext in EXTENSIONS))
         plan = fixture.unchanged("preview", "init", "--agent", "all", "--show-content")
         require(plan.get("applied") is False and plan.get("requires_confirmation")

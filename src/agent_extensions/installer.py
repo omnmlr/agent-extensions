@@ -52,24 +52,37 @@ _WARNING = (
 )
 
 
+def _windows_policy() -> bool:
+    return os.name == "nt"
+
+
 def capabilities() -> dict:
-    """Report discoverability, never authentication or proven compatibility."""
-    return {
-        "platform": platform.system(),
+    """Report informational presence, never authentication or proven compatibility."""
+    windows = _windows_policy()
+
+    def present(binary):
+        # A drive-qualified Windows PATH entry can still be mapped. Do not
+        # search PATH, PATHEXT or implicit cwd at all under this policy.
+        return None if windows else shutil.which(binary) is not None
+
+    result = {
+        "platform": "Windows" if windows else platform.system(),
         "python": platform.python_version(),
         "agents": {
             key: {
                 "binary": host.binary,
-                "on_path": shutil.which(host.binary) is not None,
+                "on_path": present(host.binary),
                 "skills": host.skills,
                 "mention": host.mention + "ae-memory",
                 "mcp_config": host.config,
             }
             for key, host in HOSTS.items()
         },
-        "dependencies": {name: shutil.which(name) is not None
-                         for name in ("ffmpeg", "ffprobe", "git")},
+        "dependencies": {name: present(name) for name in ("ffmpeg", "ffprobe", "git")},
     }
+    if windows:
+        result["path_probe"] = {"mode": "disabled_on_windows", "status": "unknown"}
+    return result
 
 
 def _files(agent: str, extension: str) -> dict[Path, bytes]:
@@ -401,7 +414,7 @@ _OPENCODE_NOTICE = (
 )
 
 
-def _opencode_guard(major, agents, changes):
+def _opencode_guard(major, agents, changes, *, windows=False, no_readers=False):
     """Require host-owner confirmation; do not execute PATH binaries to infer trust."""
     installs_skill = any(
         c.path.name == "SKILL.md" and c.after is not None and c.before != c.after
@@ -411,6 +424,15 @@ def _opencode_guard(major, agents, changes):
         return None
     if major is not None:
         return "Unsupported OpenCode major for skill installation. " + _OPENCODE_NOTICE
+    if windows:
+        if no_readers and "opencode" not in agents:
+            return None
+        if "opencode" in agents:
+            return ("Only after confirming all OpenCode readers for this project use v2, "
+                    "repeat with --opencode-major 2. Otherwise use the CLI or manual MCP.")
+        return ("Windows does not probe PATH. If every OpenCode reader uses v2, "
+                "use --opencode-major 2. If no OpenCode client will read this project, "
+                "use --no-opencode-readers. If unknown, use the CLI or manual MCP.")
     if "opencode" in agents or shutil.which("opencode") is not None:
         return (
             "Only after confirming all OpenCode clients for this project use v2, "
@@ -440,7 +462,8 @@ def _opencode_compatibility(root, extensions):
     return summary
 
 
-def _plan_digest(root, operation, agents, extensions, opencode_major, changes):
+def _plan_digest(root, operation, agents, extensions, opencode_major, changes, *,
+                 windows=False, no_readers=False):
     """A scope-and-bytes check, not permission, ownership or an atomic lock."""
     folder = root.lstat()
     if is_link(folder) or not stat.S_ISDIR(folder.st_mode):
@@ -454,12 +477,22 @@ def _plan_digest(root, operation, agents, extensions, opencode_major, changes):
         operation, agents, extensions, opencode_major,
         [[change.path.as_posix(), digest(change.before), digest(change.after)] for change in changes],
     ]
+    if windows:
+        # Scope a Windows pin to the current read/write policy and explicit
+        # user declaration. Keep POSIX plans byte-for-byte in the v1 format.
+        plan[0] = "agent-extensions.install-plan.windows.v2"
+        plan.append({"no_opencode_readers": no_readers})
     encoded = json.dumps(plan, ensure_ascii=True, separators=(",", ":")).encode("ascii")
     return hashlib.sha256(encoded).hexdigest()
 
 
 def _manage(args: argparse.Namespace) -> dict:
     operation = args.install_action
+    windows = _windows_policy()
+    no_readers = getattr(args, "no_opencode_readers", False)
+    if no_readers and (not windows or args.agent not in ("claude-code", "codex")):
+        return {"exit_code": 2, "error": "Use --no-opencode-readers only on Windows "
+                "with an explicit Claude Code or Codex selection."}
     fingerprint = getattr(args, "plan_digest", False)
     expected = getattr(args, "expect_plan", None)
     if expected is not None and (not args.apply or re.fullmatch("[0-9a-f]{64}", expected) is None):
@@ -495,8 +528,10 @@ def _manage(args: argparse.Namespace) -> dict:
             **capabilities(), "project": str(root), "blocked": blocked, "skills": scoped,
             "opencode_notice": _OPENCODE_NOTICE,
             "incomplete": missing, "exit_code": 1 if missing or blocked else 0,
-            "notice": "On PATH does not prove version, login or execution. Skills and exit code "
-                      "cover selected native roots; OpenCode can also read .claude and .agents.",
+            "notice": ("Executable presence is unknown; PATH was not checked. " if windows else
+                       "On PATH does not prove version, login or execution. ")
+                      + "Skills and exit code cover selected native roots; OpenCode can also "
+                        "read .claude and .agents.",
         }
         if args.agent == "opencode":
             report["compatibility_roots"] = _opencode_compatibility(root, extensions)
@@ -524,7 +559,8 @@ def _manage(args: argparse.Namespace) -> dict:
     if blocked:
         return {**result, "exit_code": 2, "blocked": blocked,
                 "error": "No changes. Back up and resolve unmanaged or unsafe paths manually."}
-    guard = _opencode_guard(args.opencode_major, agents, changes)
+    guard = _opencode_guard(args.opencode_major, agents, changes,
+                            windows=windows, no_readers=no_readers)
     if guard:
         result["requires_confirmation"] = guard
         if args.apply:
@@ -532,7 +568,8 @@ def _manage(args: argparse.Namespace) -> dict:
     else:
         if fingerprint or expected is not None:
             try:
-                match = _plan_digest(root, operation, agents, extensions, args.opencode_major, changes)
+                match = _plan_digest(root, operation, agents, extensions, args.opencode_major,
+                                     changes, windows=windows, no_readers=no_readers)
             except (OSError, _Conflict):
                 return {**result, "exit_code": 2, "error": "Could not fingerprint this local plan. No changes."}
             if expected is not None and match != expected:
@@ -564,8 +601,12 @@ def register(subparsers) -> None:
         if verb == "doctor":
             parser.set_defaults(apply=False)
         else:
-            parser.add_argument("--opencode-major", metavar="MAJOR",
-                                help="User-confirmed OpenCode major for project skills (v2 only)")
+            readers = parser.add_mutually_exclusive_group()
+            readers.add_argument("--opencode-major", metavar="MAJOR",
+                                 help="User-confirmed OpenCode major for project skills (v2 only)")
+            readers.add_argument("--no-opencode-readers", action="store_true",
+                                 help="Windows Claude Code or Codex: declare that no OpenCode "
+                                      "client will read this project")
             parser.add_argument("--show-content", action="store_true",
                                 help="Include generated text in the plan (not existing contents)")
             parser.add_argument("--apply", action="store_true",

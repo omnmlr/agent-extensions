@@ -39,9 +39,11 @@ at an unknown executable.
 
 A successful discovery `tools/call` returns the same JSON in a text content block and
 `structuredContent`: toolkit name and version, registered command names
-grouped by module, and, when the installer is present, booleans for
-executables found on PATH. The snapshot is taken at startup. Restart the
-server after a change. Executable presence is not a login or permission check.
+grouped by module, and, when the installer is present, local PATH status.
+On Windows it is `path_probe.status: unknown` and all PATH entries are
+`null`, because the toolkit did not look up any executables. On macOS/Linux
+the existing booleans report what was found. This startup snapshot is not a
+login or permission check. Restart the server to refresh it.
 
 No paths, environment values or credentials are returned by discovery.
 Your MCP host may include the tool response in its own logs or provider
