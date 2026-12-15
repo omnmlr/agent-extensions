@@ -689,6 +689,86 @@ class DetectionTests(TempCase):
         a["settings"]["model"] = b["settings"]["model"] = "vendor:latest"
         self.assertEqual(compare(a, b)["mismatches"], ["unpinned_model_version"])
 
+    def test_capture_digest_relation_preserves_verdict_and_reads_only_selected_reports(self):
+        left = self.write(self.before, "before.json")
+        repeated = benchmark(self.plan, self.demo / "before", "repeated", "2026-01-02T00:00:00Z")
+        right = self.write(repeated, "repeated.json")
+        before = cli("detect", left, right)
+        self.assertNotIn("reported_capture_digest_relation", before)
+        self.assertEqual(before["verdict"], "no_signal")
+        self.assertNotEqual(before["baseline_sha256"], before["candidate_sha256"])
+        with patch("agent_extensions.evidence.detection.read_file", wraps=_input.read_file) as reads:
+            report = detect(left, right, capture_digest_relation=True)
+        self.assertEqual([call.args[0] for call in reads.call_args_list], [left, right])
+        self.assertEqual(report, cli("detect", left, right, "--capture-digest-relation"))
+        self.assertNotIn(repeated["evidence_sha256"], json.dumps(report))
+        self.assertEqual(report.pop("reported_capture_digest_relation"), "same")
+        self.assertEqual(report, before)
+
+        duplicate = cli("detect", left, left, "--capture-digest-relation")
+        self.assertEqual(duplicate["reported_capture_digest_relation"], "same")
+        self.assertEqual((duplicate["exit_code"], duplicate["verdict"]), (2, "incomparable"))
+        self.assertEqual(duplicate["mismatches"], ["run_order"])
+        changed = self.write(self.after, "losses.json")
+        different = cli("detect", left, changed, "--capture-digest-relation")
+        self.assertEqual(different.pop("reported_capture_digest_relation"), "different")
+        self.assertEqual(different, cli("detect", left, changed))
+        self.assertEqual(different["verdict"], "observed_regression")
+
+    def test_capture_digest_relation_unknown_for_other_suite_raw_and_incomplete(self):
+        left = self.write(self.before, "before.json")
+        bare = self.write(self.after["report"], "raw.json")
+        for lhs, rhs in ((left, bare), (self.write(self.before["report"], "left-raw.json"), bare)):
+            result = cli("detect", lhs, rhs, "--capture-digest-relation")
+            self.assertEqual(result.pop("reported_capture_digest_relation"), "unknown")
+            self.assertEqual(result, cli("detect", lhs, rhs))
+
+        plan_variant = self.root / "plan-whitespace.json"
+        plan_variant.write_bytes(self.plan.read_bytes() + b"\n")
+        slightly_different = benchmark(plan_variant, self.demo / "before", "other-plan",
+                                       "2026-01-02T00:00:00Z")
+        self.assertEqual(slightly_different["evidence_sha256"], self.before["evidence_sha256"])
+        result = cli("detect", left, self.write(slightly_different), "--capture-digest-relation")
+        self.assertEqual(result["reported_capture_digest_relation"], "unknown")
+        self.assertEqual(result["mismatches"], ["suite_sha256"])
+
+        empty = self.root / "empty"
+        mostly_present = self.root / "mostly-present"
+        empty.mkdir()
+        mostly_present.mkdir()
+        for existing in (self.demo / "before").iterdir():
+            if existing.name != "sum-0.1.json":
+                (mostly_present / existing.name).write_bytes(existing.read_bytes())
+        empty_a = benchmark(self.plan, empty, "missing-a", "2026-01-01T00:00:00Z")
+        empty_b = benchmark(self.plan, empty, "missing-b", "2026-01-02T00:00:00Z")
+        one_missing = benchmark(self.plan, mostly_present, "partial", "2026-01-02T00:00:00Z")
+        self.assertEqual(empty_a["evidence_sha256"], empty_b["evidence_sha256"])
+        self.assertEqual((empty_b["counts"]["unknown"], one_missing["counts"]["unknown"]), (36, 1))
+        for lhs, rhs in ((self.write(empty_a, "empty-a.json"), self.write(empty_b, "empty-b.json")),
+                         (left, self.write(one_missing, "partial.json"))):
+            result = cli("detect", lhs, rhs, "--capture-digest-relation")
+            self.assertEqual(result.pop("reported_capture_digest_relation"), "unknown")
+            self.assertEqual(result, cli("detect", lhs, rhs))
+            self.assertEqual((result["exit_code"], result["verdict"]), (2, "incomplete"))
+
+    def test_capture_digest_relation_does_not_accept_zero_tasks_or_malformed_summary(self):
+        left = self.write(self.before, "before.json")
+        empty = copy.deepcopy(self.after)
+        empty["report"]["cases"] = []
+        empty.update(counts={"pass": 0, "fail": 0, "unknown": 0}, exit_code=0)
+        contradicted = {**self.after, "counts": self.before["counts"], "exit_code": 0}
+        wrong_digest = {**self.after, "evidence_sha256": "not-a-sha256"}
+        for report in (empty, contradicted, wrong_digest):
+            candidate = self.write(report)
+            with self.subTest(report=report):
+                result = cli("detect", left, candidate, "--capture-digest-relation")
+                self.assertEqual(result["exit_code"], 2)
+                self.assertNotIn("reported_capture_digest_relation", result)
+                self.assertNotIn("verdict", result)
+        with patch("agent_extensions.evidence.detection.read_file", side_effect=AssertionError):
+            with self.assertRaises(ValueError):
+                detect(left, left, capture_digest_relation="false")
+
     def test_inconsistent_benchmark_summaries_are_rejected(self):
         left = self.write(self.before, "base.json")
         for field, bad in [

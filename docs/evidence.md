@@ -154,6 +154,28 @@ For a real run, prepare the `ae.benchmark.v1` plan as in the fixture, mark it `m
 
 `detect` accepts these benchmark results or the nested `ae.eval.v1` report alone (≤4 MiB, ≤2,048 cases and 8,192 trials). For externally graded results, set each trial's `status` to `pass`, `fail`, `unknown` or `limited` and `elapsed_ms` to a nonnegative integer or null. Timing medians require full coverage and are descriptive only. Never mark a rate limit as an incorrect answer. A benchmark envelope must match its nested pass, fail and unknown counts and exit code. This checks consistency, not authenticity: preserve the original trusted plan and captured files for independent re-grading.
 
+**Check whether the reported capture digests match.**
+
+```sh
+agent-extensions detect baseline.json candidate.json --capture-digest-relation
+```
+
+The optional `reported_capture_digest_relation` is `same` or `different`
+when two valid benchmark envelopes each report every trial graded (pass or
+fail), with the same suite digest. It is `unknown` for a different suite,
+any unknown trial, or a raw `ae.eval.v1` report without a capture digest.
+Invalid reports still fail validation. Neither capture digest is printed,
+no extra files are read, and the verdict, statistics and exit status are
+unchanged. The preexisting report-file digests identify the JSON reports,
+which can differ just because the run labels or dates differ.
+
+A matching reported capture digest can flag accidental reuse of old exports,
+but independent runs can also produce identical bytes. A difference could
+come from a harmless annotation rather than new work or a changed score.
+Only the envelope's consistency is checked here; capture digests are not
+recomputed or authenticated. Keep distinct capture directories and verify the
+original exports independently when freshness matters.
+
 `paired_timing` gives equal weight to each task that passed every repeat in
 both runs. For each eligible task it subtracts the baseline median from the
 candidate median, then reports the median of those differences and counts of

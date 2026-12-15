@@ -81,8 +81,11 @@ def register(subparsers):
     compare.add_argument("candidate", type=_path_argument)
     compare.add_argument("--planned-comparisons", type=int, default=1,
                          help="1–1000 predeclared comparisons (default: one).")
+    compare.add_argument("--capture-digest-relation", action="store_true",
+                         help="Compare reported capture digests, not whether a run was fresh.")
     compare.set_defaults(handler=lambda args: detect(
         args.baseline, args.candidate, planned_comparisons=args.planned_comparisons,
+        capture_digest_relation=args.capture_digest_relation,
     ))
 
     planning = subparsers.add_parser("detect-plan", help="Bound sensitivity under a hypothetical task-change scenario")
