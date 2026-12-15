@@ -24,7 +24,7 @@ _ROUTES = {
     ),
     "verification": (("verify",), ("mcp",)),
     "observability": (("usage",), ("benchmark",), ("detect",), ("detect-plan",)),
-    "interoperability": (("doctor",), ("enable",), ("repair",), ("connect",)),
+    "interoperability": (("doctor",), ("enable",), ("repair",), ("connect",), ("inspect-skill",)),
 }
 
 _MEDIA = ("ffmpeg", "ffprobe")
@@ -37,11 +37,13 @@ _REQUIREMENTS = {
     ("runtime", "background", "start"): ("installed_virtualenv", "reviewed_launch_plan"),
     ("runtime", "background", "wait"): ("existing_local_receipt",),
     ("mcp",): ("selected_local_artifact_directory", "reviewed_manifest_sha256"),
+    ("inspect-skill",): ("one_selected_local_skill_file",),
 }
 
 # Only exceptional scopes are listed. An omitted platform restriction is not
 # an operating-system test; registration says nothing about native host access.
 _OPT_IN = {
+    ("inspect-skill",): {},
     ("perception", "transcribe"): {
         "required_options": ("--whisper-cli", "--cli-sha256", "--model", "--model-sha256", "--language"),
     },

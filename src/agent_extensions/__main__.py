@@ -12,7 +12,7 @@ from pathlib import Path
 from . import __version__
 from ._paths import has_network_path_prefix, valid_windows_spelling, windows_path_ok
 
-_MODULES = ("installer", "perception", "runtime", "memory", "evidence", "briefing")
+_MODULES = ("installer", "perception", "runtime", "memory", "evidence", "briefing", "skill_inspect")
 
 
 def _error(message: str, command: str = "") -> int:
@@ -121,7 +121,7 @@ def _dispatch(argv) -> int:
     if not hasattr(args, "command"):
         args.command = args._ae_command
     help_command = f"agent-extensions {args._ae_command}"
-    if args._ae_command not in ("mcp", "capabilities"):
+    if args._ae_command not in ("mcp", "capabilities", "inspect-skill"):
         try:
             args.state_dir = _state_dir(args.state_dir)
         except (ValueError, OSError, RuntimeError):
