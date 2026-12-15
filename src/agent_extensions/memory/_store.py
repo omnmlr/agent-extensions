@@ -17,6 +17,7 @@ from .._paths import is_link, windows_path_ok
 from . import _handoff
 from ._content import ALL_KINDS, checked_id, clean, has_runtime_lease_marker, label, note, sequence
 
+_APP_ID = 0x4145584D  # AEXM; identifies the storage format, not an owner.
 _SCHEMA = """
 CREATE TABLE notes(
     id TEXT PRIMARY KEY, project TEXT NOT NULL, source TEXT NOT NULL,
@@ -40,6 +41,35 @@ def _check_private(path: Path, *, directory: bool = False):
 
 def _withhold(text: str, tags: str) -> bool:
     return has_runtime_lease_marker(text) or has_runtime_lease_marker(tags)
+
+
+def _identify(db, *, write: bool) -> bool:
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    app_id = db.execute("PRAGMA application_id").fetchone()[0]
+    if version == 0 and app_id == 0 and not db.execute(
+        "SELECT 1 FROM sqlite_master LIMIT 1"
+    ).fetchone():
+        if not write:
+            return False
+        db.execute(_SCHEMA)
+        db.execute("PRAGMA user_version = 1")
+        db.execute(f"PRAGMA application_id = {_APP_ID}")
+        return True
+
+    if version != 1 or app_id not in (0, _APP_ID):
+        raise ValueError("Unsupported memory database identity or version; preserve the original.")
+    # Known older development stores had no application ID. Only the exact
+    # shipped schema qualifies; ignore SQLite's automatic indexes (NULL sql).
+    definitions = [tuple(row) for row in db.execute(
+        "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL"
+    )]
+    if definitions != [("table", "notes", _SCHEMA.strip())]:
+        raise ValueError("Unknown memory database format; preserve the original.")
+    if write and not app_id:
+        # Version and data layout are unchanged. Record identity only as part
+        # of the caller's normal transaction; read-only access stays read-only.
+        db.execute(f"PRAGMA application_id = {_APP_ID}")
+    return True
 
 
 def _rank(query: str):
@@ -116,16 +146,7 @@ class Memory:
                 db.execute("PRAGMA trusted_schema = OFF")
                 db.execute("PRAGMA secure_delete = ON")
                 db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-                version = db.execute("PRAGMA user_version").fetchone()[0]
-                if version == 0 and not db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
-                    if not write:
-                        yield None
-                        return
-                    db.execute(_SCHEMA)
-                    db.execute("PRAGMA user_version = 1")
-                elif version != 1:
-                    raise ValueError("Unsupported memory database version; preserve the original.")
-                yield db
+                yield db if _identify(db, write=write) else None
         except (OSError, sqlite3.Error):
             raise ValueError("Could not access memory. Check local permissions, format or locks.") from None
 

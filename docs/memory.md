@@ -97,6 +97,12 @@ Use a trusted, private local state directory. Memory lives under
 Protect the directory and all parent paths. On POSIX the state directory must be
 owned by the caller and not writable by others, and the memory subdirectory and
 database must be private. Explicit network/device path spellings are refused.
+Memory checks the [SQLite application ID and schema](https://sqlite.org/fileformat.html#the_database_header)
+before reading or writing notes. A known earlier format without an ID remains
+readable and gets the ID during its next normal write, in the same transaction.
+The data layout and version do not change. An unknown format is refused and
+left in place. The ID distinguishes file formats; it does not authenticate a
+database or protect it from another process using the same account.
 On Windows, the toolkit also rejects unsupported path spellings and reparse
 points, including junctions, along ordinary drive paths. Use a trusted local
 drive and check enclosing ACLs yourself; this is not a filesystem sandbox and

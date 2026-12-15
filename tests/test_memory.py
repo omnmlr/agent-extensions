@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from agent_extensions.memory import Memory
 from agent_extensions.memory._handoff import StagingCleanupError, _cleanup_stage
+from agent_extensions.memory._store import _APP_ID
 
 
 class MemoryTests(unittest.TestCase):
@@ -46,6 +47,50 @@ class MemoryTests(unittest.TestCase):
             results = list(workers.map(lambda _: self.a.remember("one note"), range(24)))
         self.assertEqual(sum(r["created"] for r in results), 1)
         self.assertEqual(len({r["id"] for r in results}), 1)
+
+    def test_legacy_read_is_inert_and_normal_write_sets_identity(self):
+        starting = self.a.remember("Keep this decision.", kind="decision")
+        with closing(sqlite3.connect(self.a.path)) as db, db:
+            self.assertEqual(db.execute("PRAGMA application_id").fetchone()[0], _APP_ID)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
+            db.execute("PRAGMA application_id = 0")  # Known earlier header, same schema.
+        prior = self.a.path.read_bytes()
+        self.assertEqual(self.a.recall()["records"][0]["id"], starting["id"])
+        self.assertEqual(self.a.path.read_bytes(), prior)
+        self.assertEqual(self.a.remember("Keep this decision.", kind="decision"),
+                         {"id": starting["id"], "created": False})
+        with closing(sqlite3.connect(self.a.path)) as db:
+            self.assertEqual(db.execute("PRAGMA application_id").fetchone()[0], _APP_ID)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT id, text FROM notes").fetchall(),
+                             [(starting["id"], "Keep this decision.")])
+
+    def test_unknown_identity_or_legacy_format_is_not_read_or_overwritten(self):
+        self.a.remember("An untouched local record.")
+        for label, commands in (
+            ("other application", ["PRAGMA application_id = 77"]),
+            ("different legacy format", ["PRAGMA application_id = 0",
+                                         "CREATE TABLE schedules(note TEXT)"]),
+        ):
+            with self.subTest(label=label):
+                with closing(sqlite3.connect(self.a.path)) as db, db:
+                    for command in commands:
+                        db.execute(command)
+                before = self.a.path.read_bytes()
+                for operation in (self.a.recall, lambda: self.a.remember("No write.")):
+                    with self.assertRaisesRegex(ValueError, "preserve the original"):
+                        operation()
+                self.assertEqual(self.a.path.read_bytes(), before)
+
+    def test_legacy_identity_stamp_rolls_back_with_failed_note(self):
+        self.a.remember("Existing fixture.")
+        with closing(sqlite3.connect(self.a.path)) as db, db:
+            db.execute("PRAGMA application_id = 0")
+        before = self.a.path.read_bytes()
+        with patch.object(self.a, "_save", side_effect=RuntimeError("fixture failure")):
+            with self.assertRaisesRegex(RuntimeError, "fixture failure"):
+                self.a.remember("Do not save this fixture.")
+        self.assertEqual(self.a.path.read_bytes(), before)
 
     def test_typed_retrieval_lexical_rank_exact_tags_no_wildcards(self):
         exact = self.a.remember("Queue replay", "decision", ["db", "worker"])
