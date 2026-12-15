@@ -5,10 +5,12 @@ whisper.cpp executable and local model**. It does not discover or install
 them, download weights, read provider keys or fall back to a hosted service.
 Without those files, use [`listen`](perception.md) for the waveform instead.
 
-**What has been tested:** real FFmpeg decoding, process invocation, a
-synthetic process that writes the documented JSON shape, timestamp conversion,
-failure handling and cleanup on Linux. Neither whisper.cpp itself nor actual
-speech quality has been qualified here. Test words are not a real transcript.
+**What has been tested:** real FFmpeg decoding, process handling and cleanup
+on Linux. A [separate offline compatibility check](transcription-reproduction.md)
+used a real pinned Whisper.cpp recognizer. The bridge matched the same tool's
+output for five whole-clip runs and three offset excerpts. The recognizer also
+returned text for both silence and music. This single example does not establish
+general speech accuracy, speech detection or native Windows/macOS compatibility.
 
 ## Use a trusted local installation
 
