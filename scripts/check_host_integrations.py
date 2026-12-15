@@ -98,7 +98,7 @@ def lines(process, timeout=20):
         pending += block
 
 
-def codex(binary, env, project):
+def codex(binary, env, project, *, expect_server):
     with child([binary, "app-server", "--stdio"], env, project) as process:
         records = lines(process)
 
@@ -113,19 +113,25 @@ def codex(binary, env, project):
                     row = json.loads(line)
                     if row.get("id") == seq:
                         require("result" in row, f"Codex rejected {method}.")
-                        return row["result"]["data"] if seq else row["result"]
+                        return row["result"]
 
         rpc("initialize", {"clientInfo": {"name": "ae_test", "version": "1.0.0"}}, 0)
         rpc("initialized", {})
-        skills = rpc("skills/list", {"cwds": [str(project)], "forceReload": True}, 1)
-        require(not skills[0]["errors"], "Codex reported skill parsing errors.")
-        visible = {s["name"] for s in skills[0]["skills"] if s["scope"] == "repo" and s["enabled"]}
-        require(SKILLS <= visible, "Codex did not discover every project skill.")
-        servers = rpc("mcpServerStatus/list", {}, 2)
-        require(any(s["name"] == SERVER and not s.get("toolsError")
-                    and "ae_capabilities" in s["tools"] for s in servers),
-                "Codex did not discover the packaged MCP tool.")
-    return "seven project skills discovered; ae_capabilities listed in a disposable CODEX_HOME"
+        skills = rpc("skills/list", {"cwds": [str(project)], "forceReload": True}, 1)["data"]
+        require(len(skills) == 1 and not skills[0]["errors"],
+                "Codex did not return one error-free project skill catalog.")
+        visible = [s["name"] for s in skills[0]["skills"] if s["scope"] == "repo" and s["enabled"]]
+        require(len(visible) == len(SKILLS) and set(visible) == SKILLS,
+                "Codex did not report exactly the seven reviewed project skills.")
+        catalog = rpc("mcpServerStatus/list", {}, 2)
+        require(catalog.get("nextCursor") is None, "MCP status was only a partial catalog.")
+        servers = [s for s in catalog["data"] if s["name"] == SERVER]
+        if expect_server:
+            require(len(servers) == 1 and not servers[0].get("toolsError")
+                    and set(servers[0]["tools"]) == {"ae_capabilities"},
+                    "Codex did not list the packaged discovery-only MCP tool.")
+        else:
+            require(not servers, "Codex listed Agent Extensions in project-only no-thread status.")
 
 
 def opencode(binary, env, project):
@@ -216,11 +222,28 @@ def probe(agent, binary):
             "codex": home / ".codex/config.toml", "claude-code": project / ".mcp.json",
             "opencode": project / "opencode.jsonc",
         }[agent]
+        if agent == "codex":
+            # Separate home so project-only loading is tested without a
+            # user-scope entry or cached state from the positive case.
+            project_only_home = project.parent / "project-only-home"
+            (project_only_home / ".codex").mkdir(parents=True)
+            project_config = project / ".codex" / "config.toml"
+            project_config.parent.mkdir()
+            with project_config.open("x", encoding="utf-8") as stream:
+                stream.write(info["snippet"])
+            try:
+                codex(binary, profile(project_only_home), project, expect_server=False)
+            finally:
+                project_config.unlink()
+                project_config.parent.rmdir()
         with path.open("x", encoding="utf-8") as stream:
             stream.write(info["snippet"])
-        detail = {"claude-code": claude, "codex": codex, "opencode": opencode}[agent](
-            binary, env, project
-        )
+        if agent == "codex":
+            codex(binary, env, project, expect_server=True)
+            detail = ("seven project skills in both fresh homes; project-only MCP not listed in no-thread status; "
+                      "temporary CODEX_HOME listed ae_capabilities only for Agent Extensions")
+        else:
+            detail = {"claude-code": claude, "opencode": opencode}[agent](binary, env, project)
         return {"agent": agent, "version": match.group(1), "status": "passed", "scope": detail}
 
 
