@@ -22,8 +22,7 @@ _FLOATING = re.compile(
     re.IGNORECASE,
 )
 _ALPHA = 0.05
-# The smallest possible two-sided sign-test p with n changing tasks is 2**(1-n).
-_MIN_NON_TIED = 2 + math.floor(-math.log2(_ALPHA))
+_MAX_PLANNED = 1000
 _MIN_DIFFERENCE = 0.05
 
 
@@ -168,13 +167,27 @@ def _paired_timing(before: dict, after: dict) -> dict:
     }
 
 
-def compare(left: dict, right: dict) -> dict:
+def _threshold(planned_comparisons: int) -> tuple[float, int]:
+    require(type(planned_comparisons) is int and 1 <= planned_comparisons <= _MAX_PLANNED,
+            "planned comparisons must be an integer from 1 to 1000")
+    alpha = _ALPHA / planned_comparisons
+    # The smallest possible two-sided sign-test p with n changing tasks is 2**(1-n).
+    return alpha, 2 + math.floor(-math.log2(alpha))
+
+
+def compare(left: dict, right: dict, *, planned_comparisons: int = 1) -> dict:
+    alpha, minimum_non_tied = _threshold(planned_comparisons)
     before, after = validate_report(left), validate_report(right)
     differences = _unmatched(left, right, before, after)
     base, candidate = _summary(before), _summary(after)
     output = {"kind": left["kind"] if left["kind"] == right["kind"] else "mixed",
               "cause": "unknown",
               "baseline": base, "candidate": candidate}
+    if planned_comparisons > 1:
+        output["planned_family"] = {
+            "planned_comparisons": planned_comparisons, "family_alpha": _ALPHA,
+            "method": "bonferroni", "scope": "only valid for a fixed predeclared family",
+        }
     if differences:
         return {**output, "verdict": "incomparable", "mismatches": differences, "exit_code": 2}
     if base["pass_rate"] is None or candidate["pass_rate"] is None:
@@ -188,10 +201,10 @@ def compare(left: dict, right: dict) -> dict:
     gains = sum(d > 0 for d in changes)
     test = _sign_test(losses, gains)
     p = test["p_two_sided"]
-    signal = p is not None and p < _ALPHA
+    signal = p is not None and p < alpha
     delta = sum(changes) / base["trials"]
     verdict, code = "no_signal", 0
-    if len(changes) < _MIN_NON_TIED:
+    if len(changes) < minimum_non_tied:
         verdict, code = "insufficient_tasks", 2
     elif signal and losses > gains and delta <= -_MIN_DIFFERENCE:
         verdict, code = "observed_regression", 1
@@ -200,10 +213,10 @@ def compare(left: dict, right: dict) -> dict:
     return {
         **output, "verdict": verdict, "exit_code": code, "tasks": len(changes),
         "losses": losses, "gains": gains, "ties": changes.count(0),
-        "non_tied_tasks": losses + gains, "minimum_non_tied_for_alpha": _MIN_NON_TIED,
+        "non_tied_tasks": losses + gains, "minimum_non_tied_for_alpha": minimum_non_tied,
         "pass_rate_delta": delta, "minimum_absolute_delta": _MIN_DIFFERENCE,
         "paired_timing": _paired_timing(before, after),
-        "test": "paired task sign, excluding ties", "alpha": _ALPHA, **test,
+        "test": "paired task sign, excluding ties", "alpha": alpha, **test,
         "interpretation": "Observed outcomes only. No signal is not proof of equivalence. Cause unknown.",
     }
 
@@ -227,8 +240,9 @@ def _report(raw: bytes) -> dict:
     return payload["report"]
 
 
-def detect(baseline: Path, candidate: Path) -> dict:
+def detect(baseline: Path, candidate: Path, *, planned_comparisons: int = 1) -> dict:
+    _threshold(planned_comparisons)  # Reject invalid budgets before reading files.
     raw_a, raw_b = read_file(baseline, 4 * MIB), read_file(candidate, 4 * MIB)
-    result = compare(_report(raw_a), _report(raw_b))
+    result = compare(_report(raw_a), _report(raw_b), planned_comparisons=planned_comparisons)
     result.update(baseline_sha256=sha256(raw_a).hexdigest(), candidate_sha256=sha256(raw_b).hexdigest())
     return result

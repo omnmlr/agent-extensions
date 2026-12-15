@@ -125,9 +125,33 @@ not change the outcome verdict.
 
 - Supply distinct run IDs and increasing timestamps. Match provider, agent, model and pinned version, reasoning, prompts, context, toolset, sampler (including seed policy), harness, execution environment, limits and grader. Fingerprint canonical inputs with SHA-256, not secret-bearing raw prompts in reports. Record network and load conditions when relevant. Both model and model version must avoid explicit floating selectors: latest, unknown, floating, default, current, rolling, stable, auto or unpinned, alone or as a delimited suffix. This conservative rule rejects aliases even alongside a separate resolved version. Opaque identifiers and matching fingerprints are **not** proof the underlying model or conditions stayed fixed.
 - Match all tasks with equal repeat counts. No dropping failed or slow cases. Missing trials or altered settings block inference. Repeated attempts belong within one independent task; identical prompt/context pairs cannot be split into extra cases.
-- Preselect a single comparison. The endpoint is paired task direction: compare passes per task, remove ties, use an [exact two-sided binomial sign test](https://www.itl.nist.gov/div898/software/dataplot/refman1/ch3/t_test.pdf#page=5) under independent fair signs. The [95% Wilson interval](https://www.itl.nist.gov/div898/handbook/prc/section2/prc241.htm) estimates the share of **changed tasks that worsened**, not the mean quality change. P-values below 1e-300 are upper-bounded, not rounded to zero.
-- At least six **non-tied** tasks are needed for a possible alert: five losses with seven ties yield p = 0.0625. Compare `non_tied_tasks` with `minimum_non_tied_for_alpha`. Require p < 0.05 and an overall pass-rate change of ≥5 percentage points in the same direction for an alert. No signal does not prove equivalence. This is not sequential testing: repeated looks, changing metrics or correlated task families invalidate the nominal error rate. Use preregistered held-out tasks and an independent confirmation run. Cause and provider intent remain unknown.
+- Preselect one comparison by default, or predeclare the fixed family below. The endpoint is paired task direction: compare passes per task, remove ties, use an [exact two-sided binomial sign test](https://www.itl.nist.gov/div898/software/dataplot/refman1/ch3/t_test.pdf#page=5) under independent fair signs. The [95% Wilson interval](https://www.itl.nist.gov/div898/handbook/prc/section2/prc241.htm) estimates the share of **changed tasks that worsened**, not the mean quality change. P-values below 1e-300 are upper-bounded, not rounded to zero.
+- In one comparison, at least six **non-tied** tasks are needed for a possible alert: five losses with seven ties yield p = 0.0625. Compare `non_tied_tasks` with `minimum_non_tied_for_alpha`. `insufficient_tasks` means the whole suite is too small to reach the threshold even if all tasks change; larger suites with too many ties report `no_signal`, not equivalence. Require `p_two_sided < alpha` and an overall pass-rate change of ≥5 percentage points in the same direction for an alert. This is not sequential testing: unplanned looks, changing metrics or correlated task families can invalidate the nominal error rate. Use preregistered held-out tasks and an independent confirmation run. Cause and provider intent remain unknown.
 
 Run `python benchmarks/evidence_calibration.py` to enumerate all sign-count probabilities for 12 independent tasks with three perfectly correlated repeats each. Under fair signs the **regression** alert rate is 1.93% vs 7.30% if repeats are wrongly treated as independent. At 75% task-loss probability the paired method alerts only 39.07% of the time: a small suite can miss real drift. This calculation assumes the stated synthetic distribution; it is not a measured production false-positive rate.
+
+### Plan multiple comparisons before the first run
+
+If you predeclare a fixed family of 1–1,000 comparisons, pass its size
+to **every** comparison. For example, for ten fixed checkpoints with one
+predeclared endpoint at each, run:
+
+```sh
+agent-extensions detect baseline.json checkpoint.json --planned-comparisons 10
+```
+
+This applies a [Bonferroni threshold](https://www.itl.nist.gov/div898/handbook/prc/section4/prc463.htm)
+of 0.05 divided by the family size. It changes neither the raw p-value nor
+the 5-point minimum effect; the 95% loss-share interval is still a per-comparison
+description, not a simultaneous interval. In the synthetic example above,
+0.0078125 alerts in one planned comparison but not at the ten-comparison
+threshold of 0.005. Nine unanimously changing tasks could cross that threshold.
+
+Choose the family, endpoints, run dates and task sets before seeing results.
+The CLI does not save the plan, count actual looks or prevent changing the
+argument. This control assumes each comparison's p-value is valid. It does
+not fix correlated tasks within a comparison, changed model/harness settings,
+unlimited monitoring or a search for whichever result looks worst. The
+default remains one comparison; an indefinite polling schedule is not one.
 
 Exit codes: **0** completed without an adverse signal; **1** definite failure, over-budget observation or observed regression; **2** invalid, unknown, incomparable or insufficient data. A mixed batch with any unknown uses **2** and reports separate counts. Preserve reports yourself; these commands store no history or telemetry.

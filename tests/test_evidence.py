@@ -391,6 +391,44 @@ class DetectionTests(TempCase):
         self.assertEqual(result["loss_share_ci95"][1], 1)
         self.assertEqual(result["exit_code"], 1)
 
+    def test_planned_family_changes_only_alert_threshold_not_observed_result(self):
+        a, b = self.write(self.before, "before.json"), self.write(self.after, "after.json")
+        base = detect(a, b)
+        self.assertEqual(base, cli("detect", a, b, "--planned-comparisons", "1"))
+        report = cli("detect", a, b, "--planned-comparisons", "10")
+        self.assertEqual(report, detect(a, b, planned_comparisons=10))
+        self.assertEqual(report["planned_family"]["planned_comparisons"], 10)
+        self.assertEqual(report["alpha"], 0.005)
+        self.assertEqual(report["minimum_non_tied_for_alpha"], 9)
+        self.assertEqual((report["verdict"], report["exit_code"]), ("no_signal", 0))
+        for key in ("p_two_sided", "pass_rate_delta", "loss_share_ci95", "paired_timing"):
+            self.assertEqual(report[key], base[key])
+
+    def test_invalid_planned_comparisons_fail_before_reading(self):
+        with patch("agent_extensions.evidence.detection.read_file", side_effect=AssertionError):
+            for size in (0, -1, 1001, True, 10.0, "10"):
+                with self.subTest(size=size), self.assertRaises(ValueError):
+                    detect(Path("baseline"), Path("candidate"), planned_comparisons=size)
+
+    def test_predeclared_family_can_still_alert_with_enough_matching_tasks(self):
+        before = self.before["report"]
+        after = copy.deepcopy(self.after["report"])
+        for case in after["cases"][:9]:
+            case["trials"][0]["status"] = "fail"
+        result = compare(before, after, planned_comparisons=10)
+        self.assertEqual(result["p_two_sided"], 2 / 2**9)
+        self.assertEqual(result["verdict"], "observed_regression")
+
+    def test_family_distinguishes_missing_data_small_suites_and_many_ties(self):
+        before = copy.deepcopy(self.before["report"])
+        after = copy.deepcopy(self.after["report"])
+        self.assertEqual(compare(before, after, planned_comparisons=10)["verdict"], "no_signal")
+        before["cases"], after["cases"] = before["cases"][:8], after["cases"][:8]
+        self.assertEqual(compare(before, after, planned_comparisons=10)["verdict"],
+                         "insufficient_tasks")
+        after["cases"][0]["trials"][0]["status"] = "unknown"
+        self.assertEqual(compare(before, after, planned_comparisons=10)["verdict"], "incomplete")
+
     def test_repeated_trials_not_independent_tasks(self):
         a, b = copy.deepcopy(self.before["report"]), copy.deepcopy(self.after["report"])
         for report in (a, b):
