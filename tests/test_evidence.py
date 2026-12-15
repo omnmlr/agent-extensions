@@ -6,12 +6,15 @@ import json
 import math
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest.mock import MagicMock, patch
 
-from agent_extensions.evidence import benchmark, detect, usage, verify
+from agent_extensions.evidence import _input, benchmark, detect, usage, verify
 from agent_extensions.evidence.detection import _sign_test, compare
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,6 +45,66 @@ class TempCase(unittest.TestCase):
         file = self.root / path
         file.write_text(value if isinstance(value, str) else json.dumps(value), encoding="utf-8")
         return file
+
+
+class FileSnapshotTests(unittest.TestCase):
+    @staticmethod
+    def snapshot(**changes):
+        return SimpleNamespace(**{
+            "st_dev": 1, "st_ino": 2, "st_mode": stat.S_IFREG | 0o644, "st_nlink": 1,
+            "st_size": 3, "st_mtime_ns": 11, "st_ctime_ns": 7,
+            "st_birthtime_ns": 7, "st_file_attributes": 0, **changes,
+        })
+
+    def read_with_stats(self, before, opened, after, *, os_name):
+        path = Path("fixture")
+        self.stream = MagicMock()
+        self.stream.__enter__.return_value = self.stream
+        self.stream.fileno.return_value = 123
+        self.stream.read.return_value = b"abc"
+        with (
+            patch.object(_input.os, "name", os_name),
+            patch.object(_input.os, "stat", return_value=before),
+            patch.object(_input.os, "open", return_value=123),
+            patch.object(_input.os, "fdopen", return_value=self.stream),
+            patch.object(_input.os, "fstat", side_effect=[opened, after]),
+        ):
+            return _input._read_at(path, 3, None, True)
+
+    def test_windows_path_birthtime_and_descriptor_ctime_can_differ(self):
+        # CPython #157671: same NTFS file, path ctime is creation time and handle
+        # ctime is metadata change time. Keep each stability comparison meaningful.
+        before = self.snapshot()
+        opened = self.snapshot(st_ctime_ns=13)
+        self.assertEqual(self.read_with_stats(before, opened, opened, os_name="nt"), b"abc")
+        del before.st_birthtime_ns
+        del opened.st_birthtime_ns
+        self.assertEqual(self.read_with_stats(before, opened, opened, os_name="nt"), b"abc")
+
+    def test_initial_snapshot_catches_different_metadata_before_read(self):
+        before = self.snapshot()
+        for name, field, value in (
+            ("nt", "st_dev", 9), ("nt", "st_ino", 9),
+            ("nt", "st_size", 9), ("nt", "st_mtime_ns", 9),
+            ("nt", "st_birthtime_ns", 9), ("posix", "st_ctime_ns", 9),
+            ("nt", "st_nlink", 2), ("nt", "st_file_attributes", stat.FILE_ATTRIBUTE_REPARSE_POINT),
+        ):
+            with self.subTest(name=name, field=field):
+                opened = self.snapshot(**{field: value})
+                with self.assertRaises(_input.InputError):
+                    self.read_with_stats(before, opened, opened, os_name=name)
+                self.stream.read.assert_not_called()
+
+    def test_same_descriptor_snapshot_still_checks_read_consistency(self):
+        opened = self.snapshot()
+        for field, value in (
+            ("st_mtime_ns", 9), ("st_ctime_ns", 9), ("st_size", 9), ("st_nlink", 2),
+        ):
+            with self.subTest(field=field):
+                after = self.snapshot(**{field: value})
+                with self.assertRaisesRegex(_input.InputError, "file changed during read"):
+                    self.read_with_stats(opened, opened, after, os_name="nt")
+                self.stream.read.assert_called_once_with(4)
 
 
 class VerificationTests(TempCase):

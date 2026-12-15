@@ -56,6 +56,17 @@ def _key(st: os.stat_result) -> tuple:
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
 
+def _matches_open(before: os.stat_result, opened: os.stat_result) -> bool:
+    if not (os.path.samestat(before, opened) and before.st_size == opened.st_size
+            and before.st_mtime_ns == opened.st_mtime_ns):
+        return False
+    if os.name == "nt":
+        # CPython #157671: path ctime can mean birth time while fstat ctime
+        # means change time. Match birth times when exposed (3.12+) instead.
+        return getattr(before, "st_birthtime_ns", None) == getattr(opened, "st_birthtime_ns", None)
+    return before.st_ctime_ns == opened.st_ctime_ns
+
+
 def _read_at(path: Path, limit: int, directory: int | None, artifact: bool) -> bytes:
     before = os.stat(path, dir_fd=directory, follow_symlinks=False)
     require(_local(before) and stat.S_ISREG(before.st_mode), "expected a regular non-link file")
@@ -66,12 +77,16 @@ def _read_at(path: Path, limit: int, directory: int | None, artifact: bool) -> b
              getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     with os.fdopen(os.open(path, flags, dir_fd=directory), "rb") as stream:
         opened = os.fstat(stream.fileno())
-        require(stat.S_ISREG(opened.st_mode) and os.path.samestat(before, opened),
+        require(_local(opened) and stat.S_ISREG(opened.st_mode) and _matches_open(before, opened),
                 "file changed during open")
+        if artifact:
+            require(opened.st_nlink == 1, "artifact hardlinks are not allowed")
         data = stream.read(limit + 1)
         after = os.fstat(stream.fileno())
-    require(len(data) <= limit and len(data) == before.st_size and _key(before) == _key(after),
-            "file changed during read")
+        require(len(data) <= limit and len(data) == opened.st_size
+                and _local(after) and stat.S_ISREG(after.st_mode)
+                and (not artifact or after.st_nlink == 1)
+                and _key(opened) == _key(after), "file changed during read")
     return data
 
 
