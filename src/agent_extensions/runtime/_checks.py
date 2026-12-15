@@ -12,6 +12,7 @@ import stat
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+from .._paths import is_link
 from ._store import RuntimeProblem
 
 _LIMITS = {"sha256": 256 * 1024 * 1024, "json": 1024 * 1024}
@@ -49,7 +50,7 @@ def _plain(info, *, directory=False) -> None:
     ok = stat.S_ISDIR(info.st_mode) if directory else (
         stat.S_ISREG(info.st_mode) and info.st_nlink == 1
     )
-    if not ok or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+    if not ok or is_link(info):
         raise _Invalid("expected an ordinary local file without links")
 
 

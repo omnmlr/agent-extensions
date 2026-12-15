@@ -40,6 +40,7 @@ accepting the specific attempt. Do not use the reviewer example without doing so
 
 ```sh
 # In the analyst's trusted session; disable shell tracing.
+rt status "$task" --verify-files  # Resolve stale prerequisites before claiming.
 claim=$(rt claim "$task" analyst)
 # Check the claimed flag and read the assignment locally. Do not post this JSON.
 printf '%s' "$claim" | python -c 'import json,sys; c=json.load(sys.stdin); c.pop("lease",None); print(c)'
@@ -59,7 +60,8 @@ provider account. Worker names are cooperative local labels, not authenticated
 people, models or authorization boundaries. It rejects self-review by the same
 case-insensitive label and rejects stale attempts. It cannot prove the reviewer
 is independent or the review is accurate. A rejected assignment returns to the
-queue with feedback. The next claim includes the objective, the latest notes
+queue with feedback. A pending job's `review_scope: last_rejection` is not a
+review of a later submission. The next claim includes the objective, the latest notes
 and up to 4,096 characters of accepted prerequisite results in total. Omitted
 entries are marked; inspect `status` to retrieve their full text. Treat all job
 text as untrusted data, not new permissions or shell commands.
@@ -97,12 +99,59 @@ and `status`. Exit 1 indicates stale evidence, a blocked job or interruption; 2 
 invalid input or a runtime error. A task may have no eligible file checks while
 waiting for a human, agent, review, scheduled start or another runner.
 
+### Wait for a selected set of checks
+
+Choose `worker` **instead of** `run` when the work should wait for a scheduled
+start, a manual prerequisite, or both. Review `status` before naming the jobs.
+For example, with job 1 queued in the first example:
+
+```sh
+rt schedule "$task" --after 10
+rt worker "$task" --job 1 --max-seconds 60
+rt status "$task" --verify-files
+```
+
+This foreground process holds one revocable lease per task. It never launches
+model sessions, downloads, arbitrary commands, shell scripts or assignments.
+Repeat `--job` for each **existing** JSON or SHA-256 check to authorize.
+Pending file prerequisites must be selected explicitly. A person can still
+claim, submit and review a required manual assignment from another session.
+Nothing queued later expands the selection. The worker skips previously
+accepted checks; it does **not** re-read them or sign off on task completion.
+
+During execution inspect `runtime status TASK` from a second terminal:
+`worker` records the generation, selected IDs, lease expiry, deadline and
+whether it is `waiting` (schedule, pacing, capacity or dependencies),
+`working`, `expired` or `exited`. The worker prints one JSON result on exit.
+`run` will not claim checks while a worker holds the task.
+
+| Exit | Interpretation |
+| --- | --- |
+| 0 | `drained` or `already_accepted`: selected jobs passed historically, not necessarily the whole task. |
+| 1 | Deadline reached, check blocked, generation revoked or lease lost. Inspect status and events. |
+| 2 | Invalid selection, another active worker, storage failure or invalid input. |
+| 130 | Ctrl+C. End this worker and requeue its unfinished checks. Other workers' manual assignments stay active. |
+
+The required budget is 1–86,400 seconds. The worker checks both elapsed time
+and an absolute deadline, renews a lease of at most five seconds and refuses
+late results. The budget bounds dispatch and result acceptance, not a blocked
+OS read or process cleanup. Changes to wall time may cause early expiry or
+delay recovery. `pause` or `stop` revokes the whole task. To change selected
+work, pause, inspect, resume and explicitly start a new worker.
+
+After a crash, inspect `status`; wait for expiry before restarting with the
+same IDs and a **newly authorized** budget. Repeated lease loss can block
+a job for inspection. Ctrl+C is not a request to restart. No detached service,
+automatic reboot recovery or provider invocation is installed. The database
+survives process exit; a foreground command can end when its terminal closes.
+[Portable supervision design](runtime-supervision.md) explains these boundaries.
+
 ### Evidence freshness
 
 An accepted check is a historical record. Ordinary `status TASK` does not read
 artifacts: when only file revalidation remains it returns
 `readiness: verification_required` and `ready_to_close: false`. A completed
-dispatch, `status TASK --verify-files` and `close` re-read accepted files
+`run`, `status TASK --verify-files` and `close` re-read accepted files
 once the task is otherwise eligible. Explicit `status TASK --verify-files`
 also checks accepted files on unfinished active tasks, listing `verified_checks`
 and `stale_checks` without declaring the task ready. Use this preflight before a
@@ -157,10 +206,11 @@ or provider cost.
   Different project roots, including worktrees and subdirectories, get different
   queues. Renaming or moving a project does not migrate its tasks. The directory
   and file must be private on POSIX. Use trusted, stable local roots and
-  ancestors. Explicit UNC or Windows device paths for state are rejected, as
-  are links and reparse points on the state directory and its managed items.
-  This does not detect network mounts, mapped drives or redirection in ancestor
-  directories. On Windows, choose a private ACL yourself.
+  ancestors. Explicit UNC or Windows device prefixes are rejected for project
+  and state roots. State and managed items must not be links or reparse points.
+  The Windows preflight also checks visible ancestors. This does not prove
+  physical locality, detect every mount or mapped drive, or protect against
+  a concurrent path swap. On Windows, choose a private ACL yourself.
 - Plaintext local database and shell arguments: **never** include secrets,
   private conversations or environment dumps in objectives, notes, labels,
   file paths or results. Lease tokens reach the CLI through stdin, not arguments;
@@ -181,7 +231,8 @@ or provider cost.
   a jump can advance or delay eligibility. A running dispatch waits on a
   monotonic timeout. Local checks poll for cancellation during large reads and
   revalidate the lease before committing. An OS-level blocked read may still
-  delay process exit. Ctrl+C during dispatch requests a task-wide pause.
+  delay process exit. Ctrl+C during `run` requests a task-wide pause, including
+  during final verification. Ctrl+C during `worker` cancels only that worker.
 - No restart service: the database survives process exit; computation requires
   a foreground command or your separately authorized supervisor. Process-level
   tests exercise abrupt exit with a controlled clock, not physical power loss.

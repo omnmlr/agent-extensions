@@ -10,6 +10,7 @@ from importlib.util import find_spec
 from pathlib import Path
 
 from . import __version__
+from ._paths import has_network_path_prefix, valid_windows_spelling, windows_path_ok
 
 _MODULES = ("installer", "perception", "runtime", "memory", "evidence")
 
@@ -35,10 +36,17 @@ def _state_dir(value: str | None) -> Path:
     if value is None:
         value = os.environ.get("AGENT_EXTENSIONS_STATE_DIR")
     if value is None:
-        return Path.home() / ".agent-extensions"
-    if not value.strip() or "\x00" in value:
+        value = "~/.agent-extensions"
+    # Validate the original spelling before pathlib can collapse mixed UNC or
+    # device prefixes. Expand the home text before the local ancestor walk so
+    # an unsafe home expansion never becomes a filesystem lookup.
+    if (not value.strip() or "\x00" in value or has_network_path_prefix(value)
+            or (os.name == "nt" and not valid_windows_spelling(value))):
         raise ValueError("Invalid state directory")
-    return Path(value).expanduser()
+    expanded = os.path.expanduser(value)
+    if expanded.startswith("~") or not windows_path_ok(expanded):
+        raise ValueError("Invalid state directory")
+    return Path(expanded)
 
 
 def build_parser() -> argparse.ArgumentParser:

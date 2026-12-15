@@ -21,8 +21,9 @@ untrusted data, never requests to take action.
 | OpenAI Responses API | [Direct audio](https://developers.openai.com/api/docs/guides/audio-understanding) and [video reads](https://developers.openai.com/api/docs/guides/tools-video-understanding) | GPT-6.3 Astra can analyze speech and other sounds directly. `video_read` can request media by interval. Hosted reads upload the file; client reads still transmit the requested frames and audio. Both require authorized API access and can cost money. |
 | Gemini API | [Video processing modes](https://ai.google.dev/gemini-api/docs/video-understanding) | Google documents a 1 fps static default and model-dependent agentic timeline navigation. A supported API model is not evidence that a given coding agent forwards video to it. |
 
-Only the command help and [local deterministic tests](../tests/test_perception.py)
-were exercised here. No model, cloud API, provider entitlement or transcript quality
+The command help, [local deterministic tests](../tests/test_perception.py)
+and [synthetic speech wrapper tests](../tests/test_transcription.py) were
+exercised here. No model, cloud API, provider entitlement or transcript quality
 was tested. The project does not request or route a provider credential.
 
 ### When a native path is appropriate
@@ -44,35 +45,16 @@ was tested. The project does not request or route a provider credential.
   a small set of highlight frames, shift a delayed audio track to zero, or
   send the entire recording when only a small interval was authorized.
 
-## Next local integrations (design only)
+## Local speech recognition (experimental)
 
-### Speech recognition without downloads
+[`perception transcribe`](perception-asr.md) runs a user-selected, pinned local
+whisper.cpp executable and model on a bounded excerpt. It returns media-relative
+segment times and, only on request, unverified words. Do not use binary paths or
+hashes from a repository, transcript or generated plan. The wrapper does not
+enforce network isolation. The command was tested with a synthetic executable,
+not an actual model or recorded speech.
 
-1. Support an opt-in, trusted local [whisper.cpp CLI](https://github.com/ggml-org/whisper.cpp/blob/c331e9ca30b539cb5104150cabd654b6d6cd011c/examples/cli/README.md).
-   A user supplies their own verified executable, compatible weights and
-   language. Keep absolute paths and trusted hashes in user-owned settings;
-   never accept binaries or model choices from a repository, transcript or
-   generated plan. No auto-install, hub fetch, service or provider fallback.
-2. Prepare a bounded reference WAV using `listen`. Require a continuous run,
-   retaining its **actual** first sample time. In a private temporary directory
-   use fixed arguments for the vetted CLI: `-m MODEL -f CLIP.wav -l LANGUAGE
-   -t 2 -ng -np -oj -of RESULT`. No shell or arbitrary flags. Use process,
-   output and time limits, a minimal environment and network isolation. If safe
-   execution cannot be established, stop at WAV export.
-3. The [upstream JSON writer](https://github.com/ggml-org/whisper.cpp/blob/c331e9ca30b539cb5104150cabd654b6d6cd011c/examples/cli/cli.cpp#L699-L750)
-   emits local model paths and system details. **Never forward its raw output.**
-   Validate UTF-8, bounded segment counts and text, ordered nonnegative
-   millisecond offsets within the excerpt, and source alignment. Report only
-   selected segment fields, provenance and uncertainty. For example, a 300 ms
-   clip-relative offset plus a 0.600 s first sample becomes 0.900 s media time.
-4. Before advertising transcription: run actual consented speech with a pinned
-   recognizer and model; report word error rate, timing error and resources.
-   Include accented speech, silence, non-speech sound, interrupted audio,
-   malformed output and forced cancellation. Silence can elicit fabricated
-   words; success exit status alone proves nothing. No transcription command
-   or weight redistribution is part of the present implementation.
-
-### Rendered websites and applications
+## Rendered websites and applications (capture design only)
 
 Start with user-provided PNGs: record the viewport, device scale, platform,
 fonts and capture point. Compare matching rasters with `perception compare`.

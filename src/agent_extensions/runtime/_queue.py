@@ -11,9 +11,12 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
+from . import _resident
 from ._checks import validate_path
 from ._evidence import readiness, snapshot
-from ._store import _MAX_JOBS, LostLease, RuntimeProblem, initialize, job, record, task, transaction
+from ._store import (
+    _MAX_JOBS, LostLease, RuntimeProblem, initialize, job, local_path, record, task, transaction,
+)
 
 # Maximum simultaneous leases per task and minimum seconds between dispatches.
 PROFILES = {"slower": (1, 2.0), "normal": (2, 0.25), "faster": (4, 0.0)}
@@ -66,14 +69,18 @@ def _owned(db, tid, jid, lease, now):
     return row
 
 
-def _expire(db, tid, now):
+def _expire(db, tid, now, *, selected=None):
     rows = db.execute(
         "SELECT job_id,interruptions FROM jobs "
         "WHERE task_id=? AND state='running' AND expires<=?",
         (tid, now),
     ).fetchall()
+    count = 0
     for row in rows:
         jid = row["job_id"]
+        if selected is not None and jid not in selected:
+            continue
+        count += 1
         state = "blocked" if row["interruptions"] + 1 >= _MAX_INTERRUPTS else "queued"
         db.execute(
             "UPDATE jobs SET state=?, lease_hash=NULL, expires=NULL, "
@@ -81,7 +88,7 @@ def _expire(db, tid, now):
             (state, tid, jid),
         )
         record(db, tid, now, "expired", jid, state)
-    return len(rows)
+    return count
 
 
 def _dependencies(db, tid, jid):
@@ -100,14 +107,14 @@ class Runtime:
     def __init__(self, state_dir: Path, *, project=None, clock=time.time, lease_seconds=900):
         self._lease_seconds = _number(lease_seconds, 1, 86400)
         self._clock = clock
-        self.project = (Path.cwd() if project is None else Path(project)).resolve()
+        self.project = local_path(Path.cwd() if project is None else project).resolve()
         if not self.project.is_dir():
             raise RuntimeProblem("project must be an existing local directory")
         self._path = initialize(state_dir, self.project)
 
     def persist(self, objective, *, profile="normal", project=None):
         tid = uuid4().hex
-        if project is not None and Path(project).resolve() != self.project:
+        if project is not None and local_path(project).resolve() != self.project:
             raise RuntimeProblem("project differs from runtime scope")
         with transaction(self._path) as db:
             now = self._clock()
@@ -143,6 +150,7 @@ class Runtime:
             summary = dict(task(db, task_id))
             del summary["project"]
             now = self._clock()
+            summary["worker"] = _resident.describe(db, task_id, now)
             jobs = []
             for r in db.execute(
                 "SELECT job_id,kind,label,assignee,worker,state,attempt,interruptions,expires,"
@@ -150,6 +158,10 @@ class Runtime:
                 (task_id,),
             ):
                 entry = dict(r)
+                if entry["reviewer"] is not None:
+                    entry["review_scope"] = (
+                        "current_acceptance" if entry["state"] == "accepted" else "last_rejection"
+                    )
                 if entry["state"] == "running" and entry["expires"] <= now:
                     entry["state"] = "expired"  # Read-only; recover during a claim.
                 entry["depends_on"] = _dependencies(db, task_id, entry["job_id"])
@@ -238,6 +250,7 @@ class Runtime:
             task(db, task_id, active=True)
             if job(db, task_id, job_id)["state"] != "blocked":
                 raise RuntimeProblem("only blocked jobs can be retried")
+            _resident.reserve(db, task_id, self._clock(), {job_id})
             db.execute(
                 "UPDATE jobs SET state='queued',interruptions=0,result=NULL "
                 "WHERE task_id=? AND job_id=?", (task_id, job_id)
@@ -262,6 +275,7 @@ class Runtime:
                 if parent in affected:
                     affected.add(child)
             now = self._clock()
+            _resident.reserve(db, task_id, now, affected)
             for jid in sorted(affected):
                 db.execute(
                     "UPDATE jobs SET state='queued',worker=NULL,lease_hash=NULL,expires=NULL,"
@@ -321,6 +335,7 @@ class Runtime:
                 "UPDATE tasks SET state=?,epoch=epoch+1,decision=? WHERE task_id=?",
                 (state, decision, tid),
             )
+            _resident.end(db, tid, self._clock(), state)
             record(db, tid, self._clock(), state, detail=decision)
         return {"task_id": tid, "state": state}
 
@@ -328,7 +343,7 @@ class Runtime:
         """Return a lease once. Keep it private and out of process arguments."""
         return self._claim(task_id, _worker(worker))
 
-    def _claim(self, tid, worker, *, epoch=None):
+    def _claim(self, tid, worker, *, epoch=None, permit=None):
         # A run() caller supplies its starting epoch. A pause followed by a quick
         # resume must never let that old process consume newly authorized jobs.
         local = epoch is not None
@@ -337,8 +352,11 @@ class Runtime:
             now = self._clock()
             if t["state"] != "active" or (local and t["epoch"] != epoch):
                 return {"claimed": False, "reason": "inactive"}
-            _expire(db, tid, now)
-            row = db.execute(
+            if local and (reason := _resident.admission(db, tid, now, permit)):
+                return {"claimed": False, "reason": reason}
+            selected = permit.jobs if permit is not None else None
+            _expire(db, tid, now, selected=selected)
+            matches = db.execute(
                 """SELECT j.* FROM jobs j
                    WHERE j.task_id=? AND j.state='queued'
                      AND (j.kind='assignment')=?
@@ -348,15 +366,18 @@ class Runtime:
                           ON p.task_id=d.task_id AND p.job_id=d.prerequisite
                         WHERE d.task_id=j.task_id AND d.job_id=j.job_id
                           AND p.state!='accepted')
-                   ORDER BY j.job_id LIMIT 1""", (tid, not local, worker)
-            ).fetchone()
+                   ORDER BY j.job_id""", (tid, not local, worker)
+            )
+            row = next((m for m in matches if selected is None or m["job_id"] in selected), None)
             if row is None:
                 return {"claimed": False, "reason": "no_eligible_jobs"}
+            if permit is not None:
+                permit.validate(row)
             slots, spacing = PROFILES[t["profile"]]
             if t["due"] > now:
                 return {"claimed": False, "reason": "scheduled", "wait_seconds": t["due"] - now}
             active = db.execute(
-                "SELECT count(*) FROM jobs WHERE task_id=? AND state='running'", (tid,)
+                "SELECT count(*) FROM jobs WHERE task_id=? AND state='running' AND expires>?", (tid, now)
             ).fetchone()[0]
             if active >= slots:
                 return {"claimed": False, "reason": "capacity"}
@@ -368,6 +389,8 @@ class Runtime:
             jid = row["job_id"]
             token = "ae_lease_" + secrets.token_hex(32)
             expires = now + (min(self._lease_seconds, 30) if local else self._lease_seconds)
+            if permit is not None:
+                expires = db.execute("SELECT expires FROM residents WHERE task_id=?", (tid,)).fetchone()[0]
             db.execute(
                 "UPDATE jobs SET state='running',worker=?,lease_hash=?,expires=?,"
                 "attempt=attempt+1 WHERE task_id=? AND job_id=?",
@@ -429,10 +452,12 @@ class Runtime:
         """An assignment submission still requires a different review label."""
         return self._finish(task_id, job_id, lease, _text(result))
 
-    def _finish(self, tid, jid, lease, result, *, passed=None, digest=None):
+    def _finish(self, tid, jid, lease, result, *, passed=None, digest=None, permit=None):
         with transaction(self._path) as db:
             now = self._clock()
             row = _owned(db, tid, jid, lease, now)
+            if permit is not None and _resident.admission(db, tid, now, permit):
+                raise LostLease("resident ownership lost")
             if (row["kind"] == "assignment") != (passed is None):
                 raise RuntimeProblem("wrong result type for job")
             state = "submitted" if passed is None else ("accepted" if passed else "blocked")
@@ -464,9 +489,13 @@ class Runtime:
                    job_id, f"{reviewer}: {evidence}")
         return {"task_id": task_id, "job_id": job_id, "state": state, "reviewer": reviewer}
 
+    def worker(self, task_id, job_ids, *, max_seconds):
+        """Wait and dispatch a fixed local selection under a revocable lease."""
+        return _resident.work(self, task_id, job_ids, _number(max_seconds, 1, 86400))
+
     def run(self, task_id, *, project=None, wait_seconds=0):
         """Drain only eligible, explicitly queued file checks, never assignments."""
         from ._runner import run_checks
 
-        root = self.project if project is None else Path(project)
+        root = self.project if project is None else local_path(project)
         return run_checks(self, task_id, root.resolve(), _number(wait_seconds, 0, 86400))

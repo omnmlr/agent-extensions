@@ -13,6 +13,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .._paths import is_link, windows_path_ok
 from . import _handoff
 from ._content import ALL_KINDS, checked_id, clean, has_runtime_lease_marker, label, note, sequence
 
@@ -33,7 +34,7 @@ def _check_private(path: Path, *, directory: bool = False):
     )
     if os.name == "posix":
         valid = valid and info.st_uid == os.getuid() and not info.st_mode & 0o077
-    if not valid:
+    if not valid or is_link(info):
         raise ValueError("Use a private, owned memory directory and regular database, without links.")
 
 
@@ -65,18 +66,20 @@ class Memory:
     """Use only with a trusted local state directory under the caller's control."""
 
     def __init__(self, state_dir: Path, project: str):
+        if not windows_path_ok(state_dir):
+            raise ValueError("Choose a local state directory without filesystem redirects.")
         self.state_dir = Path(state_dir)
         self.project = label(project, project=True)
         self.path = self.state_dir / "memory" / "notes.sqlite3"
 
     def _prepare(self, write: bool) -> bool:
-        if str(self.state_dir).startswith(("//", "\\\\")):
-            raise ValueError("Choose a local state directory.")
+        if not windows_path_ok(self.path):
+            raise ValueError("Choose a local state directory without filesystem redirects.")
         if write:
             self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
             root = self.state_dir.lstat()
-            if not stat.S_ISDIR(root.st_mode) or (
+            if is_link(root) or not stat.S_ISDIR(root.st_mode) or (
                 os.name == "posix" and (root.st_uid != os.getuid() or root.st_mode & 0o022)
             ):
                 raise ValueError("Choose an owned state directory not writable by others.")

@@ -2,6 +2,8 @@
 
 These commands only read files you select. No shell, model, provider API, account, remote pricing lookup or session search. The examples are **synthetic**, not scores or bills for any provider. Run from the checkout with `agent-extensions` installed locally.
 
+Explicit share and device path prefixes are rejected. Windows also rejects ambiguous names and redirecting or inaccessible ancestors of the input paths you select. Use ordinary paths on a trusted local drive: a drive letter alone cannot establish that the underlying filesystem is physically local.
+
 ## Test an artifact, not an assertion
 
 ```sh
@@ -10,10 +12,67 @@ agent-extensions verify examples/evidence/manifest.json --root examples/evidence
 
 Write the acceptance manifest **before** generation. Keep it outside the agent's writable output directory. In a gate, supply `--pin` with the expected lower-case SHA-256 of the **manifest bytes** from a trusted source. An unpinned check only establishes agreement with the provided manifest. Even a pinned digest cannot prove authorship or that an agent really ran a test.
 
-- [Manifest example](../examples/evidence/manifest.json): `ae.verify.v1`, 1–64 unique IDs. Each check has one flat `file` plus `sha256` for exact bytes, `at` + `equals` for JSON readback, or both. Paths use arrays of object keys or zero-based list indices; `[]` selects the root. No expressions. Scalars are type-strict: 1, 1.0, true and "1" differ.
+- [Manifest example](../examples/evidence/manifest.json): `ae.verify.v1`, 1–64 unique IDs. Each check has one flat `file` plus `sha256` for exact bytes, one JSON assertion, or both. A JSON assertion is `at` with exactly one of `equals` (scalar) or `array_length` (number of array elements). Paths use arrays of object keys or zero-based list indices; `[]` selects the root. No expressions. Scalars are type-strict: 1, 1.0, true and "1" differ.
 - Mismatched bytes, malformed target JSON, absent fields and wrong values fail. Missing, oversized, unsafe or inaccessible artifacts are unknown. A definite failure takes precedence over an unknown in the same manifest. Each file is read once per verification. No file contents are returned.
 - Use a dedicated, stable, local directory of **non-sensitive** exports. Regular files only; artifact names start with an ASCII letter or digit and contain only those, dots, hyphens and underscores. No traversal, hidden paths, artifact links, FIFOs or device names. On systems without directory-relative opens, do not let another process change the tree during verification. The manifest and checks must be trusted, not generated commands from a model. The 1 MiB manifest has an 8 MiB per-file, 1 MiB JSON and 32 MiB total artifact read limit.
 - On Windows, file identity and comparable metadata are checked before reading, then both change snapshots are taken from the same open file descriptor. Cross-API `st_ctime_ns` is not a stable equality check ([CPython #157671](https://github.com/python/cpython/issues/157671)). These checks detect observable changes; they are not filesystem locking.
+
+### Check the list, not just the stated count
+
+Two matching entries and a `count` field of 2 do not rule out a third, failing
+entry. Add a separate check for the **actual** list length, for example:
+
+```json
+{"schema":"ae.verify.v1","checks":[
+  {"id":"size","file":"report.json","at":["checks"],"array_length":2},
+  {"id":"lint","file":"report.json","at":["checks",0],"equals":"lint"},
+  {"id":"types","file":"report.json","at":["checks",1],"equals":"types"}
+]}
+```
+
+`array_length` takes a JSON integer from 0 through 524287, the maximum
+possible in the 1 MiB JSON budget. A length mismatch, a missing path or a
+present non-array fails (`array_length_mismatch`, `missing_field` or
+`not_array`). An unavailable or unreadable artifact is unknown, not a
+failure of the asserted value. Length alone does not check the items. Add separate
+checks for each required value and for any nested arrays. This is not a full
+schema validator. The same predicate is available as a single `benchmark`
+criterion, not a list of criteria. The v1 document envelopes are unchanged;
+older readers reject the new operator instead of skipping it.
+
+### Reproduce the acceptance study
+
+Run `python -I benchmarks/acceptance.py` with this checkout's wheel installed
+in the active Python environment. Use `--legacy` to omit the length arm when
+testing a build that predates it. The script runs a fresh local CLI process per
+case and manifest (64 calls, 48 in legacy mode), using temporary synthetic files.
+It checks pins, check IDs and exit statuses; a CLI error aborts the study. A
+successful script exit means the **measurement ran**, not that every verdict
+matched. Output includes all cases and full expected-by-observed counts.
+
+One synthetic developer task requires a true pass flag, integer count 2, and
+exactly two ordered two-cell outcomes: lint and types both true. Extra metadata
+and formatting changes are allowed. Twelve invalid reports, three valid ones
+and one missing file have explicit labels cross-checked by a plain Python
+checklist. Observed results on the development fixture:
+
+| Strategy | Invalid accepted / 12 | Valid rejected / 3 | Missing file |
+|---|---:|---:|---|
+| Always accept (worst-case control) | 12 | 0 | pass |
+| Check only the pass flag | 8 | 0 | unknown |
+| Check six typed scalars | 2 | 0 | unknown |
+| Require canonical bytes | 0 | 2 | unknown |
+| Check six scalars and three array lengths | 0 | 0 | unknown |
+| Task-specific Python checklist | 0 | 0 | unknown |
+
+The wrong-type report replaces the array with an object containing numeric
+keys; a reported count does not salvage it. All scalar checks missed an
+extra failing row or an extra cell. Exact bytes
+rejected equivalent formatting and an annotation. These are differences in
+**what the checks assert**, not defects in SHA-256 or evidence of performing
+better than hand-written checks. The same cases informed the length operator;
+they are not held out or independent samples. Hidden requirements still need
+explicit trusted checks. No client, model, billing or inference was measured.
 
 ## Inspect one exported run
 

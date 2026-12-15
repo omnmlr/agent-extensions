@@ -1,5 +1,6 @@
 """Build and test only the installed wheel; run from a reviewed checkout, offline."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -18,25 +19,27 @@ ROOT = Path(__file__).resolve().parents[1]
 # newer files left over in build/lib; the checkout may also hold private data.
 _METADATA = ("pyproject.toml", "README.md", "LICENSE")
 _MODULES = {
-    "": "__init__ __main__ _skill_templates installer mcp perception",
+    "": "__init__ __main__ _paths _skill_templates installer mcp perception transcription",
     "evidence": "__init__ __main__ _input benchmark detection usage verification",
     "memory": "__init__ _content _handoff _store",
-    "runtime": "__init__ __main__ _checks _evidence _queue _runner _store cli",
+    "runtime": "__init__ __main__ _checks _evidence _queue _resident _runner _store cli",
 }
 _SOURCES = tuple(
     Path("agent_extensions", package, stem + ".py")
     for package, modules in _MODULES.items() for stem in modules.split()
 )
 _TESTS = (
-    "evidence foundation installer mcp memory memory_cli perception runtime runtime_cli"
+    "array_length evidence foundation installer mcp memory memory_cli perception runtime runtime_cli runtime_worker transcription transcription_benchmark windows_paths"
 ).split()
 _EXAMPLES = (
-    "examples/resume.py",
+    "examples/resume.py", "benchmarks/transcription.py",
     "examples/evidence/manifest.json", "examples/evidence/output/result.json",
     "examples/evidence/claude-code.jsonl", "examples/evidence/codex.jsonl",
     "examples/evidence/opencode.jsonl", "examples/evidence/make_fixture.py",
     "examples/evidence/expected-detection.json",
 )
+
+_RUN_FILES = (*_EXAMPLES, "scripts/run_wheel_tests.py")
 
 
 def _ordinary(path: Path, directory=False) -> None:
@@ -76,7 +79,7 @@ def stage(root: Path, source: Path, run: Path) -> None:
         raise RuntimeError("Unexpected test file set; check the wheel fixture list")
     for test in sorted(tests):
         _copy(root, run, Path("tests") / test)
-    for name in _EXAMPLES:
+    for name in _RUN_FILES:
         _copy(root, run, Path(name))
 
 
@@ -103,7 +106,7 @@ def verify_wheel(source: Path, wheel: Path) -> dict:
     }
 
 
-def check(folder: Path) -> None:
+def check(folder: Path, *, require_media: bool = False) -> int:
     dist, env, run = (folder / name for name in ("dist", "venv", "fixtures"))
     source = folder / "source"
     stage(ROOT, source, run)
@@ -143,9 +146,19 @@ def check(folder: Path) -> None:
     print("Installed wheel:", wheel.name, "Modules:", sorted(capabilities["modules"]), flush=True)
     invoke(cli, "verify", "examples/evidence/manifest.json", "--root", "examples/evidence/output")
     invoke(python, "-I", "examples/resume.py")
-    invoke(python, "-I", "-m", "unittest", "discover", "-s", "tests", "-v")
+    media_flags = ("--require-media",) if require_media else ()
+    try:
+        invoke(python, "-I", "scripts/run_wheel_tests.py", *media_flags)
+    except subprocess.CalledProcessError as failure:
+        # The suite already printed a specific diagnosis and any test evidence.
+        return max(1, failure.returncode)
+    return 0
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--require-media", action="store_true",
+                        help="Require FFmpeg and ffprobe and reject skipped real-media fixtures.")
+    options = parser.parse_args()
     with tempfile.TemporaryDirectory() as temporary:
-        check(Path(temporary).resolve())
+        raise SystemExit(check(Path(temporary).resolve(), require_media=options.require_media))

@@ -156,7 +156,11 @@ agent-extensions uninstall --agent codex --extension memory --apply
 ## Failure and trust boundaries
 
 Writes use fixed paths relative to the selected project and reject the
-home directory and filesystem root as direct targets. A link, junction, hard-linked target, oversized file, modified
+home directory and filesystem root as direct targets. Explicit UNC and Win32
+device paths are rejected before lookup. On Windows, use an ordinary local
+project path with no reparse ancestors and a local home setting. These checks
+do not detect a remotely mounted drive or establish that the checkout is
+trusted. A link, junction, hard-linked target, oversized file, modified
 template or unexpected contents next to a new skill block installation.
 The tool never scans general client settings to find secrets or infer
 permissions. The project path and interpreter path in local reports can

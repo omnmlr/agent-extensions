@@ -39,6 +39,11 @@ class RuntimeProcessTests(unittest.TestCase):
             return result.stderr
         return json.loads(result.stdout)
 
+    def test_empty_state_does_not_fall_back_to_working_tree(self):
+        self.state = ""
+        self.assertIn("local path", self.call("status", expected=2))
+        self.assertFalse((self.root / "runtime").exists())
+
     def test_cli_workflow_and_lease_on_stdin(self):
         tid = self.call("persist", "Review artifacts", "--profile", "faster")["task_id"]
         (self.root / "manifest.json").write_text("{}")

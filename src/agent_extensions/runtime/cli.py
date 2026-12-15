@@ -3,7 +3,6 @@
 import argparse
 import json
 import sys
-from pathlib import Path
 
 from ._queue import PROFILES, Runtime
 from ._store import RuntimeProblem
@@ -63,6 +62,8 @@ def _handle(args):
         return runtime.events(tid, since=args.since)
     if action == "profile":
         return runtime.profile(tid, args.profile)
+    if action == "worker":
+        return runtime.worker(tid, args.jobs, max_seconds=args.max_seconds)
     if action == "run":
         return runtime.run(tid, wait_seconds=args.wait_seconds)
     if action == "schedule":
@@ -121,6 +122,9 @@ def register(subparsers):
     command("run", "run queued local checks, never worker instructions").add_argument(
         "--wait-seconds", type=float, default=0, help="maximum wait for scheduled eligibility"
     )
+    worker = command("worker", "wait for selected file checks in the foreground; no external agents")
+    worker.add_argument("--job", dest="jobs", type=int, required=True, action="append", metavar="ID")
+    worker.add_argument("--max-seconds", type=float, required=True, help="dispatch budget, 1..86400")
     command("claim", "claim one assignment; keep returned lease private").add_argument("worker")
     note = command("checkpoint", "save progress; --job requires a lease on stdin")
     note.add_argument("note")
@@ -138,7 +142,8 @@ def register(subparsers):
 def main():
     """A standalone entry point for exercising the runtime without other extensions."""
     parser = argparse.ArgumentParser(prog="python -m agent_extensions.runtime")
-    parser.add_argument("--state-dir", type=Path, required=True)
+    # Keep the original spelling until the shared state guard has checked it.
+    parser.add_argument("--state-dir", required=True)
     register(parser.add_subparsers(required=True))
     args = parser.parse_args()
     try:

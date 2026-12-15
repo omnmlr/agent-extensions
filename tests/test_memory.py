@@ -393,6 +393,72 @@ class MemoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.a.recall()
 
+    def test_explicit_network_spellings_rejected_before_io(self):
+        # Text fixtures only. No network path lookup can be performed by this test.
+        with (patch.object(Path, "lstat") as stat_path, patch.object(Path, "mkdir") as mkdir,
+              patch("os.open") as open_path, patch("tempfile.mkstemp") as staged):
+            with self.assertRaisesRegex(ValueError, "local state directory"):
+                Memory(r"\\share.invalid\fixtures\state", "a")
+            for spelling in (r"\\share.invalid\fixtures\handoff.json", r"\\?\C:\tmp\handoff.json",
+                             r"\/share.invalid/fixtures/handoff.json"):
+                with self.subTest(spelling=spelling):
+                    with self.assertRaisesRegex(ValueError, "local .json path"):
+                        self.a.preview_handoff(spelling)
+                    with self.assertRaisesRegex(ValueError, "local .json path"):
+                        self.a.export_handoff(spelling, objective="safe synthetic fixture")
+            for mock in (stat_path, mkdir, open_path, staged):
+                mock.assert_not_called()
+
+    def test_managed_state_preflight_runs_before_database_or_directory_access(self):
+        self.a.remember("existing project record")
+        with (patch("agent_extensions.memory._store.windows_path_ok", return_value=False) as guard,
+              patch.object(Path, "mkdir") as mkdir, patch("sqlite3.connect") as connect):
+            for op in (lambda: self.a.recall(), lambda: self.a.remember("not persisted")):
+                with self.assertRaisesRegex(ValueError, "without filesystem redirects"):
+                    op()
+            self.assertEqual([call.args[0] for call in guard.call_args_list], [self.a.path, self.a.path])
+            mkdir.assert_not_called()
+            connect.assert_not_called()
+        self.assertEqual(self.a.recall()["records"][0]["text"], "existing project record")
+
+    def test_reparse_metadata_with_regular_mode_does_not_pass_paths(self):
+        self.a.remember("kept")
+        self.a.export_handoff(self.file, objective="be deliberate")
+        original = Path.lstat
+
+        class FixtureStat:
+            st_file_attributes = stat.FILE_ATTRIBUTE_REPARSE_POINT
+
+            def __init__(self, existing):
+                self.existing = existing
+
+            def __getattr__(self, field):
+                return getattr(self.existing, field)
+
+        def pretend(target):
+            return patch.object(Path, "lstat", new=lambda path: (
+                FixtureStat(original(path)) if path == target else original(path)
+            ))
+
+        for state_component in (self.a.state_dir, self.a.path.parent, self.a.path):
+            with self.subTest(component=state_component), pretend(state_component):
+                with patch("sqlite3.connect") as connect:
+                    with self.assertRaises(ValueError):
+                        self.a.recall()
+                connect.assert_not_called()
+
+        with pretend(self.file), patch("os.open") as open_path:
+            with self.assertRaises(ValueError):
+                self.a.preview_handoff(self.file)
+            open_path.assert_not_called()
+
+        with pretend(self.root), patch("tempfile.mkstemp") as staged:
+            with self.assertRaises(ValueError):
+                self.a.export_handoff(self.root / "base.json", objective="safe synthetic fixture")
+            staged.assert_not_called()
+        self.assertFalse((self.root / "base.json").exists())
+        self.assertEqual(self.a.recall()["records"][0]["text"], "kept")
+
     def test_unknown_database_version_not_migrated(self):
         self.a.remember("preserve")
         with closing(sqlite3.connect(self.a.path)) as conn:

@@ -7,6 +7,8 @@ from ._input import InputError, LABEL, MIB, SHA256, matches, read_file, require,
 
 _MAX_ARTIFACT = 8 * MIB
 _MAX_TOTAL = 32 * MIB
+# Even [0,0,...] takes 2n + 1 bytes for n > 0.
+_MAX_ARRAY_LENGTH = (MIB - 1) // 2
 
 
 def validate_check(item: dict) -> None:
@@ -14,8 +16,8 @@ def validate_check(item: dict) -> None:
             "each check needs a valid id")
     require(matches(LABEL, item.get("file")), "each check needs a flat filename")
     keys = item.keys() - {"id", "file"}
-    require(keys in ({"sha256"}, {"at", "equals"}, {"sha256", "at", "equals"}),
-            "use sha256 and/or at + equals; other operators are not supported")
+    require(keys == {"sha256"} or keys - {"sha256"} in ({"at", "equals"}, {"at", "array_length"}),
+            "use sha256 and/or at with exactly one of equals or array_length")
     if "sha256" in item:
         require(matches(SHA256, item["sha256"]), "expected lowercase SHA-256")
     if "at" in item:
@@ -24,7 +26,12 @@ def validate_check(item: dict) -> None:
         for key in item["at"]:
             require((isinstance(key, str) and len(key) <= 256) or
                     (type(key) is int and 0 <= key < 2**31), "invalid JSON lookup key")
-        require(not isinstance(item["equals"], (dict, list)), "equals must be a JSON scalar")
+        if "array_length" in item:
+            length = item["array_length"]
+            require(type(length) is int and 0 <= length <= _MAX_ARRAY_LENGTH,
+                    "array_length must be a nonnegative integer within the JSON size limit")
+        else:
+            require(not isinstance(item["equals"], (dict, list)), "equals must be a JSON scalar")
 
 
 def evaluate(check: dict, data: bytes, digest: str) -> tuple[str, str]:
@@ -44,6 +51,12 @@ def evaluate(check: dict, data: bytes, digest: str) -> tuple[str, str]:
                 value = value[key]
             else:
                 return "fail", "missing_field"
+        if "array_length" in check:
+            if not isinstance(value, list):
+                return "fail", "not_array"
+            if len(value) != check["array_length"]:
+                return "fail", "array_length_mismatch"
+            return "pass", "matched"
         expected = check["equals"]
         if type(value) is not type(expected) or value != expected:
             return "fail", "value_mismatch"

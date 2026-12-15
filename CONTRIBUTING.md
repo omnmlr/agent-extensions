@@ -37,8 +37,14 @@ contain older versions of a module. The isolated checker ignores these files
 and never removes them.
 
 No host login, provider key or model request is needed for these checks.
-Real media fixtures run when FFmpeg and ffprobe are available. Some tests
-require platform-specific file operations. Include skip reasons and list only
+The Ubuntu 24.04 / Python 3.12 CI cell installs FFmpeg from Ubuntu's signed
+archive and requires every real-media fixture to pass. Reproduce the installed
+check locally with trusted FFmpeg and ffprobe on PATH and
+`python -I scripts/check_wheel.py --require-media`. Other cells run media
+fixtures only if both tools are already available. The final test summary lists
+real-media selections and passes separately. These tests use synthetic files,
+not provider models or native agent clients. Some tests require
+platform-specific file operations. Include skip reasons and list only
 the operating systems, Python versions and clients you actually tried.
 Host probes and benchmark scripts are separate, opt-in checks.
 

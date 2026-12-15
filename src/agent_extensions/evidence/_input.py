@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import stat
 
+from .._paths import windows_path_ok
+
 MIB = 1 << 20
 SHA256 = re.compile(r"[a-f0-9]{64}")
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}")
@@ -94,10 +96,12 @@ def read_file(path: Path, limit: int, *, root: Path | None = None) -> bytes:
     """When root is supplied, path must be one flat, portable artifact filename."""
     try:
         if root is None:
+            require(windows_path_ok(path), "expected an ordinary local input path")
             return _read_at(path, limit, None, False)
         require(matches(LABEL, str(path)) and not str(path).endswith(".")
                 and path.stem.split(".")[0].upper() not in _RESERVED,
                 "expected a portable artifact filename")
+        require(windows_path_ok(root), "unsafe artifact root")
         before = root.lstat()
         require(_local(before) and stat.S_ISDIR(before.st_mode), "unsafe artifact root")
         if os.open in os.supports_dir_fd and os.stat in os.supports_dir_fd:

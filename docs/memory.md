@@ -93,7 +93,11 @@ Use a trusted, private local state directory. Memory lives under
 `memory/notes.sqlite3` there. Project labels separate queries, **not users**.
 Protect the directory and all parent paths. On POSIX the state directory must be
 owned by the caller and not writable by others, and the memory subdirectory and
-database must be private. On Windows verify the enclosing ACL yourself. Export
+database must be private. Explicit network/device path spellings are refused.
+On Windows, the toolkit also rejects unsupported path spellings and reparse
+points, including junctions, along ordinary drive paths. Use a trusted local
+drive and check enclosing ACLs yourself; this is not a filesystem sandbox and
+does not identify every mapped or redirected drive. Export
 uses an exclusive hard link in the destination directory; filesystems without
 hard-link support are not supported. The data is plaintext, not a key vault.
 If an export reports a `cleanup` condition, check `published` before retrying.

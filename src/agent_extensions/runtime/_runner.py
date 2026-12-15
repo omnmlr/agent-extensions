@@ -9,16 +9,19 @@ from ._queue import PROFILES, _MAX_JOBS, _owned
 from ._store import LostLease, RuntimeProblem, task, transaction
 
 
-def _execute(runtime, root, claim):
+def _execute(runtime, root, claim, permit=None):
     tid, jid, lease = claim["task_id"], claim["job_id"], claim["lease"]
 
     def guard():
         with transaction(runtime._path, write=False) as db:
-            _owned(db, tid, jid, lease, runtime._clock())
+            now = runtime._clock()
+            _owned(db, tid, jid, lease, now)
+            if permit is not None:
+                permit.guard(db, now)
 
     try:
         ok, detail, digest = inspect_file(root, claim, guard)
-        return runtime._finish(tid, jid, lease, detail, passed=ok, digest=digest)
+        return runtime._finish(tid, jid, lease, detail, passed=ok, digest=digest, permit=permit)
     except LostLease:
         return {"task_id": tid, "job_id": jid, "state": "interrupted"}
 
@@ -98,7 +101,7 @@ def _report(runtime, tid, results, reason, peak, next_wait):
         ))
     evidence = readiness(runtime, view, verify_files=view.accepted)
     blocked = counts.get("blocked", 0)
-    adverse = evidence.get("exit_code") or blocked or reason in ("interrupted", "inactive") or any(
+    adverse = evidence.get("exit_code") or blocked or reason in ("interrupted", "inactive", "resident_active") or any(
         row["state"] != "accepted" for row in results
     )
     return {

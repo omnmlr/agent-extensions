@@ -18,6 +18,7 @@ import stat
 import sys
 from dataclasses import dataclass
 
+from ._paths import is_link, windows_path_ok
 from ._skill_templates import EXTENSIONS, render_skill
 
 
@@ -116,16 +117,15 @@ class _Conflict(ValueError):
     """A path is unsafe or has changed since the plan was made."""
 
 
-def _linked(info: os.stat_result) -> bool:
-    return stat.S_ISLNK(info.st_mode) or bool(
-        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-    )
-
-
-def _root(project: Path) -> Path:
-    if _linked(project.lstat()) or not project.is_dir():
+def _root(project: str | os.PathLike[str]) -> Path:
+    # Validate raw input before pathlib can collapse mixed share or device prefixes.
+    if not windows_path_ok(project):
+        raise _Conflict("Project path must use an ordinary local spelling.")
+    path = Path(project)
+    info = path.lstat()
+    if is_link(info) or not stat.S_ISDIR(info.st_mode):
         raise _Conflict("Choose a project directory, not a symlink or junction.")
-    return project.resolve(strict=True)
+    return path.resolve(strict=True)
 
 
 @contextlib.contextmanager
@@ -153,7 +153,7 @@ def _directory(root: Path, relative: Path, created: list[Path] | None = None):
                 os.mkdir(name, 0o700, dir_fd=fd)
                 created.append(current)
                 info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-            if _linked(info) or not stat.S_ISDIR(info.st_mode):
+            if is_link(info) or not stat.S_ISDIR(info.st_mode):
                 raise _Conflict("A parent is a link, junction or non-directory.")
             fd = pin(name, fd)
         yield (fd, Path() if fd is not None else root / relative)
@@ -164,7 +164,7 @@ def _read(fd: int | None, name: Path) -> bytes | None:
         info = os.stat(name, dir_fd=fd, follow_symlinks=False)
     except FileNotFoundError:
         return None
-    if (_linked(info) or not stat.S_ISREG(info.st_mode)
+    if (is_link(info) or not stat.S_ISREG(info.st_mode)
             or info.st_nlink != 1 or info.st_size > _MAX_BYTES):
         raise _Conflict("Not a small, unlinked regular file.")
     flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -435,11 +435,19 @@ def _manage(args: argparse.Namespace) -> dict:
     try:
         root = _root(args.project)
     except (OSError, _Conflict, RuntimeError):
-        return {"exit_code": 2, "error": "Choose an existing project directory, not a link."}
+        return {"exit_code": 2, "error": "Choose an existing project directory with an ordinary local path."}
     if args.apply and not args.agent:
         return {"exit_code": 2, "error": "Choose an explicit --agent before --apply."}
-    if args.apply and (root.parent == root or root == Path.home().resolve()):
-        return {"exit_code": 2, "error": "Choose a project, not home or the filesystem root."}
+    if args.apply:
+        try:
+            home = os.path.expanduser("~")
+            if home == "~" or not windows_path_ok(home):
+                raise _Conflict("Cannot safely check the home directory.")
+            protected = root.parent == root or root == Path(home).resolve()
+        except (OSError, _Conflict, RuntimeError):
+            return {"exit_code": 2, "error": "Cannot safely check the local home directory."}
+        if protected:
+            return {"exit_code": 2, "error": "Choose a project, not home or the filesystem root."}
     agents = list(HOSTS) if args.agent in (None, "all") else [args.agent]
     extensions = [args.extension] if args.extension else list(EXTENSIONS)
     entries, changes = _plan(root, agents, extensions, operation)
@@ -503,7 +511,8 @@ def register(subparsers) -> None:
         ("uninstall", "Remove only unmodified managed project skills"),
     ):
         parser = subparsers.add_parser(verb, help=summary, description=summary)
-        parser.add_argument("--project", type=Path, default=Path("."))
+        parser.add_argument("--project", default=".", metavar="PATH",
+                            help="Existing project directory with an ordinary local path")
         parser.add_argument("--agent", choices=options, help="Defaults to all for preview")
         if verb == "enable":
             parser.add_argument("extension", choices=EXTENSIONS)

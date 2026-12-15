@@ -72,10 +72,10 @@ exposes read-only discovery, not a shell.
 
 | Extension | Try it | Limit |
 | --- | --- | --- |
-| [Persistence](docs/runtime.md) | `runtime persist`, `checkpoint`, `pause`, `resume`, `run` | Durable queue, not an always-on service. |
+| [Persistence](docs/runtime.md) | `runtime persist`, `checkpoint`, `pause`, `resume`, `run`, `worker` | Finite local worker for selected checks, not an always-on background service or model runner. |
 | [Memory](docs/memory.md) | `remember`, `recall`, `forget`, `handoff` | Selected notes and reviewed JSON snapshots, not a live session transfer. |
 | [Collaboration](docs/runtime.md) | `runtime delegate`, `claim`, `submit`, `review` | Workers must participate. A label is not proof of identity. |
-| [Verification](docs/evidence.md) | `verify` a file digest or typed JSON value against a manifest | Agreement with supplied criteria does not establish their correctness. |
+| [Verification](docs/evidence.md) | `verify` a file digest, typed JSON value or array length against a manifest | Agreement with supplied criteria does not establish their correctness. |
 | [Observability](docs/evidence.md) | `usage`, `benchmark`, `detect` on explicitly supplied records | A measured difference does not reveal why a model changed. |
 | [Interoperability](docs/adapters.md) | `capabilities`, `doctor`, `enable`, `repair`, `connect` | Finding a binary does not prove login or host compatibility. |
 | [Perception](docs/perception.md) | `perception inspect`, `watch`, `listen`, `compare` on local media | Requires FFmpeg and ffprobe. Timestamped samples and levels are not transcription or continuous video understanding. |
@@ -84,6 +84,12 @@ Use `agent-extensions --help` to see exactly what your checkout contains.
 Prefix queue actions with `agent-extensions runtime`. The slower, normal and
 faster profiles control dispatch timing and concurrency, not model reasoning
 or subscription limits.
+
+The [foreground worker](docs/runtime.md) can resume selected local checks without
+repeating accepted dispatches. It does not start automatically or invoke agents.
+Optional [local speech transcription](docs/perception-asr.md) requires your own
+explicitly pinned recognizer and weights. The bridge is tested; speech accuracy
+is not established by the synthetic fixture tests.
 
 ### Check an artifact against its manifest
 
@@ -107,7 +113,10 @@ status before retrying.
 
 State location, in order: `--state-dir PATH` before the command,
 `AGENT_EXTENSIONS_STATE_DIR`, then `~/.agent-extensions`. Use a private local
-directory outside version control. Notes and task history are plaintext.
+directory outside version control. Explicit network-share and device paths are
+rejected. On Windows, use a trusted local directory without junctions; the
+path checks do not detect all types of mounted or mapped storage. Notes and
+task history are plaintext.
 Never put credentials in them. Review exports before sharing. Removing skills
 does not remove the package, handoff files or local state.
 
