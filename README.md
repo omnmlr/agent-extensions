@@ -88,8 +88,9 @@ or subscription limits.
 The [foreground worker](docs/runtime.md) can resume selected local checks without
 repeating accepted dispatches. It does not start automatically or invoke agents.
 Optional [local speech transcription](docs/perception-asr.md) requires your own
-explicitly pinned recognizer and weights. The bridge is tested; speech accuracy
-is not established by the synthetic fixture tests.
+explicitly pinned recognizer and weights. A [local compatibility check](docs/transcription-reproduction.md)
+matched a native tool on one speech clip; the recognizer can invent text on
+speech-free audio.
 
 ### Check an artifact against its manifest
 

@@ -1,0 +1,115 @@
+{
+  "source_commit": "c331e9ca30b539cb5104150cabd654b6d6cd011c",
+  "source_tree": "9b4afaf7ca61ff3041bd369403bcc0e78b4801a8",
+  "model": "Whisper tiny.en Q5_1",
+  "resource_unit_note": "Linux getrusage max child RSS high-water (KiB); includes nested worker only to extent reported by OS",
+  "python": "3.12.16",
+  "kernel": "6.18.64",
+  "machine": "x86_64",
+  "ffmpeg_version": "ffmpeg version 7.1.6-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers",
+  "fixture": {
+    "speech": {
+      "source": "whisper.cpp samples/jfk.wav",
+      "duration_s": 11,
+      "sha256": "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e",
+      "reference_source": "National Archives Inaugural Address transcript, one sentence",
+      "known_fixture_not_held_out": true,
+      "onset_estimate_ms": 325,
+      "edge_used_as_end_ms": 11000
+    },
+    "silence_control_s": 11,
+    "arpeggio_control_s": 11
+  },
+  "status": 0,
+  "scoring_s": 3.737028252000073,
+  "benchmark": {
+    "schema": "agent-extensions.asr-benchmark/v1",
+    "settings": {
+      "language": "en",
+      "cli_sha256": "11e0608e998f7d4e0361271c007ae3a31a437f549fa140f1a29a6a505f31c0e3",
+      "model_sha256": "c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b"
+    },
+    "groups": {
+      "speech": {
+        "clips": 1,
+        "completed": 1,
+        "failed": 0,
+        "audio_s": 11.0,
+        "completed_audio_s": 11.0,
+        "elapsed_s": 0.9291976990002695,
+        "elapsed_per_completed_audio_second": 0.08447251809093359,
+        "reference_words": 22,
+        "completed_reference_words": 22,
+        "substitutions": 4,
+        "deletions": 0,
+        "insertions": 0,
+        "wer_completed": 0.18181818181818182,
+        "wer_if_failures_empty": 0.18181818181818182,
+        "scored_envelopes": 1,
+        "median_abs_onset_error_s": 0.325,
+        "median_abs_offset_error_s": 0.5199999999999996
+      },
+      "silence": {
+        "clips": 1,
+        "completed": 1,
+        "failed": 0,
+        "audio_s": 11.0,
+        "completed_audio_s": 11.0,
+        "elapsed_s": 0.7756480160001047,
+        "elapsed_per_completed_audio_second": 0.07051345600000952,
+        "nonempty_outputs": 1,
+        "nonempty_rate_completed": 1.0
+      },
+      "music": {
+        "clips": 1,
+        "completed": 1,
+        "failed": 0,
+        "audio_s": 11.0,
+        "completed_audio_s": 11.0,
+        "elapsed_s": 1.9274136250000993,
+        "elapsed_per_completed_audio_second": 0.1752194204545545,
+        "nonempty_outputs": 1,
+        "nonempty_rate_completed": 1.0
+      }
+    }
+  },
+  "material_content_excluded": true,
+  "arithmetic_control": {
+    "punctuation_ignored_errors": 0,
+    "punctuation_ignored_reference_words": 22
+  },
+  "segment_times_s": [
+    [
+      0.0,
+      10.48
+    ]
+  ],
+  "default_omits_text": true,
+  "direct_and_wrapper_exact_reports_equal": 5,
+  "direct_vs_wrapper": [
+    {
+      "direct_s": 0.8433585809998476,
+      "wrapper_s": 1.2578090440001688
+    },
+    {
+      "direct_s": 1.028921389000061,
+      "wrapper_s": 1.210835895999935
+    },
+    {
+      "direct_s": 0.6673157259997424,
+      "wrapper_s": 0.9372468659998958
+    },
+    {
+      "direct_s": 0.7208452529998794,
+      "wrapper_s": 1.0036874290003652
+    },
+    {
+      "direct_s": 0.6693676029999551,
+      "wrapper_s": 0.9290802340001392
+    }
+  ],
+  "direct_median_s": 0.7208452529998794,
+  "wrapper_median_s": 1.0036874290003652,
+  "default_wrapper_extra_s": 0.8814632250000614,
+  "max_child_rss_kib": 125872
+}

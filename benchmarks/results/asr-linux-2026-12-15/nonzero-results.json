@@ -1,0 +1,47 @@
+[
+  {
+    "requested_start_s": 0.25,
+    "seconds": 10.75,
+    "direct_segments": [
+      [
+        0.25,
+        10.73
+      ]
+    ],
+    "wrapper_exit": 0,
+    "exact_offset_conversion_on_usable_output": true,
+    "direct_s": 0.9042576290003126,
+    "wrapper_s": 1.1393216060000668,
+    "words": 22
+  },
+  {
+    "requested_start_s": 3.25,
+    "seconds": 6.75,
+    "direct_segments": [
+      [
+        3.25,
+        9.97
+      ]
+    ],
+    "wrapper_exit": 0,
+    "exact_offset_conversion_on_usable_output": true,
+    "direct_s": 0.8180914579997989,
+    "wrapper_s": 0.9605974569999489,
+    "words": 16
+  },
+  {
+    "requested_start_s": 8.0,
+    "seconds": 3.0,
+    "direct_segments": [
+      [
+        8.0,
+        10.92
+      ]
+    ],
+    "wrapper_exit": 0,
+    "exact_offset_conversion_on_usable_output": true,
+    "direct_s": 0.816400197999883,
+    "wrapper_s": 0.9803374810003334,
+    "words": 8
+  }
+]

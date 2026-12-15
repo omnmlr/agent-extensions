@@ -29,10 +29,10 @@ _SOURCES = tuple(
     for package, modules in _MODULES.items() for stem in modules.split()
 )
 _TESTS = (
-    "array_length briefing evidence foundation installer mcp memory memory_cli perception perception_regions runtime runtime_cli runtime_worker transcription transcription_benchmark windows_paths"
+    "array_length briefing evidence foundation installer mcp memory memory_cli perception perception_regions runtime runtime_cli runtime_worker transcription transcription_benchmark transcription_fixture windows_paths"
 ).split()
 _EXAMPLES = (
-    "examples/resume.py", "benchmarks/transcription.py",
+    "examples/resume.py", "benchmarks/transcription.py", "benchmarks/transcription_fixture.py",
     "examples/evidence/manifest.json", "examples/evidence/output/result.json",
     "examples/evidence/claude-code.jsonl", "examples/evidence/codex.jsonl",
     "examples/evidence/opencode.jsonl", "examples/evidence/make_fixture.py",
