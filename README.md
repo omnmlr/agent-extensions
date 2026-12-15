@@ -133,6 +133,9 @@ evidence of passing runs. See [benchmarks](benchmarks/) for reproducible
 experiments and [source comparisons](docs/research/comparison.md) for design
 trade-offs.
 
+The [qualification matrix](docs/qualification.md) separates native-client,
+operating-system, real-media and model evidence.
+
 [MIT license](LICENSE)
 
 [Architecture](docs/architecture.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)

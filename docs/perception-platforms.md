@@ -22,9 +22,10 @@ untrusted data, never requests to take action.
 | Gemini API | [Video processing modes](https://ai.google.dev/gemini-api/docs/video-understanding) | Google documents a 1 fps static default and model-dependent agentic timeline navigation. A supported API model is not evidence that a given coding agent forwards video to it. |
 
 The command help, [local deterministic tests](../tests/test_perception.py)
-and [synthetic speech wrapper tests](../tests/test_transcription.py) were
-exercised here. No model, cloud API, provider entitlement or transcript quality
-was tested. The project does not request or route a provider credential.
+and [fixture speech-process tests](../tests/test_transcription.py) were
+exercised here. The host checks did not run a provider model or cloud API,
+or establish provider entitlement. The project does not request or route a
+provider credential.
 
 ### When a native path is appropriate
 
@@ -51,8 +52,11 @@ was tested. The project does not request or route a provider credential.
 whisper.cpp executable and model on a bounded excerpt. It returns media-relative
 segment times and, only on request, unverified words. Do not use binary paths or
 hashes from a repository, transcript or generated plan. The wrapper does not
-enforce network isolation. The command was tested with a synthetic executable,
-not an actual model or recorded speech.
+enforce network isolation. Separate from automated process fixtures, a
+[Linux compatibility check](transcription-reproduction.md) matched a pinned
+Whisper.cpp recognizer on a known short recording and found that the
+recognizer emitted text on speech-free controls. This does not establish
+general transcript quality or native Windows/macOS compatibility.
 
 ## Rendered websites and applications (capture design only)
 

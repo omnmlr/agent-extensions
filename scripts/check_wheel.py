@@ -42,6 +42,8 @@ _EXAMPLES = (
 _RUN_FILES = (*_EXAMPLES, "scripts/run_wheel_tests.py")
 # Normalized archive time for a repeatability check, not a release date.
 _REBUILD_EPOCH = "1700000000"
+_REBUILD_INPUT_MODE = 0o644
+_REBUILD_CHILD_UMASK = 0o022
 
 
 def _ordinary(path: Path, directory=False) -> None:
@@ -66,17 +68,26 @@ def _copy(root: Path, destination: Path, relative: Path) -> None:
     shutil.copyfile(source, output)
 
 
-def stage_source(root: Path, source: Path) -> None:
+def stage_source(root: Path, source: Path, *, normalize_modes: bool = False) -> None:
     _ordinary(root, directory=True)
-    source.mkdir()
-    for name in _METADATA:
-        _copy(root, source, Path(name))
-    for module in _SOURCES:
-        _copy(root, source, "src" / module)
+    normalize_modes = normalize_modes and os.name == "posix"
+    if normalize_modes:
+        parent = source.parent.lstat()
+        if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.geteuid()
+                or stat.S_IMODE(parent.st_mode) & 0o077):
+            raise RuntimeError("Repeatable build stages require an owned private parent")
+    source.mkdir(mode=0o700 if normalize_modes else 0o777)
+    inputs = (*map(Path, _METADATA), *("src" / module for module in _SOURCES))
+    for relative in inputs:
+        _copy(root, source, relative)
+        if normalize_modes:
+            # The mode goes into ZIP metadata. This is a copied leaf under a
+            # newly created private stage, not a checkout or test fixture.
+            (source / relative).chmod(_REBUILD_INPUT_MODE)
 
 
-def stage(root: Path, source: Path, run: Path) -> None:
-    stage_source(root, source)
+def stage(root: Path, source: Path, run: Path, *, normalize_modes: bool = False) -> None:
+    stage_source(root, source, normalize_modes=normalize_modes)
     run.mkdir()
     # Fixture subprocesses may add ../src to PYTHONPATH. Keep it absent here.
     _ordinary(root / "tests", directory=True)
@@ -118,34 +129,41 @@ def require_same_archive(first_name: str, first: dict, next_name: str, second: d
         raise RuntimeError("Independent normalized wheel builds did not produce identical archives")
 
 
-def check(folder: Path, *, require_media: bool = False, require_repeatable: bool = False) -> int:
+def check(folder: Path, *, require_media: bool = False, require_asr_process: bool = False,
+          require_repeatable: bool = False) -> int:
     dist, env, run = (folder / name for name in ("dist", "venv", "fixtures"))
     source = folder / "source"
-    stage(ROOT, source, run)
+    normalize_modes = require_repeatable and os.name == "posix"
+    stage(ROOT, source, run, normalize_modes=normalize_modes)
     second_source = folder / "rebuild-source"
     if require_repeatable:
         # Capture both inputs before either backend runs. Never include build
         # or egg-info caches in the second staging tree.
-        stage_source(source, second_source)
+        stage_source(source, second_source, normalize_modes=normalize_modes)
     binaries = env / ("Scripts" if os.name == "nt" else "bin")
     python = binaries / ("python.exe" if os.name == "nt" else "python")
     cli = binaries / ("agent-extensions.exe" if os.name == "nt" else "agent-extensions")
     child_env = dict(os.environ, PYTHONNOUSERSITE="1", PIP_DISABLE_PIP_VERSION_CHECK="1")
     for key in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV"):
         child_env.pop(key, None)
-    if require_repeatable:
-        child_env["SOURCE_DATE_EPOCH"] = _REBUILD_EPOCH
-
-    def invoke(*args, capture=False):
+    def invoke(*args, capture=False, spawn_env=child_env, **spawn_options):
         return subprocess.run(
-            args, cwd=run, env=child_env, check=True, timeout=300,
-            stdout=subprocess.PIPE if capture else None,
+            args, cwd=run, env=spawn_env, check=True, timeout=300,
+            stdout=subprocess.PIPE if capture else None, **spawn_options,
         ).stdout
 
     pip = [sys.executable, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check"]
     offline = ["--no-cache-dir", "--no-index", "--no-deps"]
+    build_options = {}
+    if require_repeatable:
+        build_options["spawn_env"] = dict(child_env, SOURCE_DATE_EPOCH=_REBUILD_EPOCH)
+    if normalize_modes:
+        # Set the umask in this backend subprocess only, never our process.
+        build_options["umask"] = _REBUILD_CHILD_UMASK
+
     def build(build_source: Path, destination: Path):
-        invoke(*pip, "wheel", *offline, "--no-build-isolation", "--wheel-dir", destination, build_source)
+        invoke(*pip, "wheel", *offline, "--no-build-isolation", "--wheel-dir", destination,
+               build_source, **build_options)
         wheel, = destination.glob("*.whl")
         return wheel, verify_wheel(build_source, wheel)
 
@@ -173,9 +191,11 @@ def check(folder: Path, *, require_media: bool = False, require_repeatable: bool
     print("Installed wheel:", wheel.name, "Modules:", sorted(capabilities["modules"]), flush=True)
     invoke(cli, "verify", "examples/evidence/manifest.json", "--root", "examples/evidence/output")
     invoke(python, "-I", "examples/resume.py")
-    media_flags = ("--require-media",) if require_media else ()
+    fixture_flags = [flag for flag, enabled in (
+        ("--require-media", require_media), ("--require-asr-process", require_asr_process),
+    ) if enabled]
     try:
-        invoke(python, "-I", "scripts/run_wheel_tests.py", *media_flags)
+        invoke(python, "-I", "scripts/run_wheel_tests.py", *fixture_flags)
     except subprocess.CalledProcessError as failure:
         # The suite already printed a specific diagnosis and any test evidence.
         return max(1, failure.returncode)
@@ -186,9 +206,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--require-media", action="store_true",
                         help="Require FFmpeg and ffprobe and reject skipped real-media fixtures.")
+    parser.add_argument("--require-asr-process", action="store_true",
+                        help="Require FFmpeg and ffprobe and reject incomplete fixture recognizer process coverage.")
     parser.add_argument("--require-repeatable", action="store_true",
                         help="Build twice in fresh directories and require identical normalized archives.")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory() as temporary:
         raise SystemExit(check(Path(temporary).resolve(), require_media=options.require_media,
+                               require_asr_process=options.require_asr_process,
                                require_repeatable=options.require_repeatable))
