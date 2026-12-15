@@ -1,0 +1,586 @@
+{
+  "platform": "Linux",
+  "machine": "x86_64",
+  "python": "3.12.16",
+  "package": "0.1.0.dev0",
+  "trials": 3,
+  "managed_files": {
+    "claude-code": 7,
+    "codex": 14,
+    "opencode": 7
+  },
+  "cli_calls": 66,
+  "median_ms": {
+    "doctor-empty-client-path": 61.639,
+    "preview": 68.899,
+    "unknown-reader-refused": 65.449,
+    "legacy-reader-refused": 61.808,
+    "reviewed-digest": 60.657,
+    "drifted-preview": 63.449,
+    "stale-pin-refused": 57.359,
+    "apply": 65.026,
+    "no-op": 65.513,
+    "claude-code:selective-remove": 57.595,
+    "claude-code:repair": 56.688,
+    "codex:selective-remove": 57.608,
+    "codex:repair": 59.365,
+    "opencode:selective-remove": 55.653,
+    "opencode:compatibility-advisory": 58.853,
+    "opencode:repair": 55.139,
+    "prepare-batch-conflict": 55.862,
+    "edited-batch-refused:init": 58.413,
+    "edited-batch-refused:repair": 65.653,
+    "edited-batch-refused:uninstall": 58.864,
+    "restore-fixture-skill": 58.311,
+    "uninstall": 62.556
+  },
+  "runs": [
+    [
+      {
+        "step": "doctor-empty-client-path",
+        "exit_code": 0,
+        "ms": 90.664,
+        "actions": {}
+      },
+      {
+        "step": "preview",
+        "exit_code": 0,
+        "ms": 76.912,
+        "actions": {
+          "create": 28
+        }
+      },
+      {
+        "step": "unknown-reader-refused",
+        "exit_code": 2,
+        "ms": 65.449,
+        "actions": {
+          "create": 28
+        }
+      },
+      {
+        "step": "legacy-reader-refused",
+        "exit_code": 2,
+        "ms": 81.496,
+        "actions": {
+          "create": 28
+        }
+      },
+      {
+        "step": "reviewed-digest",
+        "exit_code": 0,
+        "ms": 60.657,
+        "actions": {
+          "create": 28
+        }
+      },
+      {
+        "step": "drifted-preview",
+        "exit_code": 0,
+        "ms": 95.318,
+        "actions": {
+          "create": 27,
+          "keep": 1
+        }
+      },
+      {
+        "step": "stale-pin-refused",
+        "exit_code": 2,
+        "ms": 57.088,
+        "actions": {
+          "create": 27,
+          "keep": 1
+        }
+      },
+      {
+        "step": "apply",
+        "exit_code": 0,
+        "ms": 66.561,
+        "actions": {
+          "create": 28
+        }
+      },
+      {
+        "step": "no-op",
+        "exit_code": 0,
+        "ms": 65.513,
+        "actions": {
+          "keep": 28
+        }
+      },
+      {
+        "step": "claude-code:selective-remove",
+        "exit_code": 0,
+        "ms": 62.664,
+        "actions": {
+          "remove": 1
+        }
+      },
+      {
+        "step": "claude-code:repair",
+        "exit_code": 0,
+        "ms": 56.688,
+        "actions": {
+          "create": 1
+        }
+      },
+      {
+        "step": "codex:selective-remove",
+        "exit_code": 0,
+        "ms": 56.813,
+        "actions": {
+          "remove": 2
+        }
+      },
+      {
+        "step": "codex:repair",
+        "exit_code": 0,
+        "ms": 59.365,
+        "actions": {
+          "create": 2
+        }
+      },
+      {
+        "step": "opencode:selective-remove",
+        "exit_code": 0,
+        "ms": 55.653,
+        "actions": {
+          "remove": 1
+        }
+      },
+      {
+        "step": "opencode:compatibility-advisory",
+        "exit_code": 0,
+        "ms": 58.853,
+        "actions": {}
+      },
+      {
+        "step": "opencode:repair",
+        "exit_code": 0,
+        "ms": 54.68,
+        "actions": {
+          "create": 1
+        }
+      },
+      {
+        "step": "prepare-batch-conflict",
+        "exit_code": 0,
+        "ms": 54.727,
+        "actions": {
+          "remove": 1
+        }
+      },
+      {
+        "step": "edited-batch-refused:init",
+        "exit_code": 2,
+        "ms": 58.413,
+        "actions": {
+          "create": 1,
+          "keep": 2,
+          "blocked": 1
+        }
+      },
+      {
+        "step": "edited-batch-refused:repair",
+        "exit_code": 2,
+        "ms": 65.653,
+        "actions": {
+          "create": 1,
+          "keep": 2,
+          "blocked": 1
+        }
+      },
+      {
+        "step": "edited-batch-refused:uninstall",
+        "exit_code": 2,
+        "ms": 58.864,
+        "actions": {
+          "keep": 1,
+          "remove": 2,
+          "blocked": 1
+        }
+      },
+      {
+        "step": "restore-fixture-skill",
+        "exit_code": 0,
+        "ms": 62.992,
+        "actions": {
+          "create": 1
+        }
+      },
+      {
+        "step": "uninstall",
+        "exit_code": 0,
+        "ms": 67.58,
+        "actions": {
+          "remove": 28
+        }
+      }
+    ],
+    [
+      {
+        "step": "doctor-empty-client-path",
+        "exit_code": 0,
+        "ms": 61.639,
+        "actions": {}
+      },
+      {
+        "step": "preview",
+        "exit_code": 0,
+        "ms": 62.319,
+        "actions": {
+          "create": 28
+        }
+      },
+      {
+        "step": "unknown-reader-refused",
+        "exit_code": 2,
+        "ms": 59.934,
+        "actions": {
+          "create": 28
+        }
+      },
+      {
+        "step": "legacy-reader-refused",
+        "exit_code": 2,
+        "ms": 61.808,
+        "actions": {
+          "create": 28
+        }
+      },
+      {
+        "step": "reviewed-digest",
+        "exit_code": 0,
+        "ms": 61.808,
+        "actions": {
+          "create": 28
+        }
+      },
+      {
+        "step": "drifted-preview",
+        "exit_code": 0,
+        "ms": 63.262,
+        "actions": {
+          "create": 27,
+          "keep": 1
+        }
+      },
+      {
+        "step": "stale-pin-refused",
+        "exit_code": 2,
+        "ms": 64.769,
+        "actions": {
+          "create": 27,
+          "keep": 1
+        }
+      },
+      {
+        "step": "apply",
+        "exit_code": 0,
+        "ms": 65.026,
+        "actions": {
+          "create": 28
+        }
+      },
+      {
+        "step": "no-op",
+        "exit_code": 0,
+        "ms": 65.711,
+        "actions": {
+          "keep": 28
+        }
+      },
+      {
+        "step": "claude-code:selective-remove",
+        "exit_code": 0,
+        "ms": 57.595,
+        "actions": {
+          "remove": 1
+        }
+      },
+      {
+        "step": "claude-code:repair",
+        "exit_code": 0,
+        "ms": 63.476,
+        "actions": {
+          "create": 1
+        }
+      },
+      {
+        "step": "codex:selective-remove",
+        "exit_code": 0,
+        "ms": 59.908,
+        "actions": {
+          "remove": 2
+        }
+      },
+      {
+        "step": "codex:repair",
+        "exit_code": 0,
+        "ms": 63.638,
+        "actions": {
+          "create": 2
+        }
+      },
+      {
+        "step": "opencode:selective-remove",
+        "exit_code": 0,
+        "ms": 63.047,
+        "actions": {
+          "remove": 1
+        }
+      },
+      {
+        "step": "opencode:compatibility-advisory",
+        "exit_code": 0,
+        "ms": 61.869,
+        "actions": {}
+      },
+      {
+        "step": "opencode:repair",
+        "exit_code": 0,
+        "ms": 60.995,
+        "actions": {
+          "create": 1
+        }
+      },
+      {
+        "step": "prepare-batch-conflict",
+        "exit_code": 0,
+        "ms": 61.755,
+        "actions": {
+          "remove": 1
+        }
+      },
+      {
+        "step": "edited-batch-refused:init",
+        "exit_code": 2,
+        "ms": 61.146,
+        "actions": {
+          "create": 1,
+          "keep": 2,
+          "blocked": 1
+        }
+      },
+      {
+        "step": "edited-batch-refused:repair",
+        "exit_code": 2,
+        "ms": 70.207,
+        "actions": {
+          "create": 1,
+          "keep": 2,
+          "blocked": 1
+        }
+      },
+      {
+        "step": "edited-batch-refused:uninstall",
+        "exit_code": 2,
+        "ms": 69.764,
+        "actions": {
+          "keep": 1,
+          "remove": 2,
+          "blocked": 1
+        }
+      },
+      {
+        "step": "restore-fixture-skill",
+        "exit_code": 0,
+        "ms": 58.311,
+        "actions": {
+          "create": 1
+        }
+      },
+      {
+        "step": "uninstall",
+        "exit_code": 0,
+        "ms": 62.556,
+        "actions": {
+          "remove": 28
+        }
+      }
+    ],
+    [
+      {
+        "step": "doctor-empty-client-path",
+        "exit_code": 0,
+        "ms": 61.535,
+        "actions": {}
+      },
+      {
+        "step": "preview",
+        "exit_code": 0,
+        "ms": 68.899,
+        "actions": {
+          "create": 28
+        }
+      },
+      {
+        "step": "unknown-reader-refused",
+        "exit_code": 2,
+        "ms": 98.335,
+        "actions": {
+          "create": 28
+        }
+      },
+      {
+        "step": "legacy-reader-refused",
+        "exit_code": 2,
+        "ms": 58.994,
+        "actions": {
+          "create": 28
+        }
+      },
+      {
+        "step": "reviewed-digest",
+        "exit_code": 0,
+        "ms": 55.723,
+        "actions": {
+          "create": 28
+        }
+      },
+      {
+        "step": "drifted-preview",
+        "exit_code": 0,
+        "ms": 63.449,
+        "actions": {
+          "create": 27,
+          "keep": 1
+        }
+      },
+      {
+        "step": "stale-pin-refused",
+        "exit_code": 2,
+        "ms": 57.359,
+        "actions": {
+          "create": 27,
+          "keep": 1
+        }
+      },
+      {
+        "step": "apply",
+        "exit_code": 0,
+        "ms": 58.947,
+        "actions": {
+          "create": 28
+        }
+      },
+      {
+        "step": "no-op",
+        "exit_code": 0,
+        "ms": 58.887,
+        "actions": {
+          "keep": 28
+        }
+      },
+      {
+        "step": "claude-code:selective-remove",
+        "exit_code": 0,
+        "ms": 55.92,
+        "actions": {
+          "remove": 1
+        }
+      },
+      {
+        "step": "claude-code:repair",
+        "exit_code": 0,
+        "ms": 55.889,
+        "actions": {
+          "create": 1
+        }
+      },
+      {
+        "step": "codex:selective-remove",
+        "exit_code": 0,
+        "ms": 57.608,
+        "actions": {
+          "remove": 2
+        }
+      },
+      {
+        "step": "codex:repair",
+        "exit_code": 0,
+        "ms": 57.923,
+        "actions": {
+          "create": 2
+        }
+      },
+      {
+        "step": "opencode:selective-remove",
+        "exit_code": 0,
+        "ms": 54.304,
+        "actions": {
+          "remove": 1
+        }
+      },
+      {
+        "step": "opencode:compatibility-advisory",
+        "exit_code": 0,
+        "ms": 54.878,
+        "actions": {}
+      },
+      {
+        "step": "opencode:repair",
+        "exit_code": 0,
+        "ms": 55.139,
+        "actions": {
+          "create": 1
+        }
+      },
+      {
+        "step": "prepare-batch-conflict",
+        "exit_code": 0,
+        "ms": 55.862,
+        "actions": {
+          "remove": 1
+        }
+      },
+      {
+        "step": "edited-batch-refused:init",
+        "exit_code": 2,
+        "ms": 54.49,
+        "actions": {
+          "create": 1,
+          "keep": 2,
+          "blocked": 1
+        }
+      },
+      {
+        "step": "edited-batch-refused:repair",
+        "exit_code": 2,
+        "ms": 54.055,
+        "actions": {
+          "create": 1,
+          "keep": 2,
+          "blocked": 1
+        }
+      },
+      {
+        "step": "edited-batch-refused:uninstall",
+        "exit_code": 2,
+        "ms": 53.689,
+        "actions": {
+          "keep": 1,
+          "remove": 2,
+          "blocked": 1
+        }
+      },
+      {
+        "step": "restore-fixture-skill",
+        "exit_code": 0,
+        "ms": 57.116,
+        "actions": {
+          "create": 1
+        }
+      },
+      {
+        "step": "uninstall",
+        "exit_code": 0,
+        "ms": 59.876,
+        "actions": {
+          "remove": 28
+        }
+      }
+    ]
+  ],
+  "scope": "Real installed CLI, local Git and file effects only; no client, login or provider calls."
+}

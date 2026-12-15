@@ -359,20 +359,26 @@ original files, bytes, modes and directory set. It does not claim
 crash-atomicity or preservation of directory timestamps. Home and state
 canaries are checked after every CLI call.
 
+The first apply now uses the exact reviewed plan digest and the same reader
+declaration. The fixture writes one exact template into the disposable checkout
+to change its action from `create` to `keep`. That revised plan is otherwise
+valid, but the old digest refuses the whole apply without changing any file.
+Restoring the starting state allows the same reviewed digest to install all 28
+expected files byte-for-byte. This tests plan matching, not workspace
+locking or whether a human approved the plan.
+
 The fixture's `--opencode-major 2` is a synthetic declaration for this test,
 not permission to bypass the [reader-version policy](#check-the-opencode-version-before-installing-skills)
 on any real project. The demo does not qualify native host discovery, policy
 enforcement, permissions, or MCP connections.
 
-On Linux x86-64, three fresh workspaces with Python 3.12.16 (57 CLI calls)
-and two with Python 3.13.5 (38 calls) all passed. The offline wheel SHA-256 was
-`a937de9c3f90e3a2f5a408ed15ea8efaf3b303ca71f931440d20926b13f9631f`.
-In the 3.12 sample, median
-CLI times were 63 ms for preview, 77 ms for apply, 61 ms for no-op,
-and 59 ms for uninstall. These include CLI process startup and its own I/O,
-not fixture generation or the external snapshot checks. The JSON reports
-every trial. Timing is descriptive, and this fixture has not been run on
-macOS or Windows.
+On Linux x86-64 with Python 3.12.16, all three pinned-workflow trials passed
+(66 CLI calls). Median CLI time was 61 ms for the fingerprinted preview,
+57 ms for stale-pin refusal and 65 ms for matching apply. The normalized wheel
+SHA-256 was `3446cedfb88fc05d659fbec83346afcc92ebd36fa6d43f735abe95a2574d955d`.
+See the [raw runs](../benchmarks/results/installer-pin-linux-2026-12-15/first.json).
+Timings include CLI startup and I/O, not fixture generation or the external
+snapshot checks. This experiment does not qualify macOS or Windows.
 
 
 ### Reproduce
