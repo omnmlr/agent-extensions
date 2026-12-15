@@ -36,6 +36,7 @@ _FORMATS = {
 }
 _MAX_BYTES = 2 * 1024**3
 _MAX_PIXELS = 16_777_216
+_MAX_STREAMS = 16
 _MAX_SECONDS = 60
 _MAX_FRAMES = 12
 _PREVIEW_EDGE = 960
@@ -146,7 +147,7 @@ class _Source:
 
     def args(self) -> list[str]:
         return [
-            "-threads", "1", "-max_streams", "16", "-max_pixels", str(_MAX_PIXELS),
+            "-threads", "1", "-max_streams", str(_MAX_STREAMS), "-max_pixels", str(_MAX_PIXELS),
             "-probesize", "4194304", "-analyzeduration", "2000000",
             "-protocol_whitelist", "file", "-f", self.demuxer,
         ]
@@ -174,7 +175,25 @@ def _fingerprint(path: Path) -> tuple[int, ...]:
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
-def _probe(path, deadline):
+def _audio_spec(stream):
+    rate = stream.get("sample_rate")
+    if isinstance(rate, str) and re.fullmatch(r"[0-9]{1,10}", rate):
+        rate = int(rate)
+    channels = stream.get("channels")
+    return {
+        "index": stream["index"], "codec": stream.get("codec_name"),
+        "sample_rate_hz": rate if type(rate) is int else None,
+        "channels": channels if type(channels) is int else None,
+    }
+
+
+def _within_signal_limits(spec):
+    rate, channels = spec["sample_rate_hz"], spec["channels"]
+    return (rate is not None and channels is not None
+            and 0 < rate <= 384000 and 0 < channels <= 16)
+
+
+def _probe(path, deadline, *, audio_stream=None, audio_streams=False):
     path = _local(path)
     demuxer = _FORMATS.get(path.suffix.lower())
     if not demuxer:
@@ -195,8 +214,34 @@ def _probe(path, deadline):
         "format": probe["format"]["format_name"],
         "duration_s": value if value and math.isfinite(value) and value > 0 else None,
     })
-    for stream in probe.get("streams", []):
+    streams = probe.get("streams", [])
+    if audio_streams or audio_stream is not None:
+        # The exact native stream index, not its ordinal among audio streams.
+        indices = [stream.get("index") for stream in streams]
+        if (len(indices) > _MAX_STREAMS
+                or any(type(i) is not int or not 0 <= i < _MAX_STREAMS for i in indices)
+                or len(set(indices)) != len(indices)):
+            raise MediaError("unexpected or ambiguous stream indices")
+        if audio_stream is not None:
+            if audio_stream not in indices:
+                raise MediaError("requested audio stream index is not present")
+            stream = streams[indices.index(audio_stream)]
+            if (stream.get("codec_type") != "audio"
+                    or stream.get("disposition", {}).get("attached_pic")):
+                raise MediaError("requested stream index is not an audio stream")
+    inventory = None
+    if audio_streams:
+        inventory = []
+        for stream in streams:
+            if (stream.get("codec_type") == "audio"
+                    and not stream.get("disposition", {}).get("attached_pic")):
+                spec = _audio_spec(stream)
+                inventory.append({**spec, "within_signal_limits": _within_signal_limits(spec)})
+
+    for stream in streams:
         kind = stream.get("codec_type")
+        if kind == "audio" and audio_stream is not None and stream["index"] != audio_stream:
+            continue
         if kind not in ("video", "audio") or kind in info:
             continue
         if stream.get("disposition", {}).get("attached_pic"):
@@ -207,14 +252,24 @@ def _probe(path, deadline):
             if min(w, h) <= 0 or max(w, h) > 8192 or w * h > _MAX_PIXELS:
                 raise MediaError("invalid or excessive video dimensions")
             item.update(width=w, height=h)
+        elif inventory is not None:
+            # Technical inventory may describe an unsupported first track.
+            # Keep the default descriptor only for that first track, never
+            # imply that a later track has been chosen automatically.
+            first = inventory[0]
+            if stream["index"] != first["index"] or not first["within_signal_limits"]:
+                continue
+            item.update(sample_rate_hz=first["sample_rate_hz"], channels=first["channels"])
         else:
             rate, channels = int(stream.get("sample_rate", 0)), stream.get("channels", 0)
             if not 0 < rate <= 384000 or not 0 < channels <= 16:
                 raise MediaError("invalid or excessive audio format")
             item.update(sample_rate_hz=rate, channels=channels)
         info[kind] = item
-    if "video" not in info and "audio" not in info:
+    if "video" not in info and "audio" not in info and not inventory:
         raise MediaError("no usable video or audio stream")
+    if inventory is not None:
+        info["audio_streams"] = inventory
     source.unchanged()
     return source
 
@@ -571,7 +626,7 @@ def _compare(sources, start, seconds, deadline, *, regions=None, mask_output=Non
 
 def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
                   hz=4, frames=6, output=None, regions=None, mask_output=None,
-                  sampling_gaps=False) -> dict:
+                  sampling_gaps=False, audio_stream=None, audio_streams=False) -> dict:
     """Return timestamped JSON-compatible evidence. No processing runs on import."""
     if mode not in ("inspect", "watch", "listen", "compare"):
         raise MediaError("unknown perception mode")
@@ -583,6 +638,13 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
         raise MediaError("--regions requires a tile size of 32, 64, 128 or 256 pixels")
     if type(sampling_gaps) is not bool or (sampling_gaps and mode != "watch"):
         raise MediaError("only watch supports --sampling-gaps")
+    if type(audio_streams) is not bool or (audio_streams and mode != "inspect"):
+        raise MediaError("only inspect supports --audio-streams")
+    if audio_stream is not None:
+        if mode != "listen":
+            raise MediaError("only listen supports --audio-stream")
+        if type(audio_stream) is not int or not 0 <= audio_stream < _MAX_STREAMS:
+            raise MediaError("--audio-stream requires a global input stream index from 0 to 15")
     if output is not None and mode not in ("watch", "listen"):
         raise MediaError("only watch and listen can export media")
     if not 0 <= start <= 86400 or not 0.05 <= seconds <= _MAX_SECONDS:
@@ -598,7 +660,7 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
         if destination is not None and (destination.exists() or not destination.parent.is_dir()):
             option = "--mask-output" if mode == "compare" else "--output"
             raise MediaError(f"{option} must name a new directory below an existing folder")
-        source = _probe(path, deadline)
+        source = _probe(path, deadline, audio_stream=audio_stream, audio_streams=audio_streams)
         result = {
             "schema": _SCHEMA, "mode": mode, "media": source.info,
             "native_model_analysis": False, "transcription": False,
@@ -648,6 +710,8 @@ def _handle(args):
             output=getattr(args, "output", None), regions=getattr(args, "regions", None),
             mask_output=getattr(args, "mask_output", None),
             sampling_gaps=getattr(args, "sampling_gaps", False),
+            audio_stream=getattr(args, "audio_stream", None),
+            audio_streams=getattr(args, "audio_streams", False),
         )
     except MediaError as exc:
         return {"error": str(exc), "exit_code": 2}
@@ -673,6 +737,9 @@ def _commands(parser):
             p.add_argument("--mask-output", metavar="NEW_DIR",
                            help="Write a black/white change map. Trust it only with a matching "
                                 "digest returned by a successful command.")
+        if mode == "inspect":
+            p.add_argument("--audio-streams", action="store_true",
+                           help="List input audio stream indices and technical fields.")
         if mode != "inspect":
             p.add_argument("--start", type=float, default=0.0, help="Offset in seconds (0..86400).")
             p.add_argument("--seconds", type=float, default=20.0, help="Window length (0.05..60).")
@@ -683,6 +750,8 @@ def _commands(parser):
                            help="Report gaps between actual sample times, not event coverage.")
             p.add_argument("--output", help="New directory for timestamp-matched PNGs.")
         if mode == "listen":
+            p.add_argument("--audio-stream", metavar="INDEX", type=int,
+                           help="Use this global input audio index from inspect --audio-streams.")
             p.add_argument("--output", help="New directory for a 16 kHz mono WAV excerpt.")
 
     from .transcription import register_transcribe

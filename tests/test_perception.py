@@ -30,7 +30,11 @@ class GuardTests(unittest.TestCase):
                        {"start": float("inf")}, {"frames": 0}, {"frames": 13},
                        {"hz": 9}, {"hz": 2.5}, {"mode": "inspect", "output": "unsafe"},
                        {"mode": "compare"}, {"other": "file.png"}, {"mode": "describe"},
-                       {"mode": "listen", "sampling_gaps": True}, {"sampling_gaps": "yes"}):
+                       {"mode": "listen", "sampling_gaps": True}, {"sampling_gaps": "yes"},
+                       {"audio_stream": 0}, {"audio_streams": True},
+                       {"mode": "listen", "audio_stream": True},
+                       {"mode": "listen", "audio_stream": -1},
+                       {"mode": "listen", "audio_stream": 16}):
                 with self.subTest(kw=kw), self.assertRaises(p.MediaError):
                     p.inspect_media("unknown.mp4", **kw)
 
@@ -51,6 +55,51 @@ class GuardTests(unittest.TestCase):
         with patch.object(p, "inspect_media", side_effect=ValueError("not a safe error")):
             with self.assertRaises(ValueError):
                 args.handler(args)
+
+    def test_audio_inventory_qualifies_only_technical_metadata_limits(self):
+        streams = [
+            {"index": 0, "codec_type": "audio", "codec_name": "pcm_s16le",
+             "channels": 1, "sample_rate": "16000"},
+            {"index": 1, "codec_type": "audio", "codec_name": "pcm_s16le",
+             "channels": 17, "sample_rate": "48000", "tags": {"title": "not-to-export"}},
+            {"index": 2, "codec_type": "audio", "codec_name": "unknown"},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "probe-only.wav"
+            path.write_bytes(b"synthetic metadata test fixture")
+            deadline = time.monotonic() + 10
+
+            def current_probe():
+                return json.dumps({"format": {"format_name": "wav"}, "streams": streams}).encode(), b""
+
+            with patch.object(p, "_run", side_effect=lambda *_args, **_kw: current_probe()) as tool:
+                normal = p._probe(path, deadline).info
+                listed = p._probe(path, deadline, audio_streams=True).info
+                self.assertNotIn("audio_streams", normal)
+                self.assertEqual([s["within_signal_limits"] for s in listed["audio_streams"]],
+                                 [True, False, False])
+                self.assertIsNone(listed["audio_streams"][2]["sample_rate_hz"])
+                self.assertNotIn("not-to-export", json.dumps(listed))
+                with self.assertRaisesRegex(p.MediaError, "invalid or excessive audio format"):
+                    p._probe(path, deadline, audio_stream=1)
+                streams[0]["sample_rate"] = "0"
+                with self.assertRaisesRegex(p.MediaError, "invalid or excessive audio format"):
+                    p._probe(path, deadline)
+                unsupported = p._probe(path, deadline, audio_streams=True).info
+                self.assertNotIn("audio", unsupported)
+                self.assertFalse(any(row["within_signal_limits"] for row in unsupported["audio_streams"]))
+                streams[1]["channels"] = 2
+                mixed = p._probe(path, deadline, audio_streams=True).info
+                self.assertNotIn("audio", mixed)
+                self.assertEqual([row["within_signal_limits"] for row in mixed["audio_streams"]],
+                                 [False, True, False])
+                alternative = p._probe(path, deadline, audio_stream=1).info["audio"]
+                self.assertEqual((alternative["index"], alternative["sample_rate_hz"],
+                                  alternative["channels"]), (1, 48000, 2))
+                streams[1]["index"] = 0  # Ambiguous probe output cannot be put into an argv map.
+                with self.assertRaisesRegex(p.MediaError, "ambiguous stream indices"):
+                    p._probe(path, deadline, audio_stream=0)
+                self.assertTrue(all(call.args[0] == "ffprobe" for call in tool.call_args_list))
 
     def test_audio_length_mismatch_is_not_silently_ignored(self):
         marker = b"frame:0 pts:0 pts_time:0\nlavfi.astats.Overall.Number_of_samples=1600.000000\n"
@@ -150,6 +199,25 @@ class RealMediaTests(unittest.TestCase):
         with wave.open(str(cls.wav), "wb") as wav:
             wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
             wav.writeframes(b"\0" * 16000 + struct.pack("<h", 16384) * 8091)
+        silent = cls.base / "track-stereo.wav"
+        with wave.open(str(silent), "wb") as wav:
+            wav.setparams((2, 2, 16000, 0, "NONE", "not compressed"))
+            wav.writeframes(bytes(4 * 32000))
+        cue = cls.base / "track-cue.wav"
+        cls.cue_pcm = struct.pack("<2h", -8192, 8192) * 6000
+        with wave.open(str(cue), "wb") as wav:
+            wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            wav.writeframes(cls.cue_pcm)
+        cls.multi = cls.base / "multi-audio.mkv"
+        subprocess.run([
+            p._tool("ffmpeg"), "-nostdin", "-v", "error",
+            "-f", "lavfi", "-i", "color=blue:size=64x36:rate=20:duration=2",
+            "-i", str(silent), "-itsoffset", "0.375", "-i", str(cue),
+            "-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0",
+            "-metadata:s:a:1", "title=PRIVATE_SECOND_AUDIO_TITLE",
+            "-output_ts_offset", "5", "-c:v", "ffv1", "-threads", "1",
+            "-c:a", "pcm_s16le", str(cls.multi),
+        ], check=True, timeout=15)
 
     def test_registered_cli_and_metadata_boundary(self):
         parser = argparse.ArgumentParser()
@@ -187,6 +255,85 @@ class RealMediaTests(unittest.TestCase):
             pixel = zlib.decompress(data[41:-16])[1:5]
             self.assertGreater(pixel[channel], 245)
             self.assertEqual(pixel[3], 255)
+
+    def test_explicit_global_audio_index_preserves_source_spec_and_media_start_timing(self):
+        with patch.object(p, "_run", wraps=p._run) as runs:
+            default = p.inspect_media(self.multi, mode="inspect")
+            discovered = p.inspect_media(self.multi, mode="inspect", audio_streams=True)
+            self.assertEqual([x.args[0] for x in runs.call_args_list], ["ffprobe", "ffprobe"])
+        cli_discovered = json.loads(subprocess.check_output([
+            sys.executable, "-BP", "-m", "agent_extensions", "perception", "inspect",
+            str(self.multi), "--audio-streams",
+        ], text=True, timeout=15))
+        self.assertEqual(cli_discovered, discovered)
+        list_audio = discovered["media"].pop("audio_streams")
+        self.assertEqual(default, discovered)
+        self.assertEqual(list_audio, [
+            {"index": 1, "codec": "pcm_s16le", "sample_rate_hz": 16000, "channels": 2,
+             "within_signal_limits": True},
+            {"index": 2, "codec": "pcm_s16le", "sample_rate_hz": 16000, "channels": 1,
+             "within_signal_limits": True},
+        ])
+        self.assertNotIn("PRIVATE_SECOND_AUDIO_TITLE", json.dumps(list_audio))
+        with patch.object(p, "_run", wraps=p._run) as runs:
+            normal = p.inspect_media(self.multi, mode="listen", start=0.35, seconds=1.15)
+            self.assertEqual([x.args[0] for x in runs.call_args_list], ["ffprobe", "ffmpeg"])
+        self.assertTrue(all(w["digital_zero"] for w in normal["signal"]["windows"]))
+        before = subprocess.check_output([
+            p._tool("ffprobe"), "-v", "error", "-show_entries", "format=start_time",
+            "-of", "json", str(self.multi),
+        ], timeout=10)
+        self.assertEqual(float(json.loads(before)["format"]["start_time"]), 5.0)
+
+        dest = self.base / "cue-output"
+        command = [
+            sys.executable, "-BP", "-m", "agent_extensions", "perception", "listen", str(self.multi),
+            "--audio-stream", "2", "--start", "0.35", "--seconds", "1.15", "--output", str(dest),
+        ]
+        actual = json.loads(subprocess.check_output(command, text=True, timeout=30))
+        self.assertEqual(actual["media"]["audio"]["index"], 2)
+        self.assertEqual(actual["media"]["audio"]["channels"], 1)
+        self.assertNotIn("audio_streams", actual["media"])
+        self.assertNotIn("PRIVATE_SECOND_AUDIO_TITLE", json.dumps(actual))
+        samples = actual["signal"]["windows"]
+        self.assertEqual([w["start_s"] for w in samples], [0.375, 0.875])
+        self.assertEqual([w["samples"] for w in samples], [8000, 4000])
+        self.assertTrue(all(not w["digital_zero"] for w in samples))
+        with wave.open(str(dest / "audio.wav"), "rb") as wav:
+            self.assertEqual(wav.getnchannels(), 1)
+            self.assertEqual(wav.getframerate(), 16000)
+            self.assertEqual(wav.readframes(12000), self.cue_pcm)
+        self.assertEqual(actual["signal"]["clip"]["sha256"],
+                         hashlib.sha256((dest / "audio.wav").read_bytes()).hexdigest())
+
+    def test_missing_and_non_audio_index_fail_without_decode_or_output(self):
+        for index, reason in [(0, "not an audio stream"), (3, "not present")]:
+            with self.subTest(index=index):
+                dest = self.base / f"invalid-index-{index}"
+                with patch.object(p, "_run", wraps=p._run) as runs, \
+                        self.assertRaisesRegex(p.MediaError, reason):
+                    p.inspect_media(self.multi, mode="listen", audio_stream=index, output=dest)
+                self.assertEqual([x.args[0] for x in runs.call_args_list], ["ffprobe"])
+                self.assertFalse(dest.exists())
+
+    def test_selected_stream_cannot_export_when_source_changes_after_probe(self):
+        path = self.base / "replaced-audio-selection.mkv"
+        shutil.copyfile(self.multi, path)
+        dest = self.base / "replaced-audio-output"
+        open_probe = p._probe
+
+        def probe_then_change(*args, **kw):
+            result = open_probe(*args, **kw)
+            with path.open("ab") as stream:
+                stream.write(b"changed")
+            return result
+
+        with patch.object(p, "_probe", side_effect=probe_then_change), \
+                patch.object(p, "_run", wraps=p._run) as runs, \
+                self.assertRaisesRegex(p.MediaError, "input changed"):
+            p.inspect_media(path, mode="listen", audio_stream=2, output=dest)
+        self.assertEqual([x.args[0] for x in runs.call_args_list], ["ffprobe"])
+        self.assertFalse(dest.exists())
 
     def test_actual_audio_not_missing_or_speech(self):
         exported = self.base / "local-sample"
