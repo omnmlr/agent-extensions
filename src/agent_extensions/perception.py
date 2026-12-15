@@ -1,0 +1,596 @@
+"""Bounded local media observations; no downloads, model calls or semantic guesses."""
+
+from __future__ import annotations
+
+import argparse
+import array
+import hashlib
+import io
+import json
+import math
+import os
+import re
+import shutil
+import statistics
+import struct
+import subprocess
+import sys
+import time
+import wave
+import zlib
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+
+_SCHEMA = "agent-extensions.perception/v1"
+# Pin the demuxer instead of trusting an extension *or* allowing playlist probing.
+# In particular, use pipe demuxers for stills: image2 expands filename patterns.
+_FORMATS = {
+    ".mp4": "mov", ".m4v": "mov", ".mov": "mov", ".m4a": "mov",
+    ".mkv": "matroska", ".webm": "matroska", ".mka": "matroska",
+    ".wav": "wav", ".flac": "flac", ".mp3": "mp3", ".ogg": "ogg",
+    ".opus": "ogg", ".aac": "aac", ".png": "png_pipe", ".jpg": "jpeg_pipe",
+    ".jpeg": "jpeg_pipe", ".webp": "webp_pipe", ".bmp": "bmp_pipe", ".gif": "gif",
+}
+_MAX_BYTES = 2 * 1024**3
+_MAX_PIXELS = 16_777_216
+_MAX_SECONDS = 60
+_MAX_FRAMES = 12
+_PREVIEW_EDGE = 960
+_GRID_BYTES = 64 * 36 * 3
+_RATE = 16000
+_BLOCK = _RATE // 2
+_DEADLINE_S = 45
+_AUDIO_JITTER_MS = 2
+_PROBE_FIELDS = (
+    "stream=index,codec_type,codec_name,width,height,sample_rate,channels:"
+    "stream_disposition=attached_pic:format=format_name,duration"
+)
+
+
+class MediaError(ValueError):
+    """A CLI-safe diagnostic: never interpolate user input or native tool output."""
+
+
+def _tool(name: str) -> str:
+    # Skip implicit/current-directory lookup, including on Windows.
+    program = name + (".exe" if os.name == "nt" else "")
+    for item in os.get_exec_path():
+        directory = Path(item)
+        if directory.is_absolute() and directory.resolve() != Path.cwd().resolve():
+            resolved = shutil.which(str(directory / program))
+            if resolved:
+                return resolved
+    raise MediaError(f"{name} not found; install FFmpeg with ffprobe on your trusted PATH")
+
+
+def _run(name: str, arguments: list[str], max_output: int, deadline: float,
+         max_log: int = 128 * 1024) -> tuple[bytes, bytes]:
+    """Drain both pipes concurrently, abort on overflow and never echo tool diagnostics."""
+    executable = _tool(name)
+    if deadline <= time.monotonic():
+        raise MediaError("media inspection timed out; try a shorter interval")
+    env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ}
+    env["LC_ALL"] = "C"
+    try:
+        process = subprocess.Popen(
+            [executable, "-v", "error", "-max_alloc", "134217728", *arguments],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=env, shell=False,
+        )
+    except OSError as exc:
+        raise MediaError(f"could not start {name}") from exc
+
+    def read(pipe, limit):
+        data = pipe.read(limit + 1)
+        if len(data) > limit:
+            process.kill()
+            raise MediaError(f"{name} output exceeded safety limit")
+        return data
+
+    with process, ThreadPoolExecutor(max_workers=2) as pool:
+        out = pool.submit(read, process.stdout, max_output)
+        err = pool.submit(read, process.stderr, max_log)
+        try:
+            process.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired as exc:
+            raise MediaError("media inspection timed out; try a shorter interval") from exc
+        finally:
+            if process.poll() is None:
+                process.kill()
+        raw, messages = out.result(), err.result()
+    if process.returncode:
+        raise MediaError(f"{name} failed; check media integrity, format and FFmpeg build")
+    return raw, messages
+
+
+def _local(path: Path) -> Path:
+    raw = str(path)
+    if raw.startswith(("//", "\\\\")) or "\x00" in raw:
+        raise MediaError("expected a local filesystem path")
+    if ":" in raw[len(path.drive):] or path.is_symlink():
+        raise MediaError("URLs, streams and symlinks are not accepted")
+    resolved = path.resolve()
+    if str(resolved).startswith(("//", "\\\\")):
+        raise MediaError("network paths are not supported")
+    return resolved
+
+
+@dataclass(frozen=True)
+class _Source:
+    path: Path
+    demuxer: str
+    identity: tuple[int, ...]
+    info: dict
+
+    def unchanged(self):
+        if self.identity != _fingerprint(self.path):
+            raise MediaError("input changed during inspection; retry with a stable file")
+
+    def args(self) -> list[str]:
+        return [
+            "-threads", "1", "-max_streams", "16", "-max_pixels", str(_MAX_PIXELS),
+            "-probesize", "4194304", "-analyzeduration", "2000000",
+            "-protocol_whitelist", "file", "-f", self.demuxer,
+        ]
+
+    def decode(self, kind, start, seconds, filters, output, limit, deadline):
+        self.unchanged()
+        seek = ["-ss", f"{start:.6f}"] if start else []
+        spec = self.info[kind]
+        args = [
+            "-nostdin", "-xerror", "-filter_threads", "1", *self.args(),
+            *seek, "-t", f"{seconds:.6f}", "-i", str(self.path),
+            "-map", f"0:{spec['index']}", "-threads", "1",
+            "-vf" if kind == "video" else "-af", filters, *output, "pipe:1",
+        ]
+        if kind == "audio":
+            return _run("ffmpeg", args, limit, deadline, max_log=3 * 1024**2)
+        data, log = _run("ffmpeg", args, limit, deadline)
+        return data, _times(log, start, seconds, 1_000_000)
+
+
+def _fingerprint(path: Path) -> tuple[int, ...]:
+    stat = path.stat()
+    if not path.is_file() or not 0 < stat.st_size <= _MAX_BYTES:
+        raise MediaError("expected a nonempty regular file up to 2 GiB")
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def _probe(path, deadline):
+    path = _local(Path(path))
+    demuxer = _FORMATS.get(path.suffix.lower())
+    if not demuxer:
+        raise MediaError("unsupported media suffix; see Perception documentation")
+    source = _Source(path, demuxer, _fingerprint(path), {})
+    data, errors = _run("ffprobe", [
+        *source.args(), "-show_entries", _PROBE_FIELDS, "-print_format", "json",
+        "-i", str(path),
+    ], 64 * 1024, deadline)
+    if errors:
+        raise MediaError("ffprobe reported errors; inspect the original media")
+    probe = json.loads(data)
+    duration = probe.get("format", {}).get("duration")
+    value = float(duration) if duration is not None else None
+    info = source.info
+    info.update({
+        "bytes": source.identity[2],
+        "format": probe["format"]["format_name"],
+        "duration_s": value if value and math.isfinite(value) and value > 0 else None,
+    })
+    for stream in probe.get("streams", []):
+        kind = stream.get("codec_type")
+        if kind not in ("video", "audio") or kind in info:
+            continue
+        if stream.get("disposition", {}).get("attached_pic"):
+            continue
+        item = {"index": stream["index"], "codec": stream.get("codec_name")}
+        if kind == "video":
+            w, h = stream.get("width", 0), stream.get("height", 0)
+            if min(w, h) <= 0 or max(w, h) > 8192 or w * h > _MAX_PIXELS:
+                raise MediaError("invalid or excessive video dimensions")
+            item.update(width=w, height=h)
+        else:
+            rate, channels = int(stream.get("sample_rate", 0)), stream.get("channels", 0)
+            if not 0 < rate <= 384000 or not 0 < channels <= 16:
+                raise MediaError("invalid or excessive audio format")
+            item.update(sample_rate_hz=rate, channels=channels)
+        info[kind] = item
+    if "video" not in info and "audio" not in info:
+        raise MediaError("no usable video or audio stream")
+    source.unchanged()
+    return source
+
+
+def _stamp():
+    # Strip frame tags before emitting a single controlled timestamp marker.
+    return ("metadata=mode=delete,metadata=mode=add:key=ae_sample:value=1,"
+            "metadata=mode=print:key=ae_sample:file='pipe\\:2'")
+
+
+def _records(log):
+    lines = log.splitlines()
+    if len(lines) % 2:
+        raise MediaError("unexpected decoder diagnostics")
+    for n in range(0, len(lines), 2):
+        match = re.fullmatch(rb"frame:(\d+)\s+pts:(-?\d+)\s+pts_time:\S+\s*", lines[n])
+        if not match or int(match[1]) != n // 2:
+            raise MediaError("unrecognized FFmpeg timing evidence; check the decoder build")
+        yield int(match[2]), lines[n + 1]
+
+
+def _times(log, start, seconds, rate):
+    pts = []
+    for ticks, marker in _records(log):
+        if marker != b"ae_sample=1":
+            raise MediaError("unrecognized FFmpeg video marker")
+        instant = ticks / rate
+        timestamp = round(start + instant, 6)
+        if not 0 <= instant < seconds or (pts and timestamp <= pts[-1]):
+            raise MediaError("ambiguous or out-of-window media timing")
+        pts.append(timestamp)
+    return pts
+
+
+def _audio_runs(log, seconds, sample_count):
+    """Group adjacent decoded frames, retaining a timeline break before reblocking."""
+    tolerance = _RATE * _AUDIO_JITTER_MS // 1000
+    runs = []
+    last_ticks = -1
+    total = 0
+    for ticks, marker in _records(log):
+        count = re.fullmatch(rb"lavfi\.astats\.Overall\.Number_of_samples=(\d+)(?:\.0+)?", marker)
+        if not count or not last_ticks < ticks < seconds * _RATE or int(count[1]) < 1:
+            raise MediaError("ambiguous or out-of-window audio timing")
+        length = int(count[1])
+        if not runs or abs(ticks - sum(runs[-1])) > tolerance:
+            runs.append((ticks, length))
+            if len(runs) > 64:
+                raise MediaError("too many audio timing breaks; shorten the interval")
+        else:
+            origin, size = runs[-1]
+            runs[-1] = origin, size + length
+        last_ticks = ticks
+        total += length
+    if total != sample_count:
+        raise MediaError("audio data and timing disagree")
+    return runs
+
+
+def _grid(seconds, hz):
+    return (
+        f"trim=start=0:end={seconds:.6f},settb=AVTB,"
+        f"select=isnan(prev_selected_t)+gt(floor(t*{hz}+0.000001)\\,"
+        f"floor(prev_selected_t*{hz}+0.000001))"
+    )
+
+
+def _select(times, scores, count):
+    """Anchor the first image, prioritize strong changes, then cover temporal gaps."""
+    changes = []
+    for i, score in enumerate(scores[1:], 1):
+        neighbors = scores[max(1, i - 3):i] + scores[i + 1:i + 4]
+        baseline = statistics.median(neighbors) if neighbors else 0
+        if score >= 0.12 and (score >= 0.45 or score >= 1.8 * baseline):
+            changes.append(i)
+    ranked = sorted(changes, key=lambda i: -scores[i])
+    chosen = {0: "first"}
+    for i in ranked[:count - 1]:
+        chosen[i] = "change"
+    # A flurry of cuts at the beginning must not consume the entire budget.
+    # Preserve the strongest change for a two-frame request; larger selections
+    # also include a probe from the final quarter of the observed span.
+    late = times[0] + 0.75 * (times[-1] - times[0])
+    if count >= 3 and times[max(chosen)] < late:
+        if len(chosen) == count:
+            chosen.popitem()
+        tail = next((i for i in ranked if times[i] >= late), len(times) - 1)
+        chosen[tail] = "change" if tail in ranked else "coverage"
+    while len(chosen) < min(count, len(times)):
+        i = max(range(len(times)), key=lambda j: min(abs(times[j] - times[k]) for k in chosen))
+        chosen[i] = "coverage"
+    return sorted(chosen.items()), ranked
+
+
+def _visual(source, start, seconds, hz, count, deadline):
+    maximum = math.ceil(seconds * hz)
+    filters = f"{_grid(seconds, hz)},scale=64:36:flags=area,format=rgb24,{_stamp()}"
+    data, times = source.decode(
+        "video", start, seconds, filters,
+        ["-fps_mode", "passthrough", "-frames:v", str(maximum), "-f", "rawvideo"],
+        maximum * _GRID_BYTES, deadline,
+    )
+    if not times or len(data) != len(times) * _GRID_BYTES:
+        raise MediaError("no reliable video frame in this interval; check --start")
+    probes = [data[i:i + _GRID_BYTES] for i in range(0, len(data), _GRID_BYTES)]
+    scores = [0.0]
+    for left, right in zip(probes, probes[1:]):
+        scores.append(sum(abs(x - y) for x, y in zip(left, right)) / (255 * _GRID_BYTES))
+    selected, ranked = _select(times, scores, count)
+    frames = []
+    for i, reason in selected:
+        rgb = [round(sum(probes[i][c::3]) / (_GRID_BYTES // 3)) for c in range(3)]
+        frames.append({"time_s": times[i], "reason": reason, "mean_rgb": rgb,
+                       "probe_index": i})
+    return {
+        "method": "sampled-rgb-difference", "max_probes_per_second": hz,
+        "probe_count": len(times), "last_probe_s": times[-1],
+        "candidate_count": len(ranked),
+        "strongest_changes": [
+            {"after_s": times[i - 1], "observed_s": times[i], "score": round(scores[i], 5)}
+            for i in sorted(ranked[:_MAX_FRAMES])
+        ],
+        "frames": frames,
+    }
+
+
+def _signal(source, start, seconds, deadline, destination):
+    # Preserve each resampled frame's start AND sample count. Reblocking before
+    # this step can hide a complete drop-out inside a half-second output block.
+    filters = (
+        f"atrim=start=0:end={seconds:.6f},aresample={_RATE},"
+        f"aformat=sample_fmts=s16:channel_layouts=mono,asettb=1/{_RATE},"
+        "ametadata=mode=delete,astats=metadata=1:reset=1:measure_perchannel=none:"
+        "measure_overall=Number_of_samples,ametadata=mode=print:"
+        "key=lavfi.astats.Overall.Number_of_samples:file='pipe\\:2'"
+    )
+    raw, log = source.decode(
+        "audio", start, seconds, filters, ["-f", "s16le"],
+        2 * (math.ceil(seconds * _RATE) + 4), deadline,
+    )
+    samples = array.array("h", raw)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    runs = _audio_runs(log, seconds, len(samples))
+    windows = []
+
+    def db(level):
+        return round(20 * math.log10(level / 32768), 2) if level else None
+
+    position = 0
+    for ticks, count in runs:
+        for offset in range(0, count, _BLOCK):
+            chunk = samples[position:position + min(count - offset, _BLOCK)]
+            position += len(chunk)
+            rms = math.sqrt(sum(v * v for v in chunk) / len(chunk))
+            windows.append({
+                "start_s": round(start + (ticks + offset) / _RATE, 6),
+                "samples": len(chunk), "rms_dbfs": db(rms),
+                "peak_dbfs": db(max(map(abs, chunk))), "digital_zero": rms == 0,
+            })
+    jumps = max(0, len(runs) - 1)
+    signal = {
+        "method": "mono-pcm", "sample_rate_hz": _RATE, "windows": windows,
+        "timing_jumps": jumps, "timing_tolerance_ms": _AUDIO_JITTER_MS,
+    }
+    if jumps:
+        signal["warning"] = "discontinuous audio: block times do not form one continuous clip"
+    if destination is not None and runs:
+        # Never turn discontinuous samples into a deceptively continuous clip.
+        if jumps:
+            raise MediaError("discontinuous audio; refusing to export a joined clip")
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as clip:
+            clip.setparams((1, 2, _RATE, 0, "NONE", "not compressed"))
+            clip.writeframes(raw)
+        source.unchanged()
+        destination.mkdir(mode=0o700, exist_ok=False)
+        signal["clip"] = _write_file(destination, "audio.wav", buffer.getvalue())
+    return signal
+
+
+_PAM = re.compile(
+    rb"P7\nWIDTH (\d+)\nHEIGHT (\d+)\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n"
+)
+
+
+def _pictures(source, start, seconds, selection, count, deadline, *, preview):
+    # The P7 image pipe carries explicit dimensions, including after autorotation.
+    filters = selection
+    if preview:
+        bound = _PREVIEW_EDGE
+        filters += (f",scale=min({bound}\\,iw):min({bound}\\,ih):"
+                    "force_original_aspect_ratio=decrease:flags=area")
+    filters += f",format=rgba,{_stamp()}"
+    limit = _PREVIEW_EDGE**2 if preview else _MAX_PIXELS
+    data, times = source.decode(
+        "video", start, seconds, filters,
+        ["-fps_mode", "passthrough", "-frames:v", str(count), "-c:v", "pam",
+         "-f", "image2pipe"], count * (limit * 4 + 256), deadline,
+    )
+    if len(times) != count:
+        raise MediaError("missing requested frame; check the selected interval")
+    pictures = []
+    offset = 0
+    for stamp in times:
+        header = _PAM.match(data, offset)
+        if not header:
+            raise MediaError("unsupported FFmpeg pixel format")
+        w, h = int(header[1]), int(header[2])
+        offset = header.end() + w * h * 4
+        if w * h > limit or w * h < 1 or offset > len(data):
+            raise MediaError("invalid frame dimensions")
+        pictures.append((stamp, w, h, memoryview(data)[header.end():offset]))
+    if offset != len(data):
+        raise MediaError("extra video data after last timestamp")
+    return pictures
+
+
+def _png(width, height, rgba):
+    """Simple lossless RGBA encoding; do not propagate any source metadata."""
+    def chunk(name, payload):
+        data = name + payload
+        return struct.pack(">I", len(payload)) + data + struct.pack(">I", zlib.crc32(data))
+
+    scanlines = b"".join(b"\x00" + rgba[i:i + width * 4] for i in range(0, len(rgba), width * 4))
+    header = struct.pack(">2I5B", width, height, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(scanlines, 3)) + chunk(b"IEND", b""))
+
+
+def _write_file(destination, name, content):
+    with (destination / name).open("xb") as output:
+        output.write(content)
+    return {"file": name, "sha256": hashlib.sha256(content).hexdigest()}
+
+
+def _export(source, start, seconds, hz, frames, destination, deadline):
+    indices = "+".join(f"eq(n\\,{f['probe_index']})" for f in frames)
+    pictures = _pictures(
+        source, start, seconds, f"{_grid(seconds, hz)},select={indices}",
+        len(frames), deadline, preview=True,
+    )
+    if [p[0] for p in pictures] != [f["time_s"] for f in frames]:
+        raise MediaError("preview pass timestamps differ from analysis; refusing output")
+    source.unchanged()
+    destination.mkdir(mode=0o700, exist_ok=False)
+    for i, (frame, (_, w, h, rgba)) in enumerate(zip(frames, pictures), 1):
+        name = f"frame-{i:03d}.png"
+        png = _png(w, h, rgba)
+        frame.update(width=w, height=h, **_write_file(destination, name, png))
+
+
+def _compare(sources, start, seconds, deadline):
+    pictures = []
+    for source in sources:
+        if "video" not in source.info:
+            raise MediaError("compare requires two visual streams")
+        (picture,) = _pictures(
+            source, start, seconds, f"trim=start=0:end={seconds:.6f},settb=AVTB,select=eq(n\\,0)",
+            1, deadline, preview=False,
+        )
+        pictures.append(picture)
+    (ta, width, height, left), (tb, wb, hb, right) = pictures
+    if (width, height) != (wb, hb):
+        raise MediaError("compare requires equal decoded dimensions; no implicit resizing")
+    a, b = left.cast("I"), right.cast("I")
+    changed = 0
+    xmin, ymin, xmax, ymax = width, height, -1, -1
+    for y in range(height):
+        row = slice(width * y, width * (y + 1))
+        if a[row] == b[row]:
+            continue
+        xs = [x for x, (u, v) in enumerate(zip(a[row], b[row])) if u != v]
+        changed += len(xs)
+        xmin, xmax = min(xmin, xs[0]), max(xmax, xs[-1])
+        ymin, ymax = min(ymin, y), y
+    return {
+        "method": "decoded-rgba8", "times_s": [ta, tb], "width": width, "height": height,
+        "changed_pixels": changed, "pixel_count": width * height,
+        "bounds_xyxy_exclusive": [xmin, ymin, xmax + 1, ymax + 1] if changed else None,
+    }
+
+
+def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
+                  hz=4, frames=6, output=None) -> dict:
+    """Return timestamped JSON-compatible evidence. No processing runs on import."""
+    if mode not in ("inspect", "watch", "listen", "compare"):
+        raise MediaError("unknown perception mode")
+    if (mode == "compare") != (other is not None):
+        raise MediaError("only compare takes a second input")
+    if output is not None and mode not in ("watch", "listen"):
+        raise MediaError("only watch and listen can export media")
+    if not 0 <= start <= 86400 or not 0.05 <= seconds <= _MAX_SECONDS:
+        raise MediaError("--start must be 0..86400 and --seconds must be 0.05..60")
+    if (type(hz) is not int or type(frames) is not int
+            or not 1 <= hz <= 8 or not 1 <= frames <= _MAX_FRAMES):
+        raise MediaError("--hz must be 1..8 and --frames must be 1..12")
+    start, seconds = round(start, 6), round(seconds, 6)
+    deadline = time.monotonic() + _DEADLINE_S
+    try:
+        destination = _local(Path(output)) if output is not None else None
+        if destination is not None and (destination.exists() or not destination.parent.is_dir()):
+            raise MediaError("--output must name a new directory below an existing folder")
+        source = _probe(path, deadline)
+        result = {
+            "schema": _SCHEMA, "mode": mode, "media": source.info,
+            "native_model_analysis": False, "transcription": False,
+        }
+        if mode == "inspect":
+            return result
+        result["window"] = {
+            "start_s": start, "requested_seconds": seconds, "origin": "media-start",
+        }
+        if mode == "compare":
+            second = _probe(other, deadline)
+            result["other_media"] = second.info
+            result["comparison"] = _compare((source, second), start, seconds, deadline)
+            second.unchanged()
+        if mode == "watch":
+            if "video" not in source.info:
+                raise MediaError("no visual stream; use listen for audio")
+            result["visual"] = _visual(source, start, seconds, hz, frames, deadline)
+        if mode == "listen" or (mode == "watch" and "audio" in source.info):
+            if "audio" not in source.info:
+                raise MediaError("no audio stream")
+            result["signal"] = _signal(
+                source, start, seconds, deadline, destination if mode == "listen" else None,
+            )
+            if not result["signal"]["windows"]:
+                if mode == "listen":
+                    raise MediaError("no audio samples in the requested interval")
+                result["signal"]["warning"] = "no audio samples in the requested interval"
+        if mode == "watch" and destination is not None:
+            _export(source, start, seconds, hz, result["visual"]["frames"], destination, deadline)
+        source.unchanged()
+        return result
+    except (OSError, RuntimeError) as exc:
+        raise MediaError("media file inaccessible or output not writable; check paths and permissions") from exc
+
+
+def _handle(args):
+    try:
+        return inspect_media(
+            args.media_path, mode=args.media_mode, other=getattr(args, "media_other", None),
+            start=getattr(args, "start", 0.0), seconds=getattr(args, "seconds", 20.0),
+            hz=getattr(args, "hz", 4), frames=getattr(args, "frames", 6),
+            output=getattr(args, "output", None),
+        )
+    except MediaError as exc:
+        return {"error": str(exc), "exit_code": 2}
+
+
+def _commands(parser):
+    modes = parser.add_subparsers(dest="media_mode", required=True)
+    descriptions = {
+        "inspect": "Probe media metadata only.",
+        "watch": "Sample images or video, detect changes and measure audio.",
+        "listen": "Measure audio levels in half-second blocks; not transcription.",
+        "compare": "Compare the first decoded frame of two equal-size inputs.",
+    }
+    for mode, description in descriptions.items():
+        p = modes.add_parser(mode, help=description, description=description)
+        p.set_defaults(handler=_handle)
+        p.add_argument("media_path", metavar="FILE", type=Path)
+        if mode == "compare":
+            p.add_argument("media_other", metavar="OTHER", type=Path)
+        if mode != "inspect":
+            p.add_argument("--start", type=float, default=0.0, help="Offset in seconds (0..86400).")
+            p.add_argument("--seconds", type=float, default=20.0, help="Window length (0.05..60).")
+        if mode == "watch":
+            p.add_argument("--hz", type=int, default=4, help="Probe buckets per second (1..8).")
+            p.add_argument("--frames", type=int, default=6, help="Maximum selected frames (1..12).")
+            p.add_argument("--output", type=Path, help="New directory for timestamp-matched PNGs.")
+        if mode == "listen":
+            p.add_argument("--output", type=Path, help="New directory for a 16 kHz mono WAV excerpt.")
+
+
+def register(subparsers):
+    """Register the perception family with the shared CLI."""
+    _commands(subparsers.add_parser("perception", help="Inspect local media with FFmpeg."))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    _commands(parser)
+    args = parser.parse_args(argv)
+    try:
+        result = args.handler(args)
+    except ValueError:
+        parser.error("Invalid media data; check format and decoder.")
+    print(json.dumps(result, allow_nan=False, indent=2))
+    return result.get("exit_code", 0)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
