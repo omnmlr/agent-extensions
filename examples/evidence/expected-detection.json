@@ -33,6 +33,8 @@
     ],
     "losses": 8,
     "minimum_absolute_delta": 0.05,
+    "minimum_non_tied_for_alpha": 6,
+    "non_tied_tasks": 8,
     "p_two_sided": 0.0078125,
     "p_upper_bound": false,
     "pass_rate_delta": -0.2222222222222222,

@@ -17,7 +17,13 @@ _FIELDS = {"schema", "kind", "run", "recorded_at", "suite_sha256", "settings",
            "repetitions", "cases"}
 _UTC = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 _SETTING = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/+@-]{0,191}")
+_FLOATING = re.compile(
+    r"(?:^|[_.:/+@-])(?:latest|unknown|floating|default|current|rolling|stable|auto|unpinned)$",
+    re.IGNORECASE,
+)
 _ALPHA = 0.05
+# The smallest possible two-sided sign-test p with n changing tasks is 2**(1-n).
+_MIN_NON_TIED = 2 + math.floor(-math.log2(_ALPHA))
 _MIN_DIFFERENCE = 0.05
 
 
@@ -72,7 +78,8 @@ def _unmatched(left, right, before, after) -> list[str]:
             differences.append(key)
     if left["run"] == right["run"] or left["recorded_at"] >= right["recorded_at"]:
         differences.append("run_order")
-    if left["settings"]["model_version"].casefold() in {"latest", "unknown", "floating", "default"}:
+    if any(_FLOATING.search(run["settings"][key]) for run in (left, right)
+           for key in ("model", "model_version")):
         differences.append("unpinned_model_version")
     for field in sorted(_NAMES | _DIGESTS):
         if left["settings"][field] != right["settings"][field]:
@@ -144,7 +151,7 @@ def compare(left: dict, right: dict) -> dict:
     signal = p is not None and p < _ALPHA
     delta = sum(changes) / base["trials"]
     verdict, code = "no_signal", 0
-    if len(changes) < 6:
+    if len(changes) < _MIN_NON_TIED:
         verdict, code = "insufficient_tasks", 2
     elif signal and losses > gains and delta <= -_MIN_DIFFERENCE:
         verdict, code = "observed_regression", 1
@@ -153,6 +160,7 @@ def compare(left: dict, right: dict) -> dict:
     return {
         **output, "verdict": verdict, "exit_code": code, "tasks": len(changes),
         "losses": losses, "gains": gains, "ties": changes.count(0),
+        "non_tied_tasks": losses + gains, "minimum_non_tied_for_alpha": _MIN_NON_TIED,
         "pass_rate_delta": delta, "minimum_absolute_delta": _MIN_DIFFERENCE,
         "test": "paired task sign, excluding ties", "alpha": _ALPHA, **test,
         "interpretation": "Observed outcomes only. No signal is not proof of equivalence. Cause unknown.",
@@ -161,10 +169,21 @@ def compare(left: dict, right: dict) -> dict:
 
 def _report(raw: bytes) -> dict:
     payload = strict_json(raw)
-    if isinstance(payload, dict) and payload.get("schema") == "ae.benchmark.result.v1":
-        require(isinstance(payload.get("report"), dict), "missing benchmark report")
-        return payload["report"]
-    return payload
+    if not isinstance(payload, dict) or payload.get("schema") != "ae.benchmark.result.v1":
+        return payload  # External graders may supply an ae.eval.v1 report directly.
+    require(payload.keys() == {"schema", "report", "counts", "plan_pinned", "evidence_sha256",
+                               "exit_code"} and type(payload["plan_pinned"]) is bool
+            and matches(SHA256, payload["evidence_sha256"]), "invalid benchmark envelope")
+    cases = validate_report(payload["report"])
+    observed = Counter(t["status"] for case in cases.values() for t in case["trials"])
+    counts = payload["counts"]
+    require(isinstance(counts, dict) and counts.keys() == {"pass", "fail", "unknown"}
+            and all(type(n) is int and n >= 0 for n in counts.values())
+            and Counter(counts) == observed, "benchmark counts contradict trial outcomes")
+    expected = 2 if counts["unknown"] else 1 if counts["fail"] else 0
+    require(type(payload["exit_code"]) is int and payload["exit_code"] == expected,
+            "benchmark exit code contradicts trial outcomes")
+    return payload["report"]
 
 
 def detect(baseline: Path, candidate: Path) -> dict:

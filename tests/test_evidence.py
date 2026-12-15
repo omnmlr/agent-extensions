@@ -326,6 +326,58 @@ class DetectionTests(TempCase):
         a["settings"]["model_version"] = b["settings"]["model_version"] = "latest"
         self.assertEqual(compare(a, b)["mismatches"], ["unpinned_model_version"])
 
+    def test_explicit_floating_selectors_are_not_pinned_snapshots(self):
+        for alias in ("example-latest", "provider/model:latest", "model@LATEST", "sdk/default",
+                      "provider.current", "name_rolling", "auto", "floating", "unpinned"):
+            with self.subTest(alias=alias):
+                a, b = copy.deepcopy(self.before["report"]), copy.deepcopy(self.after["report"])
+                a["settings"]["model_version"] = b["settings"]["model_version"] = alias
+                report = compare(a, b)
+                self.assertEqual(report["mismatches"], ["unpinned_model_version"])
+                self.assertEqual(report["exit_code"], 2)
+                self.assertNotIn("p_two_sided", report)
+        a["settings"]["model_version"] = b["settings"]["model_version"] = "stable-model-2026-01"
+        self.assertEqual(compare(a, b)["verdict"], "observed_regression")
+        a["settings"]["model"] = b["settings"]["model"] = "vendor:latest"
+        self.assertEqual(compare(a, b)["mismatches"], ["unpinned_model_version"])
+
+    def test_inconsistent_benchmark_summaries_are_rejected(self):
+        left = self.write(self.before, "base.json")
+        for field, bad in [
+            ("counts", {"pass": 36, "fail": 0, "unknown": 0}),
+            ("counts", {"pass": 28, "fail": 8, "unknown": False}),
+            ("counts", {"pass": 28, "fail": 8}),
+            ("counts", {"pass": 28, "fail": 8, "unknown": 0, "extra": 0}),
+            ("exit_code", 0), ("exit_code", True), ("exit_code", 1.0),
+            ("plan_pinned", 0), ("evidence_sha256", "untrusted"), ("other", 0),
+        ]:
+            with self.subTest(field=field, bad=bad):
+                changed = {**self.after, field: bad}
+                with self.assertRaises(ValueError):
+                    detect(left, self.write(changed))
+        contradiction = {**self.after, "counts": self.before["counts"], "exit_code": 0}
+        reply = cli("detect", left, self.write(contradiction))
+        self.assertEqual(reply["exit_code"], 2)
+        self.assertNotIn("verdict", reply)
+        self.assertNotIn("p_two_sided", reply)
+
+    def test_partial_batch_cannot_suppress_a_missing_outcome(self):
+        left, partial = self.write(self.before, "base.json"), copy.deepcopy(self.after)
+        partial["report"]["cases"][0]["trials"][0]["status"] = "unknown"
+        partial["counts"].update(fail=7, unknown=1)
+        with self.assertRaises(ValueError):
+            detect(left, self.write(partial))
+        partial["exit_code"] = 2
+        self.assertEqual(detect(left, self.write(partial))["verdict"], "incomplete")
+
+    def test_five_changed_tasks_cannot_cross_sign_threshold(self):
+        a, b = self.before["report"], copy.deepcopy(self.after["report"])
+        b["cases"][5:] = a["cases"][5:]
+        summary = compare(a, b)
+        self.assertEqual((summary["non_tied_tasks"], summary["minimum_non_tied_for_alpha"]), (5, 6))
+        self.assertEqual(summary["p_two_sided"], 0.0625)
+        self.assertEqual(summary["verdict"], "no_signal")
+
     def test_bad_pin_unknown_output_invalid_time(self):
         with self.assertRaises(ValueError):
             benchmark(self.plan, self.root, "r", "2026-12-12T00:00:00Z", "0" * 64)
