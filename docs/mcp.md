@@ -1,9 +1,11 @@
 # Read-only MCP discovery
 
 Use MCP to answer one question: **what does this local installation expose?**
-The server advertises exactly one tool, `ae_capabilities`, with an empty
-argument object. It does not dispatch CLI commands, read memory or logs,
-accept paths, spawn workers, start a network listener or contact providers.
+By default the server advertises exactly one tool, `ae_capabilities`, with
+an empty argument object. It does not dispatch CLI commands, read memory or
+logs, accept paths from the host, spawn workers, start a network listener or
+contact providers. A separate, [operator-enabled hash snapshot](mcp-verification.md)
+requires a reviewed local manifest and two explicit startup flags.
 
 ## Connect a trusted installation
 
@@ -35,7 +37,7 @@ at an unknown executable.
 
 ## What leaves the process
 
-A successful `tools/call` returns the same JSON in a text content block and
+A successful discovery `tools/call` returns the same JSON in a text content block and
 `structuredContent`: toolkit name and version, registered command names
 grouped by module, and, when the installer is present, booleans for
 executables found on PATH. The snapshot is taken at startup. Restart the

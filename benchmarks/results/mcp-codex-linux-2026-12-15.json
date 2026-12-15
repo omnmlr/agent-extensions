@@ -1,0 +1,22 @@
+{
+  "binary": "codex-cli 0.172.0-alpha.2",
+  "binary_sha256": "b8c20a7af7f4608bd02dea61981fa42de10e49101ae19bfa9bff1ed6bc400ec0",
+  "provenance": "environment_provisioned",
+  "operation": "mcpServerStatus/list",
+  "tools": {
+    "ae-default": [
+      "ae_capabilities"
+    ],
+    "ae-pinned": [
+      "ae_capabilities",
+      "ae_verify_pinned"
+    ]
+  },
+  "pinned_argument_schema_empty": true,
+  "pinned_read_only_annotation_observed": true,
+  "native_discovery": "passed",
+  "native_tool_invocation": "not_attempted",
+  "credentials": "clean_disposable_profile_no_auth_file",
+  "isolation": "seccomp_non_unix_sockets_and_connect_blocked",
+  "unix_socket_probe": "creation_also_denied"
+}

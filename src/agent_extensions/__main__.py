@@ -100,9 +100,12 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("capabilities", help="List available commands without running them.").set_defaults(
         handler=capabilities
     )
-    commands.add_parser("mcp", help="Serve read-only discovery on stdio.").set_defaults(
-        handler=capabilities, mcp_stdio=True
-    )
+    mcp = commands.add_parser("mcp", help="Serve read-only local tools on stdio.")
+    mcp.add_argument("--verify-root", metavar="ABSOLUTE_DIRECTORY",
+                     help="Opt in at startup to a hash-only manifest in one trusted local folder.")
+    mcp.add_argument("--verify-manifest-sha256", metavar="DIGEST",
+                     help="Reviewed SHA-256 of manifest.json; required with --verify-root.")
+    mcp.set_defaults(handler=capabilities, mcp_stdio=True)
     return parser
 
 
@@ -116,6 +119,19 @@ def _dispatch(argv) -> int:
             args.state_dir = _state_dir(args.state_dir)
         except (ValueError, OSError, RuntimeError):
             return _error("Invalid state directory. Check --state-dir or AGENT_EXTENSIONS_STATE_DIR.")
+    verification = None
+    if args._ae_command == "mcp" and (
+        args.verify_root is not None or args.verify_manifest_sha256 is not None
+    ):
+        if args.verify_root is None or args.verify_manifest_sha256 is None:
+            return _error("Specify both pinned verification options.", help_command)
+        try:
+            from ._mcp_verification import freeze
+
+            verification = freeze(args.verify_root, args.verify_manifest_sha256)
+        except (ImportError, ValueError, OSError, RuntimeError):
+            return _error("Pinned verification not started. Check the local folder and reviewed manifest.",
+                          help_command)
     try:
         result = args.handler(args)
         if not isinstance(result, dict):
@@ -128,7 +144,8 @@ def _dispatch(argv) -> int:
         if getattr(args, "mcp_stdio", False):
             from .mcp import serve
 
-            return serve(sys.stdin.buffer, sys.stdout.buffer, result)
+            return serve(sys.stdin.buffer, sys.stdout.buffer, result,
+                         verification=verification)
         print(json.dumps(result, allow_nan=False))
         return code
     except BrokenPipeError:
