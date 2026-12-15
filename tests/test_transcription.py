@@ -79,6 +79,17 @@ class ParseTests(unittest.TestCase):
                 with self.subTest(kw=kw), self.assertRaises(asr.MediaError):
                     asr.transcribe("unused.wav", **{**options, **kw})
 
+    def test_invalid_audio_index_reads_no_pins_media_or_recognizer(self):
+        options = {"whisper_cli": "/not-to-read/whisper-cli", "cli_sha256": "0" * 64,
+                   "model": "/not-to-read/model.bin", "model_sha256": "1" * 64, "language": "en"}
+        with patch.object(asr, "_pin", side_effect=AssertionError), \
+                patch.object(asr, "inspect_media", side_effect=AssertionError), \
+                patch.object(asr, "_run_cli", side_effect=AssertionError):
+            for value in (True, False, "1", 1.0, -1, 16, 2**100):
+                with self.subTest(value=value), self.assertRaisesRegex(
+                        asr.MediaError, "global input stream index"):
+                    asr.transcribe("not-to-read.wav", audio_stream=value, **options)
+
     def test_invalid_relative_or_repository_executable(self):
         with self.assertRaises(asr.MediaError):
             asr._pin("whisper-cli", "a" * 64, executable=True)
@@ -237,6 +248,106 @@ class FixtureProcessTests(unittest.TestCase):
         report = self.execute(argv)
         self.assertEqual(report["first_sample_s"], 0.6)
         self.assertEqual(report["segments"], [{"start_s": 0.61, "end_s": 0.85}])
+
+    def _multitrack(self, *, gap=False):
+        main = self.base / "first-track.wav"
+        alternate = self.base / "alternate.wav"
+        cue = b"\x00\xe0\x00\x20" * 6000
+        for path, pcm in ((main, bytes(64000)), (alternate, cue)):
+            with wave.open(str(path), "wb") as stream:
+                stream.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                stream.writeframes(pcm)
+        video = self.base / ("gapped-tracks.mkv" if gap else "distinct-tracks.mkv")
+        command = [
+            perception._tool("ffmpeg"), "-nostdin", "-v", "error",
+            "-f", "lavfi", "-i", "color=blue:size=64x36:rate=20:duration=2",
+            "-i", str(main), "-itsoffset", "0.375", "-i", str(alternate),
+        ]
+        if gap:
+            command += ["-filter_complex", r"[2:a]asetnsamples=n=1600:p=0,"
+                        r"aselect=eq(n\,0)+eq(n\,3)[fragmented]"]
+        command += [
+            "-map", "0:v:0", "-map", "1:a:0", "-map", "[fragmented]" if gap else "2:a:0",
+            "-metadata:s:a:1", "title=NOT_A_TRANSCRIPT_FIELD", "-output_ts_offset", "5",
+            "-threads", "1", "-c:v", "ffv1", "-c:a", "pcm_s16le", str(video),
+        ]
+        subprocess.run(command, check=True, timeout=15)
+        return video, cue
+
+    def _multitrack_args(self, video, expectation, *, start="0.35", seconds="1.15"):
+        args = self.argv(expectation)
+        args[0] = str(video)
+        args[args.index("--start") + 1] = start
+        args[args.index("--seconds") + 1] = seconds
+        return args
+
+    def test_explicit_track_reuses_exact_listen_pcm_and_original_media_clock(self):
+        video, cue = self._multitrack()
+        original = subprocess.check_output([
+            perception._tool("ffmpeg"), "-nostdin", "-v", "error",
+            "-ss", "0.35", "-t", "1.15", "-i", str(video), "-map", "0:2",
+            "-f", "s16le", "pipe:1",
+        ], timeout=15)
+        self.assertEqual(original, cue)
+        forwarded = []
+        boundary = asr._run_cli
+
+        def observe_pcm(tool, model, language, work):
+            with wave.open(str(work / "sample/audio.wav"), "rb") as stream:
+                forwarded.append(stream.readframes(stream.getnframes()))
+            return boundary(tool, model, language, work)
+
+        with patch.object(asr, "_run_cli", side_effect=observe_pcm), \
+                patch.object(perception, "_run", wraps=perception._run) as decoder:
+            picked = self.execute([*self._multitrack_args(video, "expect_nonzero"), "--audio-stream", "2"])
+        self.assertEqual([call.args[0] for call in decoder.call_args_list], ["ffprobe", "ffmpeg"])
+        self.assertEqual(forwarded, [cue])
+        self.assertEqual(picked["audio_stream_index"], 2)
+        self.assertEqual(picked["first_sample_s"], 0.375)
+        self.assertEqual(picked["reference_samples"], 12000)
+        self.assertFalse(picked["reference_all_samples_zero"])
+        self.assertEqual(picked["segments"], [{"start_s": 0.385, "end_s": 0.625}])
+        self.assertNotIn("NOT_A_TRANSCRIPT_FIELD", json.dumps(picked))
+        self.assertFalse(picked["text_included"])
+
+        normal = self.execute(self._multitrack_args(video, "expect_zero"))
+        selected_default = self.execute([*self._multitrack_args(video, "expect_zero"), "--audio-stream", "1"])
+        self.assertEqual(selected_default.pop("audio_stream_index"), 1)
+        self.assertEqual(normal, selected_default)
+        self.assertEqual(normal["reference_samples"], 18400)
+        self.assertTrue(normal["reference_all_samples_zero"])
+        self.assertNotIn("audio_stream_index", normal)
+
+    def test_missing_wrong_empty_or_fragmented_track_never_invokes_recognizer(self):
+        video, _ = self._multitrack()
+        fragmented, _ = self._multitrack(gap=True)
+        cases = (
+            (video, "0", "0.35", "1.15", "not an audio stream"),
+            (video, "3", "0.35", "1.15", "not present"),
+            (video, "2", "0.05", "0.25", "no audio samples"),
+            (fragmented, "2", "0.35", "1.15", "discontinuous audio"),
+        )
+        for source, index, start, seconds, reason in cases:
+            with self.subTest(reason=reason), patch.object(asr, "_run_cli", side_effect=AssertionError):
+                args = self._multitrack_args(source, "expect_nonzero", start=start, seconds=seconds)
+                result = self.execute([*args, "--audio-stream", index])
+                self.assertEqual(result["exit_code"], 2)
+                self.assertIn(reason, result["error"])
+
+    def test_decoded_source_index_disagreement_never_invokes_recognizer(self):
+        video, _ = self._multitrack()
+
+        def mislabeled(*args, **kwargs):
+            result = perception.inspect_media(*args, **kwargs)
+            result["media"]["audio"]["index"] = 1
+            return result
+
+        with patch.object(asr, "inspect_media", side_effect=mislabeled), \
+                patch.object(asr, "_run_cli", side_effect=AssertionError):
+            args = self._multitrack_args(video, "expect_nonzero")
+            result = self.execute([*args, "--audio-stream", "2"])
+        self.assertEqual(result, {"error": "decoded audio stream did not match the requested index",
+                                  "exit_code": 2})
 
     def test_changed_weights_are_rejected_before_running(self):
         def replace_weights(*args, **kwargs):

@@ -624,6 +624,11 @@ def _compare(sources, start, seconds, deadline, *, regions=None, mask_output=Non
     return result
 
 
+def _validate_audio_stream_index(index):
+    if index is not None and (type(index) is not int or not 0 <= index < _MAX_STREAMS):
+        raise MediaError(f"--audio-stream requires a global input stream index from 0 to {_MAX_STREAMS - 1}")
+
+
 def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
                   hz=4, frames=6, output=None, regions=None, mask_output=None,
                   sampling_gaps=False, audio_stream=None, audio_streams=False) -> dict:
@@ -643,8 +648,7 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
     if audio_stream is not None:
         if mode != "listen":
             raise MediaError("only listen supports --audio-stream")
-        if type(audio_stream) is not int or not 0 <= audio_stream < _MAX_STREAMS:
-            raise MediaError("--audio-stream requires a global input stream index from 0 to 15")
+        _validate_audio_stream_index(audio_stream)
     if output is not None and mode not in ("watch", "listen"):
         raise MediaError("only watch and listen can export media")
     if not 0 <= start <= 86400 or not 0.05 <= seconds <= _MAX_SECONDS:
