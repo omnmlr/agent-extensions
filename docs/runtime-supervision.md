@@ -7,6 +7,11 @@ on takeover fence delayed results. Pause and resume change the task epoch.
 No process manager, OS login item, automatic retry service, provider access or
 remote control endpoint is installed. See [the worker walkthrough](runtime.md).
 
+When a foreground worker handles Ctrl+C, the CLI exits with 130 and returns its
+`interrupted` receipt. Check `runtime status TASK` to confirm the stored worker
+state. An abrupt termination may produce no receipt; do not assume the task
+paused or the lease was released. A later worker needs a fresh, explicit start.
+
 **Design only:** closing a terminal, logging out and rebooting are different
 events. An optional future supervisor would need a separate grant, not just a
 saved task. The grant should bind the canonical project and state directory,

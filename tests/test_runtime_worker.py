@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -324,6 +325,44 @@ class WorkerProcessTests(unittest.TestCase):
         result = self.call("worker", self.tid, "--job", "1", "--max-seconds", "1", code=1)
         self.assertEqual(result["reason"], "deadline")
         self.assertEqual(self.call("status", self.tid)["jobs"][0]["attempt"], 0)
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX child-only SIGINT")
+    def test_top_level_cli_returns_interrupted_receipt_and_exit_130(self):
+        self.call("schedule", self.tid, "--after", "60")
+        # Emulate the foreground signal disposition even if the outer test
+        # shell deliberately ignores SIGINT for background processes. Exec
+        # keeps the same child PID; no process group is signaled.
+        foreground = ("import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); "
+                      "os.execv(sys.executable, [sys.executable, *sys.argv[1:]])")
+        argv = [sys.executable, "-I", "-c", foreground, "-P", "-m", "agent_extensions",
+                "--state-dir", str(self.state), "runtime", "worker", self.tid,
+                "--job", "1", "--max-seconds", "30"]
+        with subprocess.Popen(argv, env=self.env, cwd=self.root, start_new_session=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as child:
+            try:
+                until = time.monotonic() + 10
+                while True:
+                    worker = self.call("status", self.tid)["worker"]
+                    if worker and worker["state"] == "waiting" and worker["reason"] == "scheduled":
+                        break
+                    if child.poll() is not None or time.monotonic() >= until:
+                        self.fail("disposable worker did not reach the scheduled wait")
+                child.send_signal(signal.SIGINT)
+                out, err = child.communicate(timeout=7)
+                self.assertEqual(child.returncode, 130, err)
+                self.assertEqual(err, "")
+                receipt = json.loads(out)
+                self.assertEqual((receipt["worker_state"], receipt["reason"], receipt["exit_code"]),
+                                 ("exited", "interrupted", 130))
+                status = self.call("status", self.tid)
+                self.assertEqual(status["worker"]["generation"], receipt["generation"])
+                self.assertEqual(status["worker"]["reason"], "interrupted")
+                self.assertEqual((status["jobs"][0]["state"], status["jobs"][0]["attempt"]),
+                                 ("queued", 0))
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=5)
 
     def test_real_cli_schedule_singleton_kill_and_recovery(self):
         self.call("schedule", self.tid, "--after", "60")
