@@ -366,6 +366,100 @@ class UsageTests(TempCase):
                 self.assertIsNone(report["billing_usd"])
                 self.assertNotIn("Synthetic", json.dumps(report))
 
+    def public_usage_cli(self, path, fmt, budget, *, explain=False):
+        state = self.root / "unused-state"
+        argv = [sys.executable, "-B", "-m", "agent_extensions", "--state-dir", str(state),
+                "usage", str(path), "--format", fmt, "--token-budget", str(budget)]
+        if explain:
+            argv.append("--explain-scope")
+        result = subprocess.run(
+            argv, cwd=self.root, env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=10,
+        )
+        self.assertFalse(state.exists())
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(result.returncode, json.loads(result.stdout)["exit_code"])
+        return result.stdout
+
+    def test_explain_scope_labels_three_formats_without_changing_legacy_output(self):
+        for fmt, token_scope, cost_scope in (
+            ("codex", "codex_completed_turn_usage", "not_reported"),
+            ("claude-code", "claude_code_main_agent_loop",
+             "claude_code_pipeline_estimate_may_include_restored_session_totals"),
+            ("opencode", "opencode_selected_session_finished_steps",
+             "opencode_sum_of_reported_selected_session_step_costs"),
+        ):
+            with self.subTest(fmt=fmt):
+                path = EXAMPLES / f"{fmt}.jsonl"
+                prior_report = usage(path, fmt, 44)
+                prior_stdout = json.dumps(prior_report, allow_nan=False) + "\n"
+                self.assertEqual(self.public_usage_cli(path, fmt, 44), prior_stdout)
+                detail = json.loads(self.public_usage_cli(path, fmt, 44, explain=True))
+                self.assertEqual(detail.pop("scope"), {
+                    "observed_tokens": token_scope,
+                    "budget": "retrospective_threshold_on_observed_tokens_only",
+                    "coverage": "recognized_usage_in_supplied_export",
+                    "observed_tokens_per_hour": "observed_tokens_per_elapsed_hour",
+                    "reported_cost_usd": cost_scope,
+                    "billing_usd": "unknown",
+                })
+                self.assertEqual(detail, prior_report)
+
+    def test_scope_separates_claude_main_tokens_and_potentially_restored_estimate(self):
+        rows = self.events("claude-code")
+        root = {"inputTokens": 18, "outputTokens": 9, "cacheReadInputTokens": 15,
+                "cacheCreationInputTokens": 2}
+        worker = {"inputTokens": 40, "outputTokens": 13, "cacheReadInputTokens": 10,
+                  "cacheCreationInputTokens": 3}
+        cases = [
+            ({"fixture-private-main": root, "fixture-private-worker": worker}, 110,
+             0.0003, "0.0003"),
+            ({"fixture-private-main": {key: 2 * n for key, n in root.items()},
+               "fixture-private-worker": worker}, 154, 0.0004, "0.0004"),
+        ]
+        for ledger, ledger_total, estimate, expected_estimate in cases:
+            with self.subTest(ledger_total=ledger_total):
+                self.assertEqual(sum(sum(model.values()) for model in ledger.values()), ledger_total)
+                result = dict(rows[-1], modelUsage=ledger, total_cost_usd=estimate)
+                path = self.write("\n".join(map(json.dumps, [*rows[:-1], result])))
+                raw = self.public_usage_cli(path, "claude-code", 70, explain=True)
+                report = json.loads(raw)
+                self.assertEqual(report["exit_code"], 0)
+                self.assertEqual(report["budget"], "within_observed")
+                self.assertEqual(report["observed_tokens"]["total"], 44)
+                self.assertEqual(report["reported_cost_usd"], expected_estimate)
+                self.assertIsNone(report["billing_usd"])
+                self.assertEqual(report["scope"]["observed_tokens"], "claude_code_main_agent_loop")
+                self.assertEqual(
+                    report["scope"]["reported_cost_usd"],
+                    "claude_code_pipeline_estimate_may_include_restored_session_totals",
+                )
+                self.assertNotIn("fixture-private-", raw)
+                self.assertNotIn("modelUsage", raw)
+
+    def test_scope_distinguishes_absent_cost_and_does_not_fill_in_incomplete_usage(self):
+        for fmt, partial_cost, partial_scope in (
+            ("claude-code", None, "not_reported"),
+            ("opencode", "0.00002", "opencode_sum_of_reported_selected_session_step_costs"),
+        ):
+            with self.subTest(fmt=fmt):
+                rows = self.events(fmt)[:-1]
+                path = self.write("\n".join(map(json.dumps, rows)))
+                report = json.loads(self.public_usage_cli(path, fmt, 100, explain=True))
+                self.assertEqual(report["exit_code"], 2)
+                self.assertEqual(report["budget"], "unknown")
+                self.assertEqual(report["reported_cost_usd"], partial_cost)
+                self.assertEqual(report.pop("scope")["reported_cost_usd"], partial_scope)
+                self.assertEqual(report, usage(path, fmt, 100))
+        rows = self.events("opencode")
+        del rows[-1]["part"]["cost"]
+        path = self.write("\n".join(map(json.dumps, rows)))
+        report = json.loads(self.public_usage_cli(path, "opencode", 100, explain=True))
+        self.assertEqual(report["exit_code"], 0)
+        self.assertIsNone(report["reported_cost_usd"])
+        self.assertEqual(report.pop("scope")["reported_cost_usd"], "not_reported")
+        self.assertEqual(report, usage(path, "opencode", 100))
+
     def test_codex_subsets_not_additive(self):
         events = self.events("codex")
         result = self.summary("codex", events, token_budget=43)
