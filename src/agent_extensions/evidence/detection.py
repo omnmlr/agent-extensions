@@ -221,10 +221,10 @@ def compare(left: dict, right: dict, *, planned_comparisons: int = 1) -> dict:
     }
 
 
-def _report(raw: bytes) -> dict:
+def _report_and_capture(raw: bytes) -> tuple[dict, str | None]:
     payload = strict_json(raw)
     if not isinstance(payload, dict) or payload.get("schema") != "ae.benchmark.result.v1":
-        return payload  # External graders may supply an ae.eval.v1 report directly.
+        return payload, None  # External graders may supply an ae.eval.v1 report directly.
     require(payload.keys() == {"schema", "report", "counts", "plan_pinned", "evidence_sha256",
                                "exit_code"} and type(payload["plan_pinned"]) is bool
             and matches(SHA256, payload["evidence_sha256"]), "invalid benchmark envelope")
@@ -237,12 +237,24 @@ def _report(raw: bytes) -> dict:
     expected = 2 if counts["unknown"] else 1 if counts["fail"] else 0
     require(type(payload["exit_code"]) is int and payload["exit_code"] == expected,
             "benchmark exit code contradicts trial outcomes")
-    return payload["report"]
+    # Unknown artifacts may contribute only a placeholder, not observed bytes.
+    capture = payload["evidence_sha256"] if counts["unknown"] == 0 else None
+    return payload["report"], capture
 
 
-def detect(baseline: Path, candidate: Path, *, planned_comparisons: int = 1) -> dict:
+def detect(baseline: Path, candidate: Path, *, planned_comparisons: int = 1,
+           capture_digest_relation: bool = False) -> dict:
     _threshold(planned_comparisons)  # Reject invalid budgets before reading files.
+    require(type(capture_digest_relation) is bool, "capture digest relation must be a boolean")
     raw_a, raw_b = read_file(baseline, 4 * MIB), read_file(candidate, 4 * MIB)
-    result = compare(_report(raw_a), _report(raw_b), planned_comparisons=planned_comparisons)
+    left, left_capture = _report_and_capture(raw_a)
+    right, right_capture = _report_and_capture(raw_b)
+    result = compare(left, right, planned_comparisons=planned_comparisons)
     result.update(baseline_sha256=sha256(raw_a).hexdigest(), candidate_sha256=sha256(raw_b).hexdigest())
+    if capture_digest_relation:
+        relation = "unknown"
+        if (left_capture is not None and right_capture is not None
+                and left["suite_sha256"] == right["suite_sha256"]):
+            relation = "same" if left_capture == right_capture else "different"
+        result["reported_capture_digest_relation"] = relation
     return result
