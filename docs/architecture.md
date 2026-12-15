@@ -1,7 +1,7 @@
 # Architecture and trust boundaries
 
 Agent Extensions is a Python package with two entry points into the same
-command registry: a terminal CLI and read-only MCP discovery. A host skill
+command registry: a terminal CLI and a narrow read-only MCP surface. A host skill
 describes how to invoke the CLI. It is not executable authority.
 
 ```text
@@ -10,7 +10,8 @@ Developer or authorized host
     │                                    ├─ selected files or media
     │                                    ├─ private local state
     │                                    └─ project skills, only on explicit apply
-    └─ agent-extensions mcp ─────► ae_capabilities (stdio snapshot only)
+    └─ agent-extensions mcp ─────► ae_capabilities (default)
+                                 └► ae_verify_pinned (operator opt-in snapshot)
 ```
 
 ## Where the data goes
@@ -22,7 +23,7 @@ Developer or authorized host
 | [Memory](memory.md) | A separate SQLite database stores selected notes by project label. Reviewed JSON files carry handoffs. | Import requires the reviewed digest. Imported records are excluded from ordinary recall. Confirmation does not authenticate the source or authorize actions. |
 | [Verification and observability](evidence.md) | Reads a manifest or plan and selected artifacts, or one exported usage log. Reports results without keeping a history. | Set criteria separately from outputs. A valid report does not prove the producer's identity, the truth of its inputs or a provider's intent. |
 | [Perception](perception.md) | Runs local FFmpeg tools on explicit media and can write excerpts into a new directory. | Samples can miss events. Decode only with trusted binaries; the process limits are not a sandbox. |
-| [MCP](mcp.md) | Returns a startup snapshot of commands and executable presence. | No path arguments, task access or command execution. The calling host may forward results. |
+| [MCP](mcp.md) | Returns startup command and executable presence; optional [pinned hash counts](mcp-verification.md). | No tool-call paths, task access or command execution. Operator selects the sole optional artifact folder before startup. The host may forward results. |
 
 State defaults to `~/.agent-extensions`. Select a private root with
 `AGENT_EXTENSIONS_STATE_DIR` or an overriding global `--state-dir` option.
@@ -38,9 +39,8 @@ for the actual scope of each client test.
 
 ## Extend the command registry
 
-1. Put the behavior and its tests in the module that owns it. The five
-   implementation modules cover seven product areas. A new command does
-   not need a new service.
+1. Put the behavior and its tests in the package-owned module for that area.
+   A new command does not need a new service.
 2. Register the parser in `register(subparsers)` and use
    `set_defaults(handler=...)`. A handler receives the parsed namespace
    and returns a JSON-compatible dictionary. Outside discovery, the CLI

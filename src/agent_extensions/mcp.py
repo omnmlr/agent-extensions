@@ -1,4 +1,4 @@
-"""Read-only MCP stdio server: a bounded, non-executing discovery surface."""
+"""Read-only MCP stdio server: bounded discovery and opt-in startup evidence."""
 
 import json
 import math
@@ -28,6 +28,34 @@ _TOOL = {
         "destructiveHint": False,
         "idempotentHint": True,
         "openWorldHint": False,
+    },
+}
+
+
+_VERIFY_NAME = "ae_verify_pinned"
+_VERIFY_TOOL = {
+    **_TOOL,
+    "name": _VERIFY_NAME,
+    "description": (
+        "Return counts from the operator-configured hash checks at this process's startup. "
+        "Does not run again on a call. Does not prove current files, model behavior or authorship."
+    ),
+    "outputSchema": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["schema", "observation", "verdict", "counts"],
+        "properties": {
+            "schema": {"const": "agent-extensions.mcp-verification/v1"},
+            "observation": {"const": "startup_snapshot"},
+            "verdict": {"enum": ["pass", "fail", "unknown"]},
+            "counts": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["pass", "fail", "unknown"],
+                "properties": {x: {"type": "integer", "minimum": 0, "maximum": 8}
+                               for x in ("pass", "fail", "unknown")},
+            },
+        },
     },
 }
 
@@ -84,8 +112,11 @@ def _client(value):
 class _Discovery:
     """One instance per pipe. Only the legacy handshake carries session state."""
 
-    def __init__(self, snapshot):
+    def __init__(self, snapshot, verification):
         self.snapshot = snapshot
+        # The operator's measurements are already complete; dispatch never sees
+        # their sources and cannot take a newly selected path or trigger re-reads.
+        self.verification = verification
         self.legacy = "new"
         self.tokens = 20.0
         self.updated = time.monotonic()
@@ -160,18 +191,30 @@ class _Discovery:
         elif method == "tools/list":
             if "cursor" in params:
                 return _error(-32602, "No additional pages", rid)
-            result = {"tools": [_TOOL]}
+            result = {"tools": [_TOOL] if self.verification is None else [_TOOL, _VERIFY_TOOL]}
         elif method == "tools/call":
             if not self._permit():
                 return _error(-32000, "Too many tool calls; retry later", rid)
-            if params.get("name") != _TOOL["name"] or not isinstance(params.get("arguments", {}), dict):
+            name = params.get("name")
+            arguments = params.get("arguments", {})
+            if not isinstance(arguments, dict):
                 return _error(-32602, "Unknown tool or invalid parameters", rid)
-            if params.get("arguments"):
+            if name == _VERIFY_NAME and self.verification is not None:
+                if (set(item) - {"jsonrpc", "method", "id", "params"}
+                        or set(params) - {"name", "arguments", "_meta"}
+                        or set(meta) - {_VERSION, _CAPS, _INFO, "progressToken"}):
+                    return _error(-32602, "Unexpected verification request fields", rid)
+                snapshot = self.verification
+            elif name == _TOOL["name"]:
+                snapshot = self.snapshot
+            else:
+                return _error(-32602, "Unknown tool or invalid parameters", rid)
+            if arguments:
                 result = {"content": [{"type": "text", "text": "Pass an empty object."}], "isError": True}
             else:
                 result = {
-                    "content": [{"type": "text", "text": json.dumps(self.snapshot, allow_nan=False)}],
-                    "structuredContent": self.snapshot,
+                    "content": [{"type": "text", "text": json.dumps(snapshot, allow_nan=False)}],
+                    "structuredContent": snapshot,
                     "isError": False,
                 }
         else:
@@ -185,9 +228,10 @@ class _Discovery:
         return {"jsonrpc": "2.0", "id": rid, "result": result}
 
 
-def serve(source: BinaryIO, sink: BinaryIO, snapshot: dict) -> int:
+def serve(source: BinaryIO, sink: BinaryIO, snapshot: dict,
+          *, verification: dict | None = None) -> int:
     """Process one bounded UTF-8 JSON object per line; EOF ends the server."""
-    server = _Discovery(snapshot)
+    server = _Discovery(snapshot, verification)
     while line := source.readline(MAX_LINE + 1):
         if len(line) > MAX_LINE:
             while line and not line.endswith(b"\n"):
