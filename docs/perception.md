@@ -56,6 +56,70 @@ For these four commands `native_model_analysis` and `transcription` are both
 `false`. Only [`transcribe`](perception-asr.md) invokes a local recognizer,
 using a separate result schema and withholding words by default.
 
+## Locate separate screenshot changes
+
+Use two already-rendered screenshots at the same resolution and scale. This does
+**not** launch a browser, execute HTML, capture a desktop or inspect a DOM.
+
+```sh
+agent-extensions perception compare before.png after.png --regions 32
+agent-extensions perception compare before.png after.png --regions 64 --mask-output review-mask
+```
+
+* `--regions` adds `comparison.region_map` without writing files. Choose a tile
+  edge of 32, 64, 128 or 256 pixels. One differing RGBA8 pixel marks a tile.
+  Tiles sharing an edge connect; diagonal contact alone does not. Each reported
+  box encloses the actual changes in its group, not whole tiles. Counts include
+  alpha and color differences hidden by transparency. The global count and
+  bounds **never** depend on grouping.
+* A coarse grid can fuse unrelated edits; a fine grid can split a single
+  feature. Boxes can overlap or contain unchanged pixels. The 32 groups with
+  the most differing pixels are listed first (ties by top, then left).
+  `omitted_regions` and `omitted_changed_pixels` account for the rest.
+  Never interpret an omitted box as an unchanged region or a change as proof
+  that a particular action worked. The JSON bounds may themselves reveal
+  private layout or activity. Review them before sending them elsewhere.
+* Only `--mask-output NEW_DIR` writes a file. This works with or without
+  `--regions`. The full-resolution `changes.png` is white for all changed
+  pixels and black otherwise, including changes outside the reported groups.
+  Its SHA-256 identifies the mask, **not** either input. Even a mask can reveal
+  letters and private UI shapes. Keep it local under a trusted private folder.
+  No source colors, tags, original filenames or screenshots are exported.
+  **Use the mask only if the command exits 0 and the file’s SHA-256 matches
+  `comparison.mask.sha256` returned by that invocation.** A failed command
+  can leave a partial or complete PNG, for example if storage fills or either
+  input changes during the export. A valid-looking PNG is not a success
+  receipt. Ignore any leftover and use a fresh output directory to retry.
+
+At the image limits below, the grid has fewer than 17,000 tiles. Grouping
+uses one record per occupied tile, not per changed pixel. Requesting a mask
+adds one byte per pixel (up to 16 MiB) plus PNG encoding buffers.
+These geometry limits are ceilings, not guaranteed acceptable dimensions.
+A decoder can require extra internal alignment that exceeds the pixel cap
+even if the displayed image's width times height does not.
+
+```sh
+PYTHONPATH=src python -m unittest discover -s tests -p test_perception_regions.py
+PYTHONPATH=src python benchmarks/perception_regions.py --rounds 3
+PYTHONPATH=src python benchmarks/perception_regions.py --stress --rounds 1
+```
+
+On three synthetic 1920×1080 pairs, these were **summed box areas in pixels**,
+not speedups, semantic accuracy or a real-world estimate of attention saved:
+
+| Known edits | Global box | 32 px grid | 256 px grid |
+| --- | ---: | ---: | ---: |
+| Three separated rectangles | 2,025,856 | 15,968 | 15,968 |
+| Two small changes in one coarse tile | 40,804 | 128 | 40,804 |
+| Full repaint | 2,073,600 | 2,073,600 | 2,073,600 |
+
+Linux, Python 3.12.16, FFmpeg 7.1.6: three interleaved runs per method.
+Median full repaint times including decode were 464 ms global, 449 ms with
+32 px grouping and 541 ms with grouping plus mask. Small timing differences
+are noisy. A single 8192×2048 full repaint stress run counted all 16,777,216
+changes in both modes (2.26 s global, 2.26 s grouped with mask). This stress
+test needs extra memory for fixture generation, decoding and PNG compression.
+
 ## Sampling and limits
 
 * `--start`: 0–86,400 seconds. `--seconds`: 0.05–60 seconds (default 20).

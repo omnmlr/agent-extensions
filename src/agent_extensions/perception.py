@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ._paths import has_network_path_prefix, windows_path_ok
+from ._regions import TILE_SIZES, RegionMap
 
 _SCHEMA = "agent-extensions.perception/v1"
 # Pin the demuxer instead of trusting an extension *or* allowing playlist probing.
@@ -432,14 +433,15 @@ def _pictures(source, start, seconds, selection, count, deadline, *, preview):
     return pictures
 
 
-def _png(width, height, rgba):
-    """Simple lossless RGBA encoding; do not propagate any source metadata."""
+def _png(width, height, pixels, *, grayscale=False):
+    """Lossless RGBA or 8-bit gray encoding; do not propagate any source metadata."""
     def chunk(name, payload):
         data = name + payload
         return struct.pack(">I", len(payload)) + data + struct.pack(">I", zlib.crc32(data))
 
-    scanlines = b"".join(b"\x00" + rgba[i:i + width * 4] for i in range(0, len(rgba), width * 4))
-    header = struct.pack(">2I5B", width, height, 8, 6, 0, 0, 0)
+    stride = width if grayscale else width * 4
+    scanlines = b"".join(b"\x00" + pixels[i:i + stride] for i in range(0, len(pixels), stride))
+    header = struct.pack(">2I5B", width, height, 8, 0 if grayscale else 6, 0, 0, 0)
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
             + chunk(b"IDAT", zlib.compress(scanlines, 3)) + chunk(b"IEND", b""))
 
@@ -466,7 +468,7 @@ def _export(source, start, seconds, hz, frames, destination, deadline):
         frame.update(width=w, height=h, **_write_file(destination, name, png))
 
 
-def _compare(sources, start, seconds, deadline):
+def _compare_pixels(sources, start, seconds, deadline, *, regions, include_mask):
     pictures = []
     for source in sources:
         if "video" not in source.info:
@@ -479,6 +481,10 @@ def _compare(sources, start, seconds, deadline):
     (ta, width, height, left), (tb, wb, hb, right) = pictures
     if (width, height) != (wb, hb):
         raise MediaError("compare requires equal decoded dimensions; no implicit resizing")
+    if (regions is not None or include_mask) and max(width, height) > 8192:
+        raise MediaError("excessive decoded dimensions for change mapping")
+    grid = RegionMap(regions) if regions is not None else None
+    mask = bytearray(width * height) if include_mask else None
     a, b = left.cast("I"), right.cast("I")
     changed = 0
     xmin, ymin, xmax, ymax = width, height, -1, -1
@@ -488,22 +494,52 @@ def _compare(sources, start, seconds, deadline):
             continue
         xs = [x for x, (u, v) in enumerate(zip(a[row], b[row])) if u != v]
         changed += len(xs)
+        if grid is not None:
+            grid.add_row(y, xs)
+        if mask is not None:
+            offset = y * width
+            for x in xs:
+                mask[offset + x] = 255
         xmin, xmax = min(xmin, xs[0]), max(xmax, xs[-1])
         ymin, ymax = min(ymin, y), y
-    return {
+    result = {
         "method": "decoded-rgba8", "times_s": [ta, tb], "width": width, "height": height,
         "changed_pixels": changed, "pixel_count": width * height,
         "bounds_xyxy_exclusive": [xmin, ymin, xmax + 1, ymax + 1] if changed else None,
     }
+    if grid is not None:
+        result["region_map"] = grid.report()
+    return result, mask
+
+
+def _compare(sources, start, seconds, deadline, *, regions=None, mask_output=None):
+    # Release both full-size source frames before encoding the optional mask.
+    result, mask = _compare_pixels(
+        sources, start, seconds, deadline, regions=regions, include_mask=mask_output is not None,
+    )
+    if mask is not None:
+        png = _png(result["width"], result["height"], mask, grayscale=True)
+        for source in sources:
+            source.unchanged()
+        mask_output.mkdir(mode=0o700, exist_ok=False)
+        # A file can outlive a failed write or the final source checks. The
+        # caller only receives a usable digest if all checks succeed.
+        result["mask"] = {"encoding": "png-gray8", "unchanged": 0, "changed": 255,
+                          **_write_file(mask_output, "changes.png", png)}
+    return result
 
 
 def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
-                  hz=4, frames=6, output=None) -> dict:
+                  hz=4, frames=6, output=None, regions=None, mask_output=None) -> dict:
     """Return timestamped JSON-compatible evidence. No processing runs on import."""
     if mode not in ("inspect", "watch", "listen", "compare"):
         raise MediaError("unknown perception mode")
     if (mode == "compare") != (other is not None):
         raise MediaError("only compare takes a second input")
+    if mode != "compare" and (regions is not None or mask_output is not None):
+        raise MediaError("only compare supports --regions and --mask-output")
+    if regions is not None and (type(regions) is not int or regions not in TILE_SIZES):
+        raise MediaError("--regions requires a tile size of 32, 64, 128 or 256 pixels")
     if output is not None and mode not in ("watch", "listen"):
         raise MediaError("only watch and listen can export media")
     if not 0 <= start <= 86400 or not 0.05 <= seconds <= _MAX_SECONDS:
@@ -514,9 +550,11 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
     start, seconds = round(start, 6), round(seconds, 6)
     deadline = time.monotonic() + _DEADLINE_S
     try:
-        destination = _local(output) if output is not None else None
+        target = mask_output if mode == "compare" else output
+        destination = _local(target) if target is not None else None
         if destination is not None and (destination.exists() or not destination.parent.is_dir()):
-            raise MediaError("--output must name a new directory below an existing folder")
+            option = "--mask-output" if mode == "compare" else "--output"
+            raise MediaError(f"{option} must name a new directory below an existing folder")
         source = _probe(path, deadline)
         result = {
             "schema": _SCHEMA, "mode": mode, "media": source.info,
@@ -530,7 +568,9 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
         if mode == "compare":
             second = _probe(other, deadline)
             result["other_media"] = second.info
-            result["comparison"] = _compare((source, second), start, seconds, deadline)
+            result["comparison"] = _compare(
+                (source, second), start, seconds, deadline, regions=regions, mask_output=destination,
+            )
             second.unchanged()
         if mode == "watch":
             if "video" not in source.info:
@@ -560,7 +600,8 @@ def _handle(args):
             args.media_path, mode=args.media_mode, other=getattr(args, "media_other", None),
             start=getattr(args, "start", 0.0), seconds=getattr(args, "seconds", 20.0),
             hz=getattr(args, "hz", 4), frames=getattr(args, "frames", 6),
-            output=getattr(args, "output", None),
+            output=getattr(args, "output", None), regions=getattr(args, "regions", None),
+            mask_output=getattr(args, "mask_output", None),
         )
     except MediaError as exc:
         return {"error": str(exc), "exit_code": 2}
@@ -579,7 +620,13 @@ def _commands(parser):
         p.set_defaults(handler=_handle)
         p.add_argument("media_path", metavar="FILE")
         if mode == "compare":
+            p.allow_abbrev = False
             p.add_argument("media_other", metavar="OTHER")
+            p.add_argument("--regions", type=int, choices=TILE_SIZES,
+                           help="Group changes by shared-edge tiles at this size in pixels.")
+            p.add_argument("--mask-output", metavar="NEW_DIR",
+                           help="Write a black/white change map. Trust it only with a matching "
+                                "digest returned by a successful command.")
         if mode != "inspect":
             p.add_argument("--start", type=float, default=0.0, help="Offset in seconds (0..86400).")
             p.add_argument("--seconds", type=float, default=20.0, help="Window length (0.05..60).")

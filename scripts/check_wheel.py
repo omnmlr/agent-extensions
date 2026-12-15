@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # newer files left over in build/lib; the checkout may also hold private data.
 _METADATA = ("pyproject.toml", "README.md", "LICENSE")
 _MODULES = {
-    "": "__init__ __main__ _paths _skill_templates installer mcp perception transcription",
+    "": "__init__ __main__ _paths _regions _skill_templates installer mcp perception transcription",
     "evidence": "__init__ __main__ _input benchmark detection usage verification",
     "memory": "__init__ _content _handoff _store",
     "runtime": "__init__ __main__ _checks _evidence _queue _resident _runner _store cli",
@@ -29,7 +29,7 @@ _SOURCES = tuple(
     for package, modules in _MODULES.items() for stem in modules.split()
 )
 _TESTS = (
-    "array_length evidence foundation installer mcp memory memory_cli perception runtime runtime_cli runtime_worker transcription transcription_benchmark windows_paths"
+    "array_length evidence foundation installer mcp memory memory_cli perception perception_regions runtime runtime_cli runtime_worker transcription transcription_benchmark windows_paths"
 ).split()
 _EXAMPLES = (
     "examples/resume.py", "benchmarks/transcription.py",
