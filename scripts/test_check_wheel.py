@@ -1,13 +1,19 @@
 """Regression tests for the CI packager. No provider access or user files."""
 
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
+from io import StringIO
+import json
 import os
 from pathlib import Path
 import tempfile
 import unittest
 import zipfile
 
+from unittest.mock import patch
+
 import check_wheel as ci
+import run_wheel_tests as fixtures
 
 
 class StagingChecks(unittest.TestCase):
@@ -18,7 +24,7 @@ class StagingChecks(unittest.TestCase):
         self.root, self.source, self.run = folder / "project", folder / "build", folder / "run"
         self.module = Path("agent_extensions/evidence/detection.py")
         self.wheel = folder / "example.whl"
-        for name in (*ci._METADATA, *ci._EXAMPLES):
+        for name in (*ci._METADATA, *ci._RUN_FILES):
             self.write(name, b"fixture")
         for test in ci._TESTS:
             self.write(f"tests/test_{test}.py", b"fixture")
@@ -73,3 +79,41 @@ class StagingChecks(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "non-linked"):
             ci.stage(self.root, self.source, self.run)
         self.assertFalse((self.source / "src").exists())
+
+
+class MediaQualification(unittest.TestCase):
+    @staticmethod
+    def fixture(*, skip=False):
+        def sample(self):
+            if skip:
+                self.skipTest("synthetic missing dependency")
+
+        cls = type("RealMediaTests", (unittest.TestCase,), {
+            "__module__": "test_perception", "test_sample": sample,
+        })
+        return unittest.TestSuite([cls("test_sample")])
+
+    def qualify(self, suite, *, require_media):
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = fixtures.run(suite, require_media=require_media)
+        return code, json.loads(out.getvalue()), err.getvalue()
+
+    def test_required_coverage_must_be_selected_and_pass(self):
+        code, report, _ = self.qualify(self.fixture(), require_media=True)
+        self.assertEqual((code, report["real_media_selected"], report["real_media_passed"]), (0, 1, 1))
+        for suite, count in ((self.fixture(skip=True), 1), (unittest.TestSuite(), 0)):
+            code, report, err = self.qualify(suite, require_media=True)
+            self.assertEqual((code, report["real_media_selected"], report["real_media_passed"]), (1, count, 0))
+            self.assertIn("Required media coverage incomplete", err)
+
+    def test_optional_coverage_reports_skips_without_failing(self):
+        code, report, _ = self.qualify(self.fixture(skip=True), require_media=False)
+        self.assertEqual((code, report["skipped"], report["real_media_passed"]), (0, 1, 0))
+
+    def test_required_tools_fail_before_fixture_discovery(self):
+        with patch.object(fixtures.shutil, "which", side_effect=(None, "/test/ffprobe")), \
+                patch.object(fixtures.unittest.defaultTestLoader, "discover", side_effect=AssertionError), \
+                redirect_stderr(StringIO()) as err:
+            self.assertEqual(fixtures.main(["--require-media"]), 2)
+        self.assertIn("missing from PATH: ffmpeg", err.getvalue())

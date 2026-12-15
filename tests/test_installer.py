@@ -1,18 +1,21 @@
 """Round-trip the public CLI in clean project fixtures; never run host binaries."""
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+import stat
 import subprocess
 import sys
 import tempfile
 import tomllib
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from agent_extensions import installer
+from agent_extensions import _paths, installer
 
 
 class InstallerTests(unittest.TestCase):
@@ -127,6 +130,77 @@ class InstallerTests(unittest.TestCase):
         self.cli("enable", "memory", "--agent", "codex", "--project", str(link),
                  "--apply", code=2)
         self.assertFalse(list(self.home.iterdir()))
+
+    def test_raw_project_argument_rejected_before_pathlib_or_lookup(self):
+        parser = argparse.ArgumentParser()
+        installer.register(parser.add_subparsers(required=True))
+        fake_os = mock.Mock(wraps=os)
+        fake_os.lstat.side_effect = AssertionError("Unsafe spelling reached filesystem lookup")
+        checker = mock.patch.object(_paths, "os", fake_os)
+        no_pathlib = mock.patch.object(installer, "Path", side_effect=AssertionError("Early Path"))
+        with checker, no_pathlib:
+            for system, paths in (
+                ("posix", (r"\/lab-host/share/private", "///lab-host/share/private")),
+                ("nt", (r"\/lab-host/share/private", r"\\?\C:\private", r"\\.\D:\private",
+                        r"C:\valid\NUL.txt", r"C:\valid\sub\..\private", r"C:\trailing.",
+                        r"C:drive-relative", r"\root-relative", r"C:\valid\name:stream")),
+            ):
+                fake_os.name = system
+                for raw in paths:
+                    with self.subTest(system=system, raw=raw):
+                        options = parser.parse_args(["doctor", "--project", raw])
+                        self.assertEqual(options.project, raw)
+                        result = options.handler(options)
+                        self.assertEqual(result["exit_code"], 2)
+                        self.assertNotIn(raw, json.dumps(result))
+            fake_os.lstat.assert_not_called()
+
+    def test_programmatic_windows_project_rejects_reparse_ancestor(self):
+        ordinary = SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0)
+        junction = SimpleNamespace(st_mode=stat.S_IFDIR,
+                                   st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        fake_os = mock.Mock(wraps=os)
+        fake_os.name = "nt"
+        fake_os.lstat.side_effect = [ordinary, junction]
+        project = PureWindowsPath(r"C:\junction\unreached")
+        with (mock.patch.object(_paths, "os", fake_os),
+              mock.patch.object(installer, "Path", side_effect=AssertionError("Early Path"))):
+            with self.assertRaisesRegex(installer._Conflict, "ordinary local spelling"):
+                installer._root(project)
+        self.assertEqual(fake_os.lstat.call_args_list,
+                         [mock.call(PureWindowsPath("C:/")), mock.call(project.parent)])
+
+    def test_ordinary_windows_project_path_resolves_once_after_local_checks(self):
+        info = SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0)
+        fake_os = mock.Mock(wraps=os)
+        fake_os.name = "nt"
+        fake_os.lstat.return_value = info
+        raw = r"C:\work\valid project"
+        fake_path = mock.Mock()
+        fake_path.lstat.return_value = info
+        with (mock.patch.object(_paths, "os", fake_os),
+              mock.patch.object(installer, "Path", return_value=fake_path) as constructor):
+            self.assertIs(installer._root(raw), fake_path.resolve.return_value)
+        project = PureWindowsPath(raw)
+        self.assertEqual(fake_os.lstat.call_args_list,
+                         [mock.call(PureWindowsPath("C:/")), mock.call(project.parent), mock.call(project)])
+        constructor.assert_called_once_with(raw)
+        fake_path.resolve.assert_called_once_with(strict=True)
+
+    def test_apply_checks_raw_home_before_looking_it_up(self):
+        options = argparse.Namespace(
+            install_action="enable", apply=True, project=str(self.project),
+            agent="codex", extension="memory", opencode_major=None, show_content=False,
+        )
+        # Mock all path construction after _root. The network-like string must
+        # never be passed to Path or queried, even with a valid local project.
+        with (mock.patch.object(installer, "_root", return_value=self.project),
+              mock.patch.object(installer.os.path, "expanduser", return_value=r"\/lab-host/private"),
+              mock.patch.object(installer, "Path", side_effect=AssertionError("Unsafe home used")),
+              mock.patch.object(installer, "_plan", side_effect=AssertionError("Plan reached"))):
+            result = installer._manage(options)
+        self.assertEqual(result, {"exit_code": 2, "error": "Cannot safely check the local home directory."})
+        self.assertEqual([], list(self.project.iterdir()))
 
     def test_hardlink_and_oversize_targets_are_unsafe(self):
         target = self.project / ".claude/skills/ae-memory/SKILL.md"

@@ -1,20 +1,24 @@
 """All logs and benchmark cases are synthetic. No provider traffic or real histories."""
 
 import copy
+from contextlib import redirect_stderr
 from hashlib import sha256
+from io import StringIO
 import json
 import math
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 
-from agent_extensions.evidence import _input, benchmark, detect, usage, verify
+from agent_extensions import _paths
+from agent_extensions.evidence import _input, benchmark, detect, register, usage, verify
+from agent_extensions.evidence.__main__ import Parser
 from agent_extensions.evidence.detection import _sign_test, compare
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -107,6 +111,53 @@ class FileSnapshotTests(unittest.TestCase):
                 self.stream.read.assert_called_once_with(4)
 
 
+class EvidencePathTests(unittest.TestCase):
+    def test_cli_explicit_paths_are_checked_before_normalization(self):
+        parser = Parser()
+        register(parser.add_subparsers(required=True))
+        for raw in ("///synthetic/no-access", r"\\synthetic\no-access", r"\\.\NUL"):
+            for args in (
+                ("verify", raw, "--root", "."), ("verify", "manifest", "--root", raw),
+                ("usage", raw, "--format", "codex"),
+                ("benchmark", raw, "--root", ".", "--run", "a", "--recorded-at", "2026-01-01T00:00:00Z"),
+                ("benchmark", "plan", "--root", raw, "--run", "a", "--recorded-at", "2026-01-01T00:00:00Z"),
+                ("detect", raw, "candidate"), ("detect", "baseline", raw),
+            ):
+                # Parsing-only test: no filesystem or network access.
+                with self.subTest(args=args), redirect_stderr(StringIO()) as err:
+                    with self.assertRaises(SystemExit) as error:
+                        parser.parse_args(args)
+                    self.assertEqual(error.exception.code, 2)
+                    self.assertEqual(json.loads(err.getvalue()), {
+                        "error": "Invalid arguments.", "exit_code": 2,
+                    })
+
+    def test_windows_redirected_ancestor_is_not_followed(self):
+        target, child = Path("capture"), Path("item.json")
+        directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700)
+        redirect = SimpleNamespace(
+            st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT,
+        )
+        for artifact in (False, True):
+            fake = SimpleNamespace(
+                name="nt", fsdecode=os.fsdecode, getcwd=Mock(return_value=r"C:\fixture"),
+                lstat=Mock(side_effect=[directory, redirect, AssertionError]),
+            )
+            with (
+                self.subTest(artifact=artifact),
+                patch.object(_paths, "os", fake),
+                patch.object(_input, "_read_at") as reading,
+                self.assertRaises(_input.InputError),
+            ):
+                if artifact:
+                    _input.read_file(child, 32, root=target)
+                else:
+                    _input.read_file(target, 32)
+            self.assertEqual([call.args[0] for call in fake.lstat.call_args_list],
+                             [PureWindowsPath("C:/"), PureWindowsPath(r"C:\fixture")])
+            reading.assert_not_called()
+
+
 class VerificationTests(TempCase):
     def evaluate(self, *checks):
         return verify(self.write({"schema": "ae.verify.v1", "checks": checks}), self.root)
@@ -120,6 +171,17 @@ class VerificationTests(TempCase):
                      "--pin", sha256(manifest.read_bytes()).hexdigest())
         self.assertEqual((result["exit_code"], result["verdict"]), (0, "pass"))
         self.assertEqual([c["verdict"] for c in result["checks"]], ["pass", "pass"])
+
+    def test_rejected_root_is_unknown_and_only_manifest_is_opened(self):
+        manifest = self.write({"schema": "ae.verify.v1", "checks": [self.rule()]})
+        with (
+            patch.object(_input, "windows_path_ok", side_effect=lambda path: path == manifest),
+            patch.object(_input, "_read_at", wraps=_input._read_at) as reading,
+        ):
+            result = verify(manifest, self.root)
+        self.assertEqual((result["verdict"], result["exit_code"]), ("unknown", 2))
+        self.assertEqual(result["checks"][0]["reason"], "unavailable_or_unsafe")
+        reading.assert_called_once_with(manifest, _input.MIB, None, False)
 
     def test_bad_pin_fails_before_readback(self):
         result = cli("verify", EXAMPLES / "manifest.json", "--root", self.root, "--pin", "e" * 64)
@@ -440,6 +502,16 @@ class DetectionTests(TempCase):
         self.assertEqual((summary["non_tied_tasks"], summary["minimum_non_tied_for_alpha"]), (5, 6))
         self.assertEqual(summary["p_two_sided"], 0.0625)
         self.assertEqual(summary["verdict"], "no_signal")
+
+    def test_rejected_capture_root_keeps_all_trials_unknown(self):
+        with (
+            patch.object(_input, "windows_path_ok", side_effect=lambda path: path == self.plan),
+            patch.object(_input, "_read_at", wraps=_input._read_at) as reading,
+        ):
+            result = benchmark(self.plan, self.demo / "before", "r", "2026-12-12T00:00:00Z")
+        self.assertEqual(result["counts"], {"unknown": 36, "pass": 0, "fail": 0})
+        self.assertEqual(result["exit_code"], 2)
+        reading.assert_called_once_with(self.plan, _input.MIB, None, False)
 
     def test_bad_pin_unknown_output_invalid_time(self):
         with self.assertRaises(ValueError):

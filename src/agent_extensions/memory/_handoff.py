@@ -10,6 +10,7 @@ import stat
 import tempfile
 from pathlib import Path
 
+from .._paths import is_link, windows_path_ok
 from ._content import FIELDS, MAX_BYTES, clean, has_runtime_lease_marker, note, reference, sequence
 
 SCHEMA = "agent-extensions/handoff/v1"
@@ -58,8 +59,10 @@ def _unique(pairs: list) -> dict:
 
 
 def _path(path: Path) -> Path:
+    if not windows_path_ok(path):
+        raise ValueError("Use a local .json path without filesystem redirects.")
     path = Path(path)
-    if path.suffix != ".json" or str(path).startswith(("//", "\\\\")):
+    if path.suffix != ".json":
         raise ValueError("Use a local .json path for the handoff.")
     if has_runtime_lease_marker(str(path)):
         raise ValueError("Use a local handoff path without a reserved runtime lease marker.")
@@ -71,12 +74,12 @@ def preview(path: Path) -> dict:
     path = _path(path)
     try:
         info = path.lstat()
-        if not stat.S_ISREG(info.st_mode):
+        if is_link(info) or not stat.S_ISREG(info.st_mode):
             raise ValueError("Handoff must be a regular, non-symlink file.")
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         with os.fdopen(os.open(path, flags | getattr(os, "O_BINARY", 0)), "rb") as handle:
             current = os.fstat(handle.fileno())
-            if not stat.S_ISREG(current.st_mode) or not os.path.samestat(info, current):
+            if is_link(current) or not stat.S_ISREG(current.st_mode) or not os.path.samestat(info, current):
                 raise ValueError("Handoff changed while opening.")
             data = handle.read(MAX_BYTES + 1)
     except OSError:
@@ -113,7 +116,8 @@ def _cleanup_stage(temporary: Path, original: os.stat_result | None) -> dict[str
     status = None
     try:
         current = temporary.lstat()
-        if original is None or not stat.S_ISREG(current.st_mode) or not os.path.samestat(original, current):
+        if (original is None or is_link(current) or not stat.S_ISREG(current.st_mode)
+                or not os.path.samestat(original, current)):
             status = "identity_unverified"
         else:
             temporary.unlink()
@@ -129,7 +133,8 @@ def write(path: Path, data: bytes) -> dict:
     path = _path(path)
     io_error = "Use a writable local directory with hard-link support."
     try:
-        if path.parent.is_symlink():
+        parent = path.parent.lstat()
+        if is_link(parent) or not stat.S_ISDIR(parent.st_mode):
             raise ValueError("Choose a regular handoff output directory.")
         fd, staging_name = tempfile.mkstemp(prefix=".handoff-", dir=path.parent)
     except OSError:

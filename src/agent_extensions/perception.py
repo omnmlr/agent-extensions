@@ -10,7 +10,6 @@ import json
 import math
 import os
 import re
-import shutil
 import statistics
 import struct
 import subprocess
@@ -21,6 +20,8 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+
+from ._paths import has_network_path_prefix, windows_path_ok
 
 _SCHEMA = "agent-extensions.perception/v1"
 # Pin the demuxer instead of trusting an extension *or* allowing playlist probing.
@@ -56,11 +57,24 @@ def _tool(name: str) -> str:
     # Skip implicit/current-directory lookup, including on Windows.
     program = name + (".exe" if os.name == "nt" else "")
     for item in os.get_exec_path():
+        if has_network_path_prefix(item):
+            continue
         directory = Path(item)
-        if directory.is_absolute() and directory.resolve() != Path.cwd().resolve():
-            resolved = shutil.which(str(directory / program))
-            if resolved:
-                return resolved
+        candidate = directory / program
+        if not directory.is_absolute() or not windows_path_ok(candidate):
+            continue
+        try:
+            # No PATHEXT search for a script adjacent to the requested .exe.
+            if not candidate.is_file() or not os.access(candidate, os.X_OK):
+                continue
+            current = Path.cwd()
+            if not windows_path_ok(current):
+                continue
+            here = current.resolve()
+            if directory.resolve() != here and candidate.resolve().parent != here:
+                return str(candidate)
+        except (OSError, RuntimeError):
+            continue
     raise MediaError(f"{name} not found; install FFmpeg with ffprobe on your trusted PATH")
 
 
@@ -104,14 +118,16 @@ def _run(name: str, arguments: list[str], max_output: int, deadline: float,
     return raw, messages
 
 
-def _local(path: Path) -> Path:
-    raw = str(path)
-    if raw.startswith(("//", "\\\\")) or "\x00" in raw:
-        raise MediaError("expected a local filesystem path")
+def _local(value: str | Path) -> Path:
+    # Preserve raw prefixes that pathlib might normalize before we can refuse them.
+    raw = os.fsdecode(value)
+    if not windows_path_ok(raw):
+        raise MediaError("expected a local filesystem path without symlinks or junctions")
+    path = Path(raw)
     if ":" in raw[len(path.drive):] or path.is_symlink():
         raise MediaError("URLs, streams and symlinks are not accepted")
     resolved = path.resolve()
-    if str(resolved).startswith(("//", "\\\\")):
+    if has_network_path_prefix(resolved):
         raise MediaError("network paths are not supported")
     return resolved
 
@@ -158,7 +174,7 @@ def _fingerprint(path: Path) -> tuple[int, ...]:
 
 
 def _probe(path, deadline):
-    path = _local(Path(path))
+    path = _local(path)
     demuxer = _FORMATS.get(path.suffix.lower())
     if not demuxer:
         raise MediaError("unsupported media suffix; see Perception documentation")
@@ -498,7 +514,7 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
     start, seconds = round(start, 6), round(seconds, 6)
     deadline = time.monotonic() + _DEADLINE_S
     try:
-        destination = _local(Path(output)) if output is not None else None
+        destination = _local(output) if output is not None else None
         if destination is not None and (destination.exists() or not destination.parent.is_dir()):
             raise MediaError("--output must name a new directory below an existing folder")
         source = _probe(path, deadline)
@@ -561,18 +577,21 @@ def _commands(parser):
     for mode, description in descriptions.items():
         p = modes.add_parser(mode, help=description, description=description)
         p.set_defaults(handler=_handle)
-        p.add_argument("media_path", metavar="FILE", type=Path)
+        p.add_argument("media_path", metavar="FILE")
         if mode == "compare":
-            p.add_argument("media_other", metavar="OTHER", type=Path)
+            p.add_argument("media_other", metavar="OTHER")
         if mode != "inspect":
             p.add_argument("--start", type=float, default=0.0, help="Offset in seconds (0..86400).")
             p.add_argument("--seconds", type=float, default=20.0, help="Window length (0.05..60).")
         if mode == "watch":
             p.add_argument("--hz", type=int, default=4, help="Probe buckets per second (1..8).")
             p.add_argument("--frames", type=int, default=6, help="Maximum selected frames (1..12).")
-            p.add_argument("--output", type=Path, help="New directory for timestamp-matched PNGs.")
+            p.add_argument("--output", help="New directory for timestamp-matched PNGs.")
         if mode == "listen":
-            p.add_argument("--output", type=Path, help="New directory for a 16 kHz mono WAV excerpt.")
+            p.add_argument("--output", help="New directory for a 16 kHz mono WAV excerpt.")
+
+    from .transcription import register_transcribe
+    register_transcribe(modes)
 
 
 def register(subparsers):

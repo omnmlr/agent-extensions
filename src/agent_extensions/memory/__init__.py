@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 
 from ._content import ALL_KINDS, FIELDS, KINDS, MAX_TEXT
 from ._handoff import StagingCleanupError
@@ -84,7 +83,8 @@ def register(subparsers):
     handoff = subparsers.add_parser("handoff", help="Transfer a selected task snapshot (local JSON)")
     actions = handoff.add_subparsers(required=True)
     export = command(actions, "export", "Create a new plaintext .json handoff from selected data")
-    export.add_argument("file", type=Path)
+    # Keep the supplied spelling until local path validation is complete.
+    export.add_argument("file")
     objective = export.add_mutually_exclusive_group(required=True)
     objective.add_argument("--objective")
     objective.add_argument("--objective-stdin", action="store_true")
@@ -95,8 +95,8 @@ def register(subparsers):
                             help=f"Repeat to specify {field.replace('_', ' ')}")
 
     preview = command(actions, "preview", "Read the untrusted snapshot before sharing or importing")
-    preview.add_argument("file", type=Path)
+    preview.add_argument("file")
     accept = command(actions, "import", "Store reviewed contents without executing or trusting them")
-    accept.add_argument("file", type=Path)
+    accept.add_argument("file")
     accept.add_argument("--confirm-digest", required=True, metavar="SHA256",
                         help="Exact SHA-256 from the preview you reviewed")

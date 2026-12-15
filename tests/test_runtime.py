@@ -58,6 +58,24 @@ class RuntimeTests(unittest.TestCase):
                 with self.subTest(path=path), self.assertRaisesRegex(RuntimeProblem, "local path"):
                     initialize(path, self.root)
 
+    def test_explicit_project_prefixes_rejected_without_resolving(self):
+        path = PureWindowsPath(r"\\server\share\project")
+        with patch.object(Path, "resolve", side_effect=AssertionError), patch.object(
+            Path, "mkdir", side_effect=AssertionError
+        ), patch.object(Path, "lstat", side_effect=AssertionError):
+            with self.assertRaisesRegex(RuntimeProblem, "local path"):
+                Runtime(self.state, project=path)
+            with self.assertRaisesRegex(RuntimeProblem, "local path"):
+                self.r.persist("Check", project=path)
+            with self.assertRaisesRegex(RuntimeProblem, "local path"):
+                self.r.run(self.t, project=path)
+
+    def test_unknown_home_does_not_reach_storage(self):
+        with patch.object(Path, "expanduser", side_effect=RuntimeError), patch.object(
+            Path, "mkdir", side_effect=AssertionError
+        ), self.assertRaisesRegex(RuntimeProblem, "cannot expand"):
+            initialize(self.state, self.root)
+
     def test_synthetic_reparse_directories_are_rejected(self):
         info = SimpleNamespace(
             st_mode=stat.S_IFDIR | 0o700, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT

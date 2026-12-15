@@ -1,0 +1,264 @@
+"""Exercise the wrapper, not speech quality. The subprocess is a test double."""
+
+import argparse
+from copy import deepcopy
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import wave
+
+from agent_extensions import perception, transcription as asr
+
+
+def sample():
+    return {
+        "systeminfo": "system details should not leave the adapter",
+        "params": {"model": "/private/path/to/weights"},
+        "result": {"language": "en"},
+        "transcription": [
+            {"offsets": {"from": 10, "to": 260}, "text": "fixture words",
+             "tokens": [{"text": "secret debug metadata"}]},
+        ],
+    }
+
+
+class ParseTests(unittest.TestCase):
+    def parse(self, data, text=False, **kwargs):
+        encoded = data if isinstance(data, bytes) else json.dumps(data).encode()
+        return asr._parse(encoded, language="en", origin_s=0.600063,
+                          rate=16000, samples=8000, include_text=text, **kwargs)
+
+    def test_original_timeline_and_allowlisted_fields(self):
+        output = [{"start_s": 0.610063, "end_s": 0.860063}]
+        self.assertEqual(self.parse(sample()), output)
+        self.assertEqual(self.parse(sample(), True), [{**output[0], "text": "fixture words"}])
+
+    def test_no_segments_are_not_an_assertion_of_silence(self):
+        self.assertEqual(self.parse({**sample(), "transcription": []}), [])
+
+    def test_malformed_json_and_private_or_unknown_schema(self):
+        for invalid in [b"\xff", b"[", b'{"duplicate": 0,"duplicate":1}', b"NaN", b"1e9999",
+                        [{}, {}], {}, {**sample(), "result": {"language": "fr"}},
+                        {**sample(), "transcription": [{}]}]:
+            with self.subTest(invalid=repr(invalid)[:36]), self.assertRaises(asr.MediaError):
+                self.parse(invalid)
+
+    def test_offsets_and_content_validation(self):
+        for a, b in [(True, 5), (0, False), (-1, 8), (9, 7), (0, 0), (8.0, 9),
+                     (1, 501), ("0", 20), (0, 10**22)]:
+            item = sample()
+            item["transcription"][0]["offsets"] = {"from": a, "to": b}
+            with self.subTest(a=a, b=b), self.assertRaises(asr.MediaError):
+                self.parse(item)
+        for content in [None, "", "  ", "\x1b[3m", "bidi\u202e", "\ud800", "a" * 65537]:
+            item = sample()
+            item["transcription"][0]["text"] = content
+            with self.subTest(size=len(content or "")), self.assertRaises(asr.MediaError):
+                self.parse(item)
+        item = sample()
+        item["transcription"] *= 2
+        with self.assertRaises(asr.MediaError):
+            self.parse(item)
+        item["transcription"] = [deepcopy(sample()["transcription"][0]) for _ in range(257)]
+        with self.assertRaises(asr.MediaError):
+            self.parse(item)
+
+    def test_preflight_before_launch(self):
+        with patch.object(asr.subprocess, "Popen", side_effect=AssertionError):
+            for kw in ({"start": -1}, {"seconds": 61}, {"seconds": float("nan")},
+                       {"include_text": 1}, {"language": "--help"}, {"cli_sha256": "not-pinned"}):
+                options = {"whisper_cli": "/invalid/whisper-cli", "cli_sha256": "0" * 64,
+                           "model": "/invalid/model.bin", "model_sha256": "1" * 64, "language": "en"}
+                with self.subTest(kw=kw), self.assertRaises(asr.MediaError):
+                    asr.transcribe("unused.wav", **{**options, **kw})
+
+    def test_invalid_relative_or_repository_executable(self):
+        with self.assertRaises(asr.MediaError):
+            asr._pin("whisper-cli", "a" * 64, executable=True)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".git").mkdir()
+            weights = root / "model.bin"
+            weights.write_bytes(b"fixture")
+            with patch.object(Path, "cwd", return_value=root), self.assertRaisesRegex(
+                asr.MediaError, "outside the current project"
+            ):
+                asr._pin(weights, sha256(b"fixture").hexdigest())
+
+
+_FAKE_CLI = r"""
+import json, os, sys, time, wave
+from pathlib import Path
+args = sys.argv[1:]
+assert args[:1] == ["-m"]
+assert args[2:] == ["-f", "sample/audio.wav", "-l", "en", "-t", "2",
+                    "-ng", "-np", "-oj", "-of", "result"]
+assert sys.stdin.buffer.read() == b""
+assert "DUMMY_PRIVATE_TOKEN" not in os.environ
+with wave.open(args[3], "rb") as stream:
+    assert stream.getnchannels() == 1 and stream.getframerate() == 16000
+    assert stream.getsampwidth() == 2 and stream.getnframes() > 4000
+print("raw recognizer output: do not forward", file=sys.stderr)
+mode = Path(args[1]).read_text("ascii")
+if mode == "wait":
+    time.sleep(20)
+if mode == "fail":
+    sys.exit(3)
+if mode == "malformed":
+    Path("result.json").write_text("{", "ascii")
+elif mode == "overflow":
+    Path("result.json").write_bytes(b"0" * (1024 * 1024 + 1))
+elif mode == "symlink":
+    Path("result.json").symlink_to("sample/audio.wav")
+else:
+    result = {"systeminfo": "private debug", "params": {"model": args[1]},
+              "result": {"language": "en"}, "transcription": [
+                {"offsets":{"from": 10, "to": 250}, "text": "fixture words"}
+              ] if mode == "normal" else []}
+    Path("result.json").write_text(json.dumps(result), "utf-8")
+"""
+
+
+@unittest.skipUnless(os.name == "posix" and " " not in sys.executable
+                     and shutil.which("ffprobe") and shutil.which("ffmpeg"),
+                     "integration fixture needs POSIX shebang support and FFmpeg tools")
+class FixtureProcessTests(unittest.TestCase):
+    def setUp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.base = Path(td.name)
+        here = Path.cwd().resolve()
+        root = next((d for d in (here, *here.parents) if (d / ".git").exists()), None)
+        if root is not None and self.base.resolve().is_relative_to(root):
+            self.skipTest("set TMPDIR to a trusted location outside the current Git project")
+        self.cli = self.base / "whisper-cli"
+        self.cli.write_text(f"#!{sys.executable} -I\n" + _FAKE_CLI, encoding="utf-8")
+        self.cli.chmod(0o700)
+        self.model = self.base / "pinned model.bin"
+        self.source = self.base / "private A&B.wav"
+        with wave.open(str(self.source), "wb") as stream:
+            stream.setparams((1, 2, 16000, 0, "NONE", "raw"))
+            stream.writeframes(b"\x01\x00" * 16000)
+
+    def argv(self, mode="normal"):
+        self.model.write_text(mode, encoding="ascii")
+        return [str(self.source), "--whisper-cli", str(self.cli), "--cli-sha256",
+                sha256(self.cli.read_bytes()).hexdigest(), "--model", str(self.model),
+                "--model-sha256", sha256(self.model.read_bytes()).hexdigest(),
+                "--start", "0.25", "--seconds", "0.5", "--language", "en"]
+
+    def execute(self, argv):
+        parser = argparse.ArgumentParser()
+        perception.register(parser.add_subparsers(required=True))
+        args = parser.parse_args(["perception", "transcribe", *argv])
+        with patch.object(tempfile, "tempdir", str(self.base)):
+            result = args.handler(args)
+        self.assertEqual(list(self.base.glob("ae-asr-*")), [])
+        self.assertNotIn(str(self.base), json.dumps(result))
+        return result
+
+    def test_subprocess_contract_and_default_no_transcript(self):
+        env = {**os.environ, "DUMMY_PRIVATE_TOKEN": "not-a-secret", "TMPDIR": str(self.base)}
+        for include in (False, True):
+            run = subprocess.run([
+                sys.executable, "-B", "-m", "agent_extensions.perception",
+                "transcribe", *self.argv(), *(["--include-text"] if include else []),
+            ], text=True, capture_output=True, timeout=15, env=env)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertEqual(run.stderr, "")
+            self.assertNotIn(str(self.base), run.stdout)
+            self.assertNotIn("private debug", run.stdout)
+            self.assertEqual("fixture words" in run.stdout, include)
+            report = json.loads(run.stdout)
+            self.assertEqual(report["text_included"], include)
+            self.assertEqual(report["first_sample_s"], 0.25)
+            self.assertEqual(report["segments"][0]["start_s"], 0.26)
+            self.assertEqual(report["segments"][0]["end_s"], 0.5)
+            self.assertEqual(list(self.base.glob("ae-asr-*")), [])
+
+    def test_late_audio_in_video_uses_actual_first_sample(self):
+        video = self.base / "delayed-audio.mkv"
+        subprocess.run([
+            "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+            "color=blue:size=160x90:rate=10:duration=1.2", "-itsoffset", "0.6",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=16000:duration=0.6",
+            "-map", "0:v", "-map", "1:a", "-c:v", "ffv1", "-threads", "1",
+            "-c:a", "pcm_s16le", str(video),
+        ], check=True, timeout=10)
+        argv = self.argv()
+        argv[0] = str(video)
+        argv[argv.index("--seconds") + 1] = "0.8"
+        report = self.execute(argv)
+        self.assertEqual(report["first_sample_s"], 0.6)
+        self.assertEqual(report["segments"], [{"start_s": 0.61, "end_s": 0.85}])
+
+    def test_changed_weights_are_rejected_before_running(self):
+        def replace_weights(*args, **kwargs):
+            report = perception.inspect_media(*args, **kwargs)
+            self.model.write_bytes(b"changed fixture")
+            return report
+
+        with patch.object(asr, "inspect_media", side_effect=replace_weights):
+            result = self.execute(self.argv())
+        self.assertEqual(result["exit_code"], 2)
+        self.assertIn("files changed", result["error"])
+
+    def test_symlink_and_multiple_links_rejected(self):
+        argv = self.argv()
+        linked = self.base / "link.bin"
+        argv[argv.index("--model") + 1] = str(linked)
+        linked.symlink_to(self.model)
+        with patch.object(asr.subprocess, "Popen", side_effect=AssertionError):
+            self.assertEqual(self.execute(argv)["exit_code"], 2)
+            linked.unlink()
+            linked.hardlink_to(self.model)
+            self.assertEqual(self.execute(argv)["exit_code"], 2)
+
+    def test_rejects_pin_mismatch_before_running_or_decoding(self):
+        with patch.object(asr.subprocess, "Popen", side_effect=AssertionError):
+            for option in ("--cli-sha256", "--model-sha256"):
+                argv = self.argv()
+                argv[argv.index(option) + 1] = "0" * 64
+                result = self.execute(argv)
+                self.assertEqual(result, {"exit_code": 2, "error": "local ASR SHA-256 mismatch"})
+
+    def test_failure_paths_clean_private_directory(self):
+        for case in ("malformed", "fail", "overflow", "symlink"):
+            with self.subTest(case=case):
+                result = self.execute(self.argv(case))
+                self.assertEqual(result["exit_code"], 2)
+                self.assertNotIn("raw recognizer", result["error"])
+        self.assertEqual(self.execute(self.argv("empty"))["status"], "no_segments")
+
+    def test_timeout_terminates_and_cleans(self):
+        with patch.object(asr, "_TIMEOUT", 0.1):
+            result = self.execute(self.argv("wait"))
+        self.assertEqual(result["exit_code"], 2)
+        self.assertIn("timed out", result["error"])
+
+    def test_interruption_terminates_child_and_cleans(self):
+        original = subprocess.Popen.wait
+        interrupted = []
+
+        def wait(child, *args, **kwargs):
+            if child.args[0] == str(self.cli) and not interrupted:
+                interrupted.append(child)
+                raise KeyboardInterrupt
+            return original(child, *args, **kwargs)
+
+        with patch.object(subprocess.Popen, "wait", wait):
+            result = self.execute(self.argv("wait"))
+        self.assertEqual(result["exit_code"], 2)
+        self.assertIn("cancelled", result["error"])
+        self.assertIsNotNone(interrupted[0].returncode)
+
+
+if __name__ == "__main__":
+    unittest.main()

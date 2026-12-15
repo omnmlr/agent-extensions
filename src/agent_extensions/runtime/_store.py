@@ -9,6 +9,8 @@ import stat
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from .._paths import is_link, windows_path_ok
+
 # Explicit statements: executescript() can commit a pending transaction.
 _MAX_JOBS = 256
 _APP_ID = 0x41455852  # AEXR
@@ -56,16 +58,10 @@ class LostLease(RuntimeProblem):
     """A previous claim no longer owns the job."""
 
 
-def _require_local_prefix(value):
-    # Check the spelling before mkdir, lstat or resolve, including on POSIX.
-    # Explicit Windows device namespaces are intentionally unsupported.
-    if os.fsdecode(value).replace("\\", "/").startswith("//"):
+def local_path(value):
+    if not windows_path_ok(value):
         raise RuntimeProblem("use a local path, not a network or device namespace")
-
-
-def _redirect(info):
-    attributes = getattr(info, "st_file_attributes", 0)
-    return stat.S_ISLNK(info.st_mode) or bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    return Path(value)
 
 
 def _directory(path, *, parents=False):
@@ -74,7 +70,7 @@ def _directory(path, *, parents=False):
     except FileNotFoundError:
         path.mkdir(parents=parents, mode=0o700, exist_ok=True)
         info = path.lstat()
-    if not stat.S_ISDIR(info.st_mode) or _redirect(info):
+    if not stat.S_ISDIR(info.st_mode) or is_link(info):
         raise RuntimeProblem("runtime storage must be a local directory without links")
     return info
 
@@ -84,7 +80,7 @@ def _private(info, *, folder: bool) -> None:
         ok = stat.S_ISDIR(info.st_mode)
     else:
         ok = stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-    if _redirect(info):
+    if is_link(info):
         ok = False
     if os.name == "posix":
         ok = ok and info.st_uid == os.getuid() and not info.st_mode & 0o077
@@ -94,9 +90,13 @@ def _private(info, *, folder: bool) -> None:
 
 def initialize(state_dir: Path, project: Path) -> Path:
     """Require a trusted local parent; never chmod or repair another user's files."""
-    _require_local_prefix(state_dir)
-    state_dir = Path(state_dir).expanduser()
-    _require_local_prefix(state_dir)
+    raw = local_path(state_dir)
+    try:
+        state_dir = raw.expanduser()
+    except RuntimeError as exc:
+        raise RuntimeProblem("cannot expand the state directory's home") from exc
+    if state_dir != raw:
+        local_path(state_dir)
     info = _directory(state_dir, parents=True)
     if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o022):
         raise RuntimeProblem("use a trusted, local state directory")
@@ -126,9 +126,22 @@ def initialize(state_dir: Path, project: Path) -> Path:
                 raise RuntimeProblem("unknown runtime storage schema")
             db.execute("ALTER TABLE jobs ADD COLUMN artifact_sha256 TEXT")
             db.execute(f"PRAGMA application_id = {_APP_ID}")
-            db.execute("PRAGMA user_version = 2")
-        elif version != 2 or app_id != _APP_ID:
+            version = 2
+        elif version not in (2, 3) or app_id != _APP_ID:
             raise RuntimeProblem("unsupported runtime database version; update the toolkit")
+        if version == 2:
+            db.execute(
+                """CREATE TABLE residents (
+                    task_id TEXT PRIMARY KEY REFERENCES tasks,
+                    generation INTEGER NOT NULL, nonce BLOB, job_ids TEXT NOT NULL,
+                    state TEXT NOT NULL CHECK(state IN ('waiting','working','exited')),
+                    reason TEXT NOT NULL, started REAL NOT NULL, deadline REAL NOT NULL,
+                    expires REAL, heartbeat REAL NOT NULL,
+                    CHECK((state='exited')=(nonce IS NULL)),
+                    CHECK((state='exited')=(expires IS NULL))
+                )"""
+            )
+            db.execute("PRAGMA user_version = 3")
         if db.execute(
             "SELECT 1 FROM tasks WHERE project != ? LIMIT 1", (str(project),)
         ).fetchone():

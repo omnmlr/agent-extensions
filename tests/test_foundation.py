@@ -10,10 +10,10 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from agent_extensions import __main__ as cli
-from agent_extensions import __version__
+from agent_extensions import __version__, _paths
 
 
 class CommandTests(unittest.TestCase):
@@ -111,6 +111,75 @@ class CommandTests(unittest.TestCase):
             invocation = self.invoke("--state-dir", "cli-dir", "example")
             self.assertEqual(json.loads(invocation[1]), {"location": "cli-dir"})
             self.assertEqual(self.invoke("--state-dir", "", "example")[0], 2)
+
+    def test_raw_share_and_device_state_dir_is_rejected_before_io(self):
+        handler = Mock(side_effect=AssertionError("handler must not run"))
+        self.fake(handler)
+        expansion = Mock(side_effect=AssertionError("unexpected home expansion"))
+        env = {}
+        platform = SimpleNamespace(name="nt", environ=env, path=SimpleNamespace(expanduser=expansion))
+        filesystem = SimpleNamespace(
+            name="nt", fsdecode=os.fsdecode,
+            lstat=Mock(side_effect=AssertionError("unexpected stat")),
+            getcwd=Mock(side_effect=AssertionError("unexpected cwd")),
+        )
+        with patch.object(cli, "os", platform), patch.object(_paths, "os", filesystem), \
+                patch.object(cli, "Path", side_effect=AssertionError("unexpected path coercion")):
+            for value in ("//demo.invalid/share", r"\\demo.invalid\share", "/\\demo.invalid/share",
+                          r"\/demo.invalid/share", r"\\?\C:\state", r"\\.\NUL",
+                          "C:state", r"\state", "NUL.txt", "state:stream", "state."):
+                for argv in (("--state-dir", value, "example"), ("example",)):
+                    with self.subTest(value=value, argv=argv):
+                        env["AGENT_EXTENSIONS_STATE_DIR"] = value
+                        code, out, err = self.invoke(*argv)
+                        self.assertEqual((code, out), (2, ""))
+                        self.assertEqual(json.loads(err), {
+                            "error": "Invalid state directory. Check --state-dir or AGENT_EXTENSIONS_STATE_DIR.",
+                            "help": "agent-extensions --help",
+                            "exit_code": 2,
+                        })
+                        self.assertNotIn(value, err)
+        expansion.assert_not_called()
+        filesystem.lstat.assert_not_called()
+        filesystem.getcwd.assert_not_called()
+        handler.assert_not_called()
+
+    def test_expanded_home_is_checked_before_path_creation(self):
+        handler = Mock(side_effect=AssertionError("handler must not run"))
+        self.fake(handler)
+        expansion = Mock(return_value=r"\\demo.invalid\profiles\state")
+        platform = SimpleNamespace(
+            name="nt", environ={}, path=SimpleNamespace(expanduser=expansion),
+        )
+        filesystem = SimpleNamespace(
+            name="nt", fsdecode=os.fsdecode,
+            lstat=Mock(side_effect=AssertionError("unexpected stat")),
+            getcwd=Mock(side_effect=AssertionError("unexpected cwd")),
+        )
+        with patch.object(cli, "os", platform), patch.object(_paths, "os", filesystem), \
+                patch.object(cli, "Path", side_effect=AssertionError("unexpected path coercion")):
+            for argv in (("example",), ("--state-dir", "~/other-state", "example")):
+                code, out, err = self.invoke(*argv)
+                self.assertEqual((code, out, json.loads(err)["exit_code"]), (2, "", 2))
+                self.assertNotIn("demo.invalid", err)
+        self.assertEqual(expansion.call_args_list, [call("~/.agent-extensions"), call("~/other-state")])
+        filesystem.lstat.assert_not_called()
+        filesystem.getcwd.assert_not_called()
+        handler.assert_not_called()
+
+    def test_discovery_does_not_validate_or_open_a_state_path(self):
+        self.fake(lambda _args: {})
+        with patch.object(cli, "_state_dir", side_effect=AssertionError("unexpected state lookup")):
+            self.assertEqual(self.invoke("--state-dir", "//demo.invalid/share", "capabilities")[0], 0)
+            self.assertEqual(self.invoke("--state-dir", "//demo.invalid/share", "--help")[0], 0)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX filename rules")
+    def test_state_dir_preserves_ordinary_posix_spelling(self):
+        self.fake(lambda args: {"location": str(args.state_dir)})
+        for value in ("../dir", "contains:colon", "aux.txt", "space dir", "ends-in-dot."):
+            with self.subTest(value=value):
+                code, out, err = self.invoke("--state-dir", value, "example")
+                self.assertEqual((code, json.loads(out), err), (0, {"location": value}, ""))
 
     def test_registered_handlers_may_use_command_as_a_parameter(self):
         self.fake(lambda args: {"value": args.command, "is_path": isinstance(args.state_dir, Path)})

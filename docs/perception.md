@@ -1,9 +1,10 @@
 # Perception: inspect a local recording or screenshot
 
 Find candidate scene changes, measure a sound track, or identify the exact rectangle
-that changed between two screenshots. **No model runs.** A description of what a
-person said, what a frame means or whether a task succeeded is not a measurement
-this extension produces.
+that changed between two screenshots. The four commands below run **no model**.
+They cannot say what a person said, what a frame means or whether a task succeeded.
+A separate [experimental speech adapter](perception-asr.md) requires explicit
+user-provided whisper.cpp binaries, weights and trusted hashes.
 
 Use a trusted, current installation of **FFmpeg and ffprobe** on your PATH. These
 programs are optional for the toolkit and required for the media commands. The
@@ -50,9 +51,10 @@ gap splits the level windows and prevents WAV export, even if the two packets
 would fit in one half-second block. More than 64 runs fails closed. This cannot
 certify gap-free source packets: smaller gaps and decoder-side concealment may
 be invisible.
-`native_model_analysis` and `transcription` are both `false`. If a user chooses
-to run their own offline speech recognizer, record the recognizer, model,
-timestamp offset and uncertainty separately.
+
+For these four commands `native_model_analysis` and `transcription` are both
+`false`. Only [`transcribe`](perception-asr.md) invokes a local recognizer,
+using a separate result schema and withholding words by default.
 
 ## Sampling and limits
 
@@ -158,7 +160,7 @@ limits, real-world accuracy, token savings or native model analysis.
   Our RGB heuristic trades that breadth for bounded sampling and no OpenCV
   dependency. No parity claim.
 * [whisper.cpp](https://github.com/ggml-org/whisper.cpp/blob/c331e9ca30b539cb5104150cabd654b6d6cd011c/README.md)
-  (MIT) documents 16 kHz mono WAV input. Only that reference format was
-  exercised here; recognizer binaries and weights are not included or invoked.
+  (MIT) documents 16 kHz mono WAV input. The separate adapter was tested with
+  a process fixture, not real weights. Neither CLI nor weights are bundled.
 
 No source from these projects or FFmpeg binaries is bundled.
