@@ -38,13 +38,20 @@ and never removes them.
 
 No host login, provider key or model request is needed for these checks.
 The Ubuntu 24.04 / Python 3.12 CI cell installs FFmpeg from Ubuntu's signed
-archive and requires every real-media fixture to pass. Reproduce the installed
-check locally with trusted FFmpeg and ffprobe on PATH and
-`python -I scripts/check_wheel.py --require-media`. Other cells run media
-fixtures only if both tools are already available. The final test summary lists
-real-media selections and passes separately. These tests use synthetic files,
-not provider models or native agent clients. Some tests require
-platform-specific file operations. Include skip reasons and list only
+archive and requires every real-media fixture to pass. It also requires
+the separate FFmpeg and fixture recognizer process tests and two matching
+wheel builds. Reproduce the same check in a Linux environment with trusted
+FFmpeg and ffprobe on PATH and a private `TMPDIR` outside the checkout:
+
+```sh
+python -I scripts/check_wheel.py --require-media --require-asr-process --require-repeatable
+```
+
+Other cells can run the optional media and speech-process fixtures if their
+dependencies and platform-specific prerequisites are available. The test
+summary lists video/audio media and speech-process coverage separately.
+These automated checks use synthetic files, not provider models or native
+agent clients. Include skip reasons and list only
 the operating systems, Python versions and clients you actually tried.
 Host probes and benchmark scripts are separate, opt-in checks.
 

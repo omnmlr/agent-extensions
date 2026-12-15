@@ -65,7 +65,19 @@ network index access. It stages explicit first-party inputs in separate
 directories, sets a fixed archive timestamp, and checks the complete wheel
 digest as well as every importable byte. Only then does it install the first
 wheel into a new environment for detached tests. Add `--require-media` when
-trusted FFmpeg and ffprobe binaries are available.
+trusted FFmpeg and ffprobe binaries are available. Ubuntu/Python 3.12 CI also
+uses `--require-asr-process` to independently require the real-FFmpeg tests
+that exercise the fixture recognizer process. Both gates fail when their
+group is absent or a selected test does not pass. The ASR gate tests the local
+process contract, not recognition accuracy, real model weights or native
+host availability. For an equivalent local run, use a trusted scratch
+location outside Git for `TMPDIR`.
+
+On POSIX, the repeatable check uses an owned private staging directory and
+sets only the copied build input files to mode 0644. Only the two wheel-build
+subprocesses get a fixed umask of 022; the checkout, caller, detached fixtures,
+installation and tests retain their original permissions or defaults. On
+Windows the check does not change permissions or set a POSIX umask.
 
 This checks repeatability with matching source, Python, build backend and
 environment. It does not assert identical archives across operating systems,

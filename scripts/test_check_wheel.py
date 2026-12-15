@@ -6,6 +6,8 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import stat
+from subprocess import CompletedProcess
 import tempfile
 import unittest
 import zipfile
@@ -81,6 +83,72 @@ class StagingChecks(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "identical archives"):
             ci.require_same_archive(self.wheel.name, first, self.wheel.name, second)
 
+    @unittest.skipUnless(os.name == "posix", "POSIX permission modes")
+    def test_repeatable_modes_only_touch_copied_build_inputs(self):
+        inputs = (*map(Path, ci._METADATA), *("src" / module for module in ci._SOURCES))
+        for relative in inputs:
+            (self.root / relative).chmod(0o640)
+        second = self.source.parent / "second"
+
+        with patch.object(Path, "chmod", autospec=True, side_effect=Path.chmod) as chmod:
+            ci.stage(self.root, self.source, self.run, normalize_modes=True)
+            ci.stage_source(self.source, second, normalize_modes=True)
+
+        self.assertCountEqual(
+            [(call.args[0], call.args[1]) for call in chmod.call_args_list],
+            [(stage / relative, 0o644) for stage in (self.source, second) for relative in inputs],
+        )
+        for relative in inputs:
+            self.assertEqual(stat.S_IMODE((self.root / relative).stat().st_mode), 0o640)
+            for stage in (self.source, second):
+                self.assertEqual(stat.S_IMODE((stage / relative).stat().st_mode), 0o644)
+                self.assertEqual((stage / relative).read_bytes(), (self.root / relative).read_bytes())
+        for stage in (self.source, second):
+            self.assertEqual(stat.S_IMODE(stage.stat().st_mode), 0o700)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX permission modes")
+    def test_repeatable_stage_refuses_accessible_stage_parent(self):
+        public = self.source.parent / "not-private"
+        public.mkdir()
+        public.chmod(0o755)
+        with self.assertRaisesRegex(RuntimeError, "owned private parent"):
+            ci.stage_source(self.root, public / "build", normalize_modes=True)
+        self.assertFalse((public / "build").exists())
+
+    def test_only_repeatable_wheel_builds_get_process_overrides(self):
+        for repeat in (False, True):
+            with self.subTest(repeat=repeat):
+                target = self.source.parent / f"actual-{repeat}"
+                target.mkdir(mode=0o700)
+                observed = []
+
+                def run(args, **options):
+                    is_wheel = "wheel" in args
+                    observed.append((is_wheel, options["env"]["SOURCE_DATE_EPOCH"], options.get("umask")))
+                    if is_wheel:
+                        dist = args[args.index("--wheel-dir") + 1]
+                        dist.mkdir()
+                        with zipfile.ZipFile(dist / "test.whl", "w") as zipfile_:
+                            for module in ci._SOURCES:
+                                zipfile_.writestr(module.as_posix(), (args[-1] / "src" / module).read_bytes())
+                    stdout = None
+                    if "capabilities" in args:
+                        stdout = json.dumps({"modules": {
+                            name: [] for name in ("installer", "perception", "runtime", "memory", "evidence")
+                        }}).encode()
+                    return CompletedProcess(args, 0, stdout=stdout)
+
+                with patch.object(ci, "ROOT", self.root), patch.object(ci.subprocess, "run", run), \
+                        patch.dict(os.environ, SOURCE_DATE_EPOCH="1700000240"), redirect_stdout(StringIO()):
+                    self.assertEqual(ci.check(target, require_repeatable=repeat), 0)
+                    self.assertEqual(os.environ["SOURCE_DATE_EPOCH"], "1700000240")
+                expected_override = 0o022 if repeat and os.name == "posix" else None
+                self.assertEqual(
+                    [row for row in observed if row[0]],
+                    [(True, "1700000000" if repeat else "1700000240", expected_override)] * (2 if repeat else 1),
+                )
+                self.assertEqual([row for row in observed if not row[0]], [(False, "1700000240", None)] * 7)
+
     def test_linked_source_directory_is_refused_before_copy(self):
         moved = self.root / "copy"
         original = self.root / "src"
@@ -106,10 +174,10 @@ class MediaQualification(unittest.TestCase):
         })
         return unittest.TestSuite([cls("test_sample")])
 
-    def qualify(self, suite, *, require_media):
+    def qualify(self, suite, *, require_media=False, require_asr_process=False):
         out, err = StringIO(), StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            code = fixtures.run(suite, require_media=require_media)
+            code = fixtures.run(suite, require_media=require_media, require_asr_process=require_asr_process)
         return code, json.loads(out.getvalue()), err.getvalue()
 
     def test_required_coverage_must_be_selected_and_pass(self):
@@ -130,3 +198,69 @@ class MediaQualification(unittest.TestCase):
                 redirect_stderr(StringIO()) as err:
             self.assertEqual(fixtures.main(["--require-media"]), 2)
         self.assertIn("missing from PATH: ffmpeg", err.getvalue())
+
+
+    @staticmethod
+    def asr_fixture(*, outcome="pass", fixture_class="FixtureProcessTests"):
+        def sample(self):
+            if outcome == "skip":
+                self.skipTest("synthetic unsupported scratch directory")
+            if outcome == "error":
+                raise OSError("synthetic process startup failure")
+
+        cls = type(fixture_class, (unittest.TestCase,), {
+            "__module__": "test_transcription", "test_sample": sample,
+        })
+        return unittest.TestSuite([cls("test_sample")])
+
+    def test_asr_process_counts_are_separate_from_real_media(self):
+        code, report, _ = self.qualify(unittest.TestSuite([
+            self.fixture(), self.asr_fixture(), self.asr_fixture(fixture_class="ParseTests"),
+        ]), require_media=True, require_asr_process=True)
+        self.assertEqual((code, report["tests_run"]), (0, 3))
+        self.assertEqual((report["real_media_required"], report["real_media_selected"],
+                          report["real_media_passed"]), (True, 1, 1))
+        self.assertEqual((report["asr_process_required"], report["asr_process_selected"],
+                          report["asr_process_passed"]), (True, 1, 1))
+
+    def test_required_asr_process_rejects_absence_skip_and_error(self):
+        for suite, selected, skipped, errors in (
+            (self.asr_fixture(fixture_class="FixtureProcessTestsOther"), 0, 0, 0),
+            (self.asr_fixture(outcome="skip"), 1, 1, 0),
+            (self.asr_fixture(outcome="error"), 1, 0, 1),
+        ):
+            with self.subTest(selected=selected, skipped=skipped, errors=errors):
+                code, report, err = self.qualify(unittest.TestSuite([self.fixture(), suite]),
+                                                 require_media=True, require_asr_process=True)
+                self.assertEqual((code, report["asr_process_selected"], report["asr_process_passed"]),
+                                 (1, selected, 0))
+                self.assertEqual((report["real_media_passed"], report["skipped"], report["errors"]),
+                                 (1, skipped, errors))
+                self.assertIn("Required ASR process coverage incomplete", err)
+                self.assertNotIn("Required media coverage incomplete", err)
+
+    def test_optional_asr_process_skip_does_not_fail_real_media(self):
+        code, report, _ = self.qualify(unittest.TestSuite([
+            self.fixture(), self.asr_fixture(outcome="skip"),
+        ]), require_media=True)
+        self.assertEqual((code, report["real_media_passed"], report["skipped"]), (0, 1, 1))
+        self.assertEqual((report["asr_process_required"], report["asr_process_selected"],
+                          report["asr_process_passed"]), (False, 1, 0))
+
+    def test_asr_process_can_be_required_without_real_media(self):
+        with patch.object(fixtures.shutil, "which", return_value="/test/media"), \
+                patch.object(fixtures.unittest.defaultTestLoader, "discover",
+                             return_value=self.asr_fixture()), \
+                redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()):
+            self.assertEqual(fixtures.main(["--require-asr-process"]), 0)
+        report = json.loads(out.getvalue())
+        self.assertEqual((report["asr_process_required"], report["asr_process_passed"],
+                          report["real_media_required"], report["real_media_selected"]),
+                         (True, 1, False, 0))
+
+    def test_asr_process_requires_tools_before_fixture_discovery(self):
+        with patch.object(fixtures.shutil, "which", side_effect=("/test/ffmpeg", None)), \
+                patch.object(fixtures.unittest.defaultTestLoader, "discover", side_effect=AssertionError), \
+                redirect_stderr(StringIO()) as err:
+            self.assertEqual(fixtures.main(["--require-asr-process"]), 2)
+        self.assertIn("missing from PATH: ffprobe", err.getvalue())
