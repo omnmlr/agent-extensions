@@ -39,6 +39,32 @@ arguments. Never submit secrets. Arguments can appear in process lists and histo
 - `agent-extensions forget RECORD_ID --project demo` removes one local or imported
   record by exact ID. It never modifies a handoff file.
 
+## Preview a query match in a clipped note
+
+```sh
+agent-extensions recall "queue checkpoint" --project demo --max-chars 160 --excerpt
+agent-extensions recall --project demo --id RECORD_ID --max-chars 2048
+```
+
+Opt in with a query. A clipped note shows a verbatim slice around the first
+contiguous, case-insensitive body match, preferring a nearby line start.
+Its `excerpt` reports zero-based `start`, exclusive `end_exclusive`, and
+`source_chars` in Unicode codepoints of the **stored, normalized** body, not
+byte or grapheme indices. It stays `truncated`. If the query only matches
+tags or separated terms, or the match cannot fit, the same record has an
+empty body and an explanation under `excerpt.status`; `[0, 0)` is an empty
+range, not a match. Complete records, order, and page boundaries are
+unchanged; `shown_chars` counts only displayed bodies.
+
+An excerpt can omit qualifications or contradictory context. Return to the
+full record before relying on it: copy its ID, remove the query and
+`--excerpt`, and use the second command. For a known imported record add
+`--handoff DIGEST` from that record. A 2,048-character budget fits any full
+stored note allowed by the current format; an older withheld note remains
+withheld. Repeated mentions, tag matches and separated terms can still
+miss the decision. This is literal preview, not summary, context recovery
+or downstream answer quality.
+
 ## Move a task from one agent to another
 
 For a reviewer who needs only a few fields, use a [reviewed handoff brief](handoff-brief.md)

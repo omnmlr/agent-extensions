@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .._paths import is_link, windows_path_ok
 from . import _handoff
-from ._content import ALL_KINDS, checked_id, clean, has_runtime_lease_marker, label, note, sequence
+from ._content import ALL_KINDS, MAX_TEXT, checked_id, clean, has_runtime_lease_marker, label, note, sequence
 
 _APP_ID = 0x4145584D  # AEXM; identifies the storage format, not an owner.
 _SCHEMA = """
@@ -90,6 +90,52 @@ def _rank(query: str):
         return 2 if all(word in body or word in labels for word in words) else 0
 
     return rank
+
+
+_EXCERPT_WARNING = (
+    "An excerpt can omit qualifiers or contrary context. "
+    "Retrieve the full note by ID before relying on it."
+)
+
+
+def _excerpt(text: str, phrase: str, budget: int) -> tuple[str, dict]:
+    """Local verbatim preview of the first contiguous casefolded query match."""
+    source_chars = len(text)
+
+    def result(status, start=0, end=0):
+        return text[start:end], {
+            "status": status, "basis": "stored_unicode_codepoints",
+            "start": start, "end_exclusive": end, "source_chars": source_chars,
+        }
+
+    if source_chars > MAX_TEXT:
+        return result("source_outside_excerpt_limit")
+    left_folded = text.casefold().find(phrase) if phrase else -1
+    if left_folded < 0:
+        return result("no_contiguous_body_match")
+    right_folded = left_folded + len(phrase)
+
+    # Casefold can expand a character (e.g. ß → ss); locate the original
+    # codepoints so the slice and reported offsets agree with stored text.
+    folded_end = left = 0
+    for index, char in enumerate(text):
+        folded_end += len(char.casefold())
+        if folded_end <= left_folded:
+            left = index + 1
+        if folded_end >= right_folded:
+            right = index + 1
+            break
+    else:
+        return result("no_contiguous_body_match")
+    if right - left > budget:
+        return result("match_wider_than_budget")
+
+    start = max(0, left - min(budget // 4, budget - (right - left)))
+    nearby_line = text.rfind("\n", start, left)
+    if nearby_line >= start:
+        start = nearby_line + 1
+    start = min(start, source_chars - budget)
+    return result("query_matched", start, start + budget)
 
 
 class Memory:
@@ -177,7 +223,9 @@ class Memory:
     def recall(self, query: str = "", *, limit: int = 8, max_chars: int = 3000,
                offset: int = 0, kind: str | None = None, tag: str | None = None,
                record_id: str | None = None, include_imported: bool = False,
-               handoff: str | None = None) -> dict:
+               handoff: str | None = None, excerpt: bool = False) -> dict:
+        if type(excerpt) is not bool or (excerpt and query == ""):
+            raise ValueError("--excerpt requires a nonblank query.")
         if type(limit) is not int or not 1 <= limit <= 50:
             raise ValueError("Use a limit of 1 to 50 records.")
         if type(max_chars) is not int or not 1 <= max_chars <= 16384:
@@ -186,6 +234,7 @@ class Memory:
             raise ValueError("Invalid recall offset.")
         if query != "":
             query = clean(query, 256)
+        excerpt_phrase = query.casefold() if excerpt else ""
         clauses = ["project = ?"]
         params = [self.project]
         if handoff is not None:
@@ -229,21 +278,33 @@ class Memory:
             # Never split a later record; offer the next page instead.
             if records and len(text) > available:
                 break
+            allocated = min(len(text), available)
+            truncated = len(text) > allocated
+            preview, location = (text[:allocated], None)
+            if excerpt and truncated:
+                preview, location = _excerpt(text, excerpt_phrase, allocated)
             record = {
-                "id": row["id"], "kind": row["kind"], "text": text[:available],
+                "id": row["id"], "kind": row["kind"], "text": preview,
                 "tags": [] if withheld else json.loads(row["tags"]), "created": row["created"],
-                "truncated": len(text) > available, "origin": "local",
+                "truncated": truncated, "origin": "local",
             }
+            if location is not None:
+                record["excerpt"] = location
             if withheld:
                 record["withheld"] = True
             if row["source"] != "local":
                 record.update(origin="imported", handoff=row["source"],
                               position=row["position"], field=row["field"])
             records.append(record)
-            available -= len(record["text"])
-        return {"records": records, "shown_chars": max_chars - available,
-                "next_offset": offset + len(records) if len(records) < len(rows) else None,
-                "warning": _handoff.WARNING}
+            # Reserve the same prefix budget even if an opt-in preview is
+            # ineligible. It must not pull extra records into this page.
+            available -= allocated
+        result = {"records": records, "shown_chars": sum(len(row["text"]) for row in records),
+                  "next_offset": offset + len(records) if len(records) < len(rows) else None,
+                  "warning": _handoff.WARNING}
+        if any("excerpt" in row for row in records):
+            result["excerpt_warning"] = _EXCERPT_WARNING
+        return result
 
     def forget(self, record_id: str) -> dict:
         record_id = checked_id(record_id)

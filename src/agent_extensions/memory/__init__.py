@@ -27,7 +27,7 @@ def _handle(args) -> dict:
         return memory.recall(
             args.query, limit=args.limit, max_chars=args.max_chars, offset=args.offset,
             kind=args.kind, tag=args.tag, record_id=args.id,
-            include_imported=args.include_imported, handoff=args.handoff,
+            include_imported=args.include_imported, handoff=args.handoff, excerpt=args.excerpt,
         )
     if action == "forget":
         if args.handoff is not None:
@@ -71,6 +71,9 @@ def register(subparsers):
     recall.add_argument("--limit", type=int, default=8)
     recall.add_argument("--offset", type=int, default=0)
     recall.add_argument("--max-chars", type=int, default=3000, help="Budget for note bodies")
+    recall.add_argument("--excerpt", action="store_true",
+                        help="For a clipped note, show a query-near verbatim preview or just its ID; "
+                             "requires a query.")
     source = recall.add_mutually_exclusive_group()
     source.add_argument("--include-imported", action="store_true", help="Include reviewed imports")
     source.add_argument("--handoff", metavar="SHA256", help="Only records from this handoff")

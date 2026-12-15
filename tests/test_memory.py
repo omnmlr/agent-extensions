@@ -123,6 +123,88 @@ class MemoryTests(unittest.TestCase):
             with self.subTest(args=args), self.assertRaises(ValueError):
                 self.a.recall(**args)
 
+    def test_query_excerpt_is_exact_stored_unicode_slice_at_nearby_line(self):
+        body = ("A cafe\u0301 note with architecture context 🧪. " * 5
+                + "\r\nRule: STRAßE replay waits for the existing checkpoint."
+                + " Conditions on this synthetic record are not a real deployment." * 2)
+        item = self.a.remember(body, "decision")
+        read_before = self.a.path.read_bytes()
+        base = self.a.recall("strasse replay", max_chars=64)
+        result = self.a.recall("strasse replay", max_chars=64, excerpt=True)
+        full = self.a.recall(record_id=item["id"])["records"][0]["text"]
+        read_after = self.a.path.read_bytes()
+        self.assertEqual(read_before, read_after)
+        self.assertNotIn("excerpt_warning", base)
+        self.assertEqual(base["records"][0]["text"], full[:64])
+        record = result["records"][0]
+        self.assertEqual(record["id"], item["id"])
+        self.assertIs(record["truncated"], True)
+        self.assertEqual(result["shown_chars"], 64)
+        info = record["excerpt"]
+        start = full.index("Rule:")
+        self.assertEqual(info, {
+            "status": "query_matched", "basis": "stored_unicode_codepoints",
+            "start": start, "end_exclusive": start + 64, "source_chars": len(full),
+        })
+        self.assertEqual(record["text"], full[start:start + 64])
+        self.assertIn("STRAßE replay", record["text"])
+        self.assertIn("café", full)
+        self.assertIn("omit qualifiers", result["excerpt_warning"])
+        self.assertIn("full note by ID", result["excerpt_warning"])
+
+    def test_excerpt_metadata_only_does_not_fill_the_page_with_extra_records(self):
+        second = self.a.remember("Short current status.", tags=["checkpoint"])
+        first = self.a.remember("Long context from a synthetic run. " * 8, tags=["checkpoint"])
+        query = "checkpoint"
+        normal = self.a.recall(query, max_chars=32)
+        preview = self.a.recall(query, max_chars=32, excerpt=True)
+        self.assertEqual([r["id"] for r in preview["records"]], [first["id"]])
+        self.assertEqual(preview["next_offset"], normal["next_offset"])
+        self.assertEqual(preview["next_offset"], 1)
+        self.assertEqual(preview["shown_chars"], 0)
+        record = preview["records"][0]
+        self.assertEqual(record["text"], "")
+        self.assertTrue(record["truncated"])
+        self.assertEqual(record["excerpt"]["status"], "no_contiguous_body_match")
+        self.assertEqual((record["excerpt"]["start"], record["excerpt"]["end_exclusive"]), (0, 0))
+        rest = self.a.recall(query, offset=preview["next_offset"], max_chars=32, excerpt=True)
+        self.assertEqual(rest, self.a.recall(query, offset=1, max_chars=32))
+        self.assertEqual(rest["records"][0]["id"], second["id"])
+
+    def test_excerpt_uncertain_matches_are_metadata_only(self):
+        item = self.a.remember("A short checkpoint transition waits for the file fence.")
+        for query, expected in (
+            ("checkpoint fence", "no_contiguous_body_match"),
+            ("checkpoint transition", "match_wider_than_budget"),
+        ):
+            with self.subTest(query=query):
+                result = self.a.recall(query, max_chars=5, excerpt=True)
+                self.assertEqual(result["shown_chars"], 0)
+                self.assertEqual(len(result["records"]), 1)
+                record = result["records"][0]
+                self.assertEqual(record["id"], item["id"])
+                self.assertEqual(record["text"], "")
+                self.assertEqual(record["excerpt"]["status"], expected)
+                self.assertEqual((record["excerpt"]["start"],
+                                  record["excerpt"]["end_exclusive"]), (0, 0))
+
+        for query, opt in (("", True), (" ", True), ("checkpoint fence", "true")):
+            with self.subTest(query=query, opt=opt), self.assertRaises(ValueError):
+                self.a.recall(query, excerpt=opt)
+
+    def test_excerpt_away_from_qualifier_is_not_claimed_complete(self):
+        qualifier = "Only apply after two independent receipt checks."
+        directive = "Queue checkpoint: preserve the previous record."
+        full_body = qualifier + " Intermediate work. " * 20 + "\n" + directive
+        item = self.a.remember(full_body)
+        report = self.a.recall("Queue checkpoint", max_chars=60, excerpt=True)
+        preview = report["records"][0]
+        self.assertIn(directive, preview["text"])
+        self.assertNotIn(qualifier, preview["text"])
+        self.assertTrue(preview["truncated"])
+        self.assertIn("before relying", report["excerpt_warning"])
+        self.assertEqual(self.a.recall(record_id=item["id"])["records"][0]["text"], full_body)
+
     def test_sensitive_values_rejected_without_echo(self):
         samples = (
             "password=fixture", "example_API_KEY : abcdefgh", "Bearer abcdefghi",
