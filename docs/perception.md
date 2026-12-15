@@ -120,6 +120,31 @@ are noisy. A single 8192×2048 full repaint stress run counted all 16,777,216
 changes in both modes (2.26 s global, 2.26 s grouped with mask). This stress
 test needs extra memory for fixture generation, decoding and PNG compression.
 
+## Select a recorded audio track (optional)
+
+    agent-extensions perception inspect recording.mkv --audio-streams
+    agent-extensions perception listen recording.mkv --audio-stream 2 --start 2 --seconds 4
+
+A recording can contain separate audio streams, for example an isolated microphone
+and a system-audio track. The opt-in inspector lists global input-stream indices
+(0–15), codecs, source sample rates and channel counts, not titles, language tags
+or other metadata. An unknown rate/count is null; within_signal_limits checks only
+the tool's rate and channel caps and is not a decode guarantee. The inventory can
+list unsupported audio tracks, including the first one. In that case there is no
+default media.audio descriptor and no automatic fallback; demux and video limits
+still apply to the entire inspection. To listen to a specific track, explicitly
+select an audio index **in that file**. A missing or non-audio index fails instead
+of falling back. Neither option chooses a channel or mixes tracks. Watch,
+transcribe and the default selection without these options are unchanged.
+
+The resulting media.audio object identifies the chosen source stream; the signal
+and optional WAV are still mono resampled reference PCM. The first decoded sample
+can be later than the requested start and is timed relative to media start, not
+to the start of the chosen track. Keep the source stable between calls; an index
+reported for an earlier file or container layout does not authenticate a track.
+Digital zero in a selected reference cannot tell you whether another track had
+audio, whether original channels canceled during downmix, or whether anyone spoke.
+
 ## Read timestamp gaps (optional)
 
     agent-extensions perception watch recording.mp4 --start 2 --seconds 4 --sampling-gaps
