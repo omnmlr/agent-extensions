@@ -192,6 +192,10 @@ model turn, authorization, agent task success or an installed user account.
 | Codex 0.172.0-alpha.2 | [App server](https://developers.openai.com/codex/app-server/) found seven enabled repo skills and listed `ae_capabilities` from disposable `CODEX_HOME`. | Behavioral enforcement of implicit invocation policy; trusted-project MCP launch. An untrusted project alone did not load its server. |
 | OpenCode 2.5.1 | [API](https://opencode.ai/docs/build/api/) returned the seven IDs with `autoinvoke: false` and connected MCP after startup. | Policies outside the isolated project and actual model use. |
 
+A separate [hosted Windows isolation fixture](research/windows-native-preflight.md)
+compiled but could not qualify an isolated stdio process. It did not run any
+of these clients and does not change their native-platform evidence.
+
 A separate legacy Linux check found that OpenCode 1.19.6 could connect
 through the v1 MCP snippet. It is not a v1 skill-policy qualification.
 
