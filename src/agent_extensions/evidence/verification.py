@@ -109,8 +109,12 @@ def _artifact_receipt(hashes: dict[str, str], expected: int, not_found: int) -> 
             "unavailable": expected - observed - not_found}
 
 
-def verify(manifest: Path, root: Path, pin: str | None = None, *, evidence_digest: bool = False) -> dict:
+def verify(manifest: Path, root: Path, pin: str | None = None, *, evidence_digest: bool = False,
+           expect_evidence_sha256: str | None = None) -> dict:
     """No commands, remote operations, directory traversal or other executable checks."""
+    if expect_evidence_sha256 is not None:
+        require(matches(SHA256, expect_evidence_sha256), "expected lowercase SHA-256 for the artifact snapshot")
+        require(matches(SHA256, pin), "expected evidence requires a valid manifest --pin")
     raw = read_file(manifest, MIB)
     digest = sha256(raw).hexdigest()
     if pin is not None:
@@ -127,7 +131,7 @@ def verify(manifest: Path, root: Path, pin: str | None = None, *, evidence_diges
     require(len({item["id"] for item in checks}) == len(checks), "duplicate check id")
 
     results = {}
-    hashes = {} if evidence_digest else None
+    hashes = {} if evidence_digest or expect_evidence_sha256 is not None else None
     not_found = 0
     allowance = _MAX_TOTAL
     for name, items in by_file.items():
@@ -153,9 +157,27 @@ def verify(manifest: Path, root: Path, pin: str | None = None, *, evidence_diges
     rows = [{"id": item["id"], "verdict": results[item["id"]][0],
              "reason": results[item["id"]][1]} for item in checks]
     states = {row["verdict"] for row in rows}
-    verdict = "fail" if "fail" in states else "unknown" if "unknown" in states else "pass"
+    criteria = "fail" if "fail" in states else "unknown" if "unknown" in states else "pass"
+    verdict = criteria
+    receipt = None
+    evidence_match = None
+    if hashes is not None:
+        receipt = _artifact_receipt(hashes, len(by_file), not_found)
+        if expect_evidence_sha256 is not None:
+            observed = receipt["sha256"]
+            if observed is None:
+                evidence_match = "unavailable"
+                if verdict != "fail":
+                    verdict = "unknown"
+            elif observed == expect_evidence_sha256:
+                evidence_match = "match"
+            else:
+                evidence_match = "mismatch"
+                verdict = "fail"
     result = {"verdict": verdict, "checks": rows, "manifest_sha256": digest,
               "manifest_pinned": pin is not None, "exit_code": {"pass": 0, "fail": 1, "unknown": 2}[verdict]}
-    if hashes is not None:
-        result["evidence"] = _artifact_receipt(hashes, len(by_file), not_found)
+    if receipt is not None:
+        result["evidence"] = receipt
+    if evidence_match is not None:
+        result.update(criteria_verdict=criteria, evidence_match=evidence_match)
     return result

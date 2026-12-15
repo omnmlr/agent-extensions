@@ -58,7 +58,13 @@ If that is the revision you want to share, use `base-task.json` and the same
 `--include revision` selection in the reviewed prepare step above. Agent
 Extensions does not run Git, read repository metadata, or stage, commit or
 push anything. This is a known base, not a snapshot of working-tree changes,
-a backup, a new checkpoint, or release evidence.
+a backup, a new checkpoint, or release evidence. A verified brief still verifies
+after local files change, and from a different checkout. A project label
+does not choose the working directory. Before acting, select the intended
+trusted checkout yourself. If the task depends on unchanged artifact bytes,
+independently pin the reviewed manifest and aggregate in a [fresh artifact
+check](evidence.md#require-an-already-reviewed-artifact-snapshot). Share only
+the inputs the recipient is allowed to see.
 
 ## Attach manually in the client you chose
 
