@@ -86,6 +86,8 @@ def register(subparsers):
         "runtime", help="durable local tasks, worker assignments and read-only checks"
     )
     actions = runtime.add_subparsers(dest="runtime_action", required=True)
+    from ._background_cli import register as register_background
+    register_background(actions)
 
     def command(name, description, *, job=False):
         node = actions.add_parser(name, help=description, description=description)
@@ -159,5 +161,8 @@ def main():
         parser.error(str(exc))
     except KeyboardInterrupt:
         return 130
+    code = result.get("exit_code", 0)
+    if emit_result := getattr(args, "_ae_emit_result", None):
+        return emit_result(args, result, code)
     print(json.dumps(result, allow_nan=False))
-    return result.get("exit_code", 0)
+    return code

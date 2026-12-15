@@ -149,6 +149,8 @@ def _dispatch(argv) -> int:
 
             return serve(sys.stdin.buffer, sys.stdout.buffer, result,
                          verification=verification)
+        if emit_result := getattr(args, "_ae_emit_result", None):
+            return emit_result(args, result, code)
         print(json.dumps(result, allow_nan=False))
         return code
     except BrokenPipeError:

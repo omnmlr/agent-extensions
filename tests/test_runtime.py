@@ -37,6 +37,20 @@ class RuntimeTests(unittest.TestCase):
     def run_files(self):
         return self.r.run(self.t, project=self.root)
 
+    def test_runtime_transaction_opens_only_existing_database_and_quotes_path(self):
+        path = self.root / "test state # %25.db"
+        for write in (False, True):
+            with self.assertRaisesRegex(RuntimeProblem, "storage unavailable"), transaction(path, write=write):
+                self.fail("missing database was implicitly opened")
+            self.assertFalse(path.exists())
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("CREATE TABLE local_probe(value INTEGER)")
+            db.execute("INSERT INTO local_probe VALUES (17)")
+            db.commit()
+        with transaction(path, write=False) as db:
+            self.assertEqual(db.execute("SELECT value FROM local_probe").fetchone()[0], 17)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), [self.state.name, path.name])
+
     def test_project_isolation_with_a_shared_state_directory(self):
         other = self.root / "second"
         other.mkdir()

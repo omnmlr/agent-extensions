@@ -136,43 +136,48 @@ def initialize(state_dir: Path, project: Path) -> Path:
         pass
     _private(path.lstat(), folder=False)
     with transaction(path) as db:
-        version = db.execute("PRAGMA user_version").fetchone()[0]
-        app_id = db.execute("PRAGMA application_id").fetchone()[0]
-        if version == 0:
-            if app_id or db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
-                raise RuntimeProblem("refusing to initialize a nonempty, unknown database")
-            for statement in _SCHEMA_V1:
-                db.execute(statement)
-            version = 1
-        if version == 1:
-            # Only migrate this toolkit's precise first schema. Historical checks
-            # have no bound digest: preserve them but require explicit rechecking.
-            definitions = {r[0] for r in db.execute("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL")}
-            if app_id or definitions != set(_SCHEMA_V1[:-1]):
-                raise RuntimeProblem("unknown runtime storage schema")
-            db.execute("ALTER TABLE jobs ADD COLUMN artifact_sha256 TEXT")
-            db.execute(f"PRAGMA application_id = {_APP_ID}")
-            version = 2
-        elif version not in (2, 3) or app_id != _APP_ID:
-            raise RuntimeProblem("unsupported runtime database version; update the toolkit")
-        if version == 2:
-            db.execute(
-                """CREATE TABLE residents (
-                    task_id TEXT PRIMARY KEY REFERENCES tasks,
-                    generation INTEGER NOT NULL, nonce BLOB, job_ids TEXT NOT NULL,
-                    state TEXT NOT NULL CHECK(state IN ('waiting','working','exited')),
-                    reason TEXT NOT NULL, started REAL NOT NULL, deadline REAL NOT NULL,
-                    expires REAL, heartbeat REAL NOT NULL,
-                    CHECK((state='exited')=(nonce IS NULL)),
-                    CHECK((state='exited')=(expires IS NULL))
-                )"""
-            )
-            db.execute("PRAGMA user_version = 3")
-        if db.execute(
-            "SELECT 1 FROM tasks WHERE project != ? LIMIT 1", (str(project),)
-        ).fetchone():
-            raise RuntimeProblem("runtime state belongs to another project")
+        _initialize_schema(db, project)
     return path
+
+
+def _initialize_schema(db, project):
+    """Install the original Runtime schema on a caller-checked local store."""
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    app_id = db.execute("PRAGMA application_id").fetchone()[0]
+    if version == 0:
+        if app_id or db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
+            raise RuntimeProblem("refusing to initialize a nonempty, unknown database")
+        for statement in _SCHEMA_V1:
+            db.execute(statement)
+        version = 1
+    if version == 1:
+        # Only migrate this toolkit's precise first schema. Historical checks
+        # have no bound digest: preserve them but require explicit rechecking.
+        definitions = {r[0] for r in db.execute("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL")}
+        if app_id or definitions != set(_SCHEMA_V1[:-1]):
+            raise RuntimeProblem("unknown runtime storage schema")
+        db.execute("ALTER TABLE jobs ADD COLUMN artifact_sha256 TEXT")
+        db.execute(f"PRAGMA application_id = {_APP_ID}")
+        version = 2
+    elif version not in (2, 3) or app_id != _APP_ID:
+        raise RuntimeProblem("unsupported runtime database version; update the toolkit")
+    if version == 2:
+        db.execute(
+            """CREATE TABLE residents (
+                task_id TEXT PRIMARY KEY REFERENCES tasks,
+                generation INTEGER NOT NULL, nonce BLOB, job_ids TEXT NOT NULL,
+                state TEXT NOT NULL CHECK(state IN ('waiting','working','exited')),
+                reason TEXT NOT NULL, started REAL NOT NULL, deadline REAL NOT NULL,
+                expires REAL, heartbeat REAL NOT NULL,
+                CHECK((state='exited')=(nonce IS NULL)),
+                CHECK((state='exited')=(expires IS NULL))
+            )"""
+        )
+        db.execute("PRAGMA user_version = 3")
+    if db.execute(
+        "SELECT 1 FROM tasks WHERE project != ? LIMIT 1", (str(project),)
+    ).fetchone():
+        raise RuntimeProblem("runtime state belongs to another project")
 
 
 @contextmanager
@@ -185,7 +190,7 @@ def transaction(path: Path, *, write: bool = True):
         kwargs = {"timeout": 5.0, "isolation_level": None}
         if hasattr(sqlite3, "LEGACY_TRANSACTION_CONTROL"):
             kwargs["autocommit"] = sqlite3.LEGACY_TRANSACTION_CONTROL
-        with closing(sqlite3.connect(path, **kwargs)) as db:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, **kwargs)) as db:
             phase, started = "configure", monotonic_ns()
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys = ON")

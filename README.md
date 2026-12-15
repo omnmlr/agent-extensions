@@ -101,7 +101,9 @@ faster profiles control dispatch timing and concurrency, not model reasoning
 or subscription limits.
 
 The [foreground worker](docs/runtime.md) can resume selected local checks without
-repeating accepted dispatches. It does not start automatically or invoke agents.
+repeating accepted dispatches. The separate [Linux background checker](docs/background-checks.md)
+can continue a specifically approved finite file-check plan after terminal
+closure in the qualified setup. Neither starts automatically or invokes agents.
 Optional [local speech transcription](docs/perception-asr.md) requires your own
 explicitly pinned recognizer and weights. A [local compatibility check](docs/transcription-reproduction.md)
 matched a native tool on one speech clip; the recognizer can invent text on

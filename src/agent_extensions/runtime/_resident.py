@@ -30,6 +30,7 @@ class Permit:
     definitions: frozenset[tuple[int, str, str, str | None]]
     nonce: bytes
     until: float
+    attachment: object = field(default=None, compare=False, repr=False)
     # Readers and the dispatcher share this generation. Don't revive the
     # permit if the wall clock recovers before the dispatcher next polls.
     clock_rollback: Event = field(default_factory=Event, compare=False, repr=False)
@@ -106,14 +107,17 @@ def admission(db, tid, now, permit):
         if _clock_moved_backward(row, now):
             return "clock_moved_backward"
         return "resident_active" if _live(row, now) else None
-    return _loss(row, permit, now)
+    loss = _loss(row, permit, now)
+    if loss is None and permit.attachment is not None:
+        loss = permit.attachment.observe(db, now, permit, row)
+    return loss
 
 
 def _definition(row):
     return row["job_id"], row["kind"], row["label"], row["expected"]
 
 
-def _require_reachable(db, tid, selected):
+def _require_reachable(db, tid, selected, *, background=False):
     # A live resident excludes other local dispatchers. Never silently add an
     # unselected file dependency, or wait on one no dispatcher can now run.
     ancestors = set(selected)
@@ -123,77 +127,102 @@ def _require_reachable(db, tid, selected):
     ):
         if child in ancestors:
             ancestors.add(parent)
-    for (jid,) in db.execute(
-        "SELECT job_id FROM jobs WHERE task_id=? AND kind!='assignment' AND state!='accepted'",
+    for jid, state in db.execute(
+        "SELECT job_id,state FROM jobs WHERE task_id=? AND kind!='assignment' AND state!='accepted'",
         (tid,),
     ):
         if jid in ancestors and jid not in selected:
+            if background and state == "blocked":
+                raise RuntimeProblem("blocked prerequisite; preserve history and enroll a fresh check set")
             raise RuntimeProblem(f"pending prerequisite file job {jid} requires explicit selection")
 
 
-def _start(runtime, tid, ids, limit):
+def _require_selection(ids):
     if not isinstance(ids, (list, tuple)) or not 1 <= len(ids) <= _MAX_JOBS:
         raise RuntimeProblem("select one or more file job IDs")
+
+
+def _prepare_start(db, runtime, tid, ids, now, *, background=False):
+    """Validate the same admission gates inside a caller-held transaction."""
+    _require_selection(ids)
+    t = task(db, tid, active=True)
+    if str(runtime.project) != t["project"]:
+        raise RuntimeProblem("worker must run in the original project")
+    prior = _row(db, tid)
+    if _live(prior, now):
+        raise RuntimeProblem("a worker already holds this task")
+    selected, skipped, definitions = set(), set(), set()
+    for jid in ids:
+        row = job(db, tid, jid)
+        if row["kind"] not in ("sha256", "json"):
+            raise RuntimeProblem("worker accepts only SHA-256 and JSON checks")
+        if jid in selected or jid in skipped:
+            raise RuntimeProblem("select each job only once")
+        validate_path(row["label"])
+        if row["kind"] == "sha256":
+            digest = row["expected"]
+            if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
+                raise RuntimeProblem("expected a valid SHA-256 digest for a worker check")
+        elif row["expected"] is not None:
+            raise RuntimeProblem("invalid JSON job definition")
+        if row["state"] == "accepted":
+            skipped.add(jid)
+        elif row["state"] == "queued" or (row["state"] == "running" and row["expires"] <= now):
+            selected.add(jid)
+            definitions.add(_definition(row))
+        else:
+            if background and row["state"] == "blocked":
+                raise RuntimeProblem("blocked check; preserve history and enroll a fresh check set")
+            raise RuntimeProblem("selected job is busy or blocked; inspect status before retrying")
+    if selected:
+        _require_reachable(db, tid, selected, background=background)
+    if selected and db.execute(
+        "SELECT 1 FROM jobs WHERE task_id=? AND kind!='assignment' "
+        "AND state='running' AND expires>? LIMIT 1", (tid, now)
+    ).fetchone():
+        raise RuntimeProblem("a local file check is already running")
+    return t, prior, selected, sorted(skipped), definitions
+
+
+def _bind_start(db, tid, now, limit, prepared, *, attachment=None):
+    t, prior, selected, skipped, definitions = prepared
+    if not selected:
+        return None, skipped
+    generation = 1 if prior is None else prior["generation"] + 1
+    if prior is not None and prior["state"] != "exited":
+        record(db, tid, now, "worker_expired", detail=str(prior["generation"]))
+    permit = Permit(tid, generation, t["epoch"], tuple(sorted(selected)),
+                    frozenset(definitions), secrets.token_bytes(32), _steady() + limit, attachment)
+    deadline = now + limit
+    db.execute(
+        "INSERT OR REPLACE INTO residents "
+        "(task_id,generation,nonce,job_ids,state,reason,started,deadline,expires,heartbeat)"
+        " VALUES(?,?,?,?,'waiting','starting',?,?,?,?)",
+        (tid, generation, permit.nonce, json.dumps(permit.jobs), now, deadline,
+         min(deadline, now + _LEASE_SECONDS), now),
+    )
+    record(db, tid, now, "worker_started", detail=json.dumps(
+        {"generation": generation, "jobs": permit.jobs, "deadline": deadline}
+    ))
+    return permit, skipped
+
+
+def _start(runtime, tid, ids, limit):
+    _require_selection(ids)  # keep malformed foreground requests out of a writer transaction
     with transaction(runtime._path) as db:
-        t = task(db, tid, active=True)
-        if str(runtime.project) != t["project"]:
-            raise RuntimeProblem("worker must run in the original project")
         now = runtime._clock()
-        prior = _row(db, tid)
-        if _live(prior, now):
-            raise RuntimeProblem("a worker already holds this task")
-        selected, skipped, definitions = set(), set(), set()
-        for jid in ids:
-            row = job(db, tid, jid)
-            if row["kind"] not in ("sha256", "json"):
-                raise RuntimeProblem("worker accepts only SHA-256 and JSON checks")
-            if jid in selected or jid in skipped:
-                raise RuntimeProblem("select each job only once")
-            validate_path(row["label"])
-            if row["kind"] == "sha256":
-                digest = row["expected"]
-                if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
-                    raise RuntimeProblem("expected a valid SHA-256 digest for a worker check")
-            elif row["expected"] is not None:
-                raise RuntimeProblem("invalid JSON job definition")
-            if row["state"] == "accepted":
-                skipped.add(jid)
-            elif row["state"] == "queued" or (row["state"] == "running" and row["expires"] <= now):
-                selected.add(jid)
-                definitions.add(_definition(row))
-            else:
-                raise RuntimeProblem("selected job is busy or blocked; inspect status before retrying")
-        if not selected:
-            return None, sorted(skipped)
-        _require_reachable(db, tid, selected)
-        if db.execute(
-            "SELECT 1 FROM jobs WHERE task_id=? AND kind!='assignment' "
-            "AND state='running' AND expires>? LIMIT 1", (tid, now)
-        ).fetchone():
-            raise RuntimeProblem("a local file check is already running")
-        generation = 1 if prior is None else prior["generation"] + 1
-        if prior is not None and prior["state"] != "exited":
-            record(db, tid, now, "worker_expired", detail=str(prior["generation"]))
-        permit = Permit(tid, generation, t["epoch"], tuple(sorted(selected)),
-                        frozenset(definitions), secrets.token_bytes(32), _steady() + limit)
-        deadline = now + limit
-        db.execute(
-            "INSERT OR REPLACE INTO residents "
-            "(task_id,generation,nonce,job_ids,state,reason,started,deadline,expires,heartbeat)"
-            " VALUES(?,?,?,?,'waiting','starting',?,?,?,?)",
-            (tid, generation, permit.nonce, json.dumps(permit.jobs), now, deadline,
-             min(deadline, now + _LEASE_SECONDS), now),
-        )
-        record(db, tid, now, "worker_started", detail=json.dumps(
-            {"generation": generation, "jobs": permit.jobs, "deadline": deadline}
-        ))
-        return permit, sorted(skipped)
+        prepared = _prepare_start(db, runtime, tid, ids, now)
+        return _bind_start(db, tid, now, limit, prepared)
 
 
 def end(db, tid, now, reason, *, permit=None):
     row = _row(db, tid)
     if row is None or row["state"] == "exited" or (permit and not _ours(row, permit)):
         return
+    if permit is not None and permit.attachment is not None:
+        reason = permit.attachment.terminal(db, permit, row, now, reason)
+        if reason == "state_identity_changed":
+            return reason
     db.execute(
         "UPDATE jobs SET state='queued',lease_hash=NULL,expires=NULL "
         "WHERE task_id=? AND worker=? AND state='running' AND kind!='assignment'",
@@ -204,6 +233,7 @@ def end(db, tid, now, reason, *, permit=None):
         (reason, tid),
     )
     record(db, tid, now, "worker_exited", detail=f"{row['generation']}: {reason}")
+    return reason
 
 
 def _pulse(runtime, permit, phase, reason):
@@ -214,12 +244,17 @@ def _pulse(runtime, permit, phase, reason):
         row = _row(db, tid)
         if reason_lost := _loss(row, permit, now):
             return reason_lost
+        if permit.attachment is not None:
+            if reason_lost := permit.attachment.observe(db, now, permit, row):
+                return reason_lost
         states = {
             state for jid, state in db.execute(
                 "SELECT job_id,state FROM jobs WHERE task_id=?", (tid,)
             ) if jid in permit.jobs
         }
         if states == {"accepted"}:
+            if permit.attachment is not None and not permit.attachment.provenance(db, permit):
+                return "acceptance_unattributed"
             return "drained"
         if "blocked" in states:
             return "blocked"
@@ -239,14 +274,19 @@ def _pulse(runtime, permit, phase, reason):
 
 
 def work(runtime, tid, ids, limit):
-    # Import locally to keep public registration independent of runner internals.
-    from ._queue import PROFILES
-    from ._runner import _execute
-
     permit, skipped = _start(runtime, tid, ids, limit)
     if permit is None:
         return {"task_id": tid, "worker_state": "exited", "reason": "already_accepted",
                 "skipped": skipped, "checks": [], "exit_code": 0}
+    return _drive(runtime, permit, skipped)
+
+
+def _drive(runtime, permit, skipped):
+    # No new path for actual read/check/result logic.
+    from ._queue import PROFILES
+    from ._runner import _execute
+
+    tid = permit.task_id
     reason = "error"
     pending = set()
     results = []
@@ -273,12 +313,19 @@ def work(runtime, tid, ids, limit):
                 if len(pending) < slots:
                     claim = runtime._claim(tid, permit.worker, epoch=permit.epoch, permit=permit)
                     if claim["claimed"]:
+                        if permit.attachment is not None:
+                            loss = permit.attachment.before_submit(permit, claim)
+                            if loss is not None:
+                                reason = loss
+                                break
                         pending.add(pool.submit(_execute, runtime, runtime.project, claim, permit))
                         phase, detail = "working", "checking"
                         continue
                     detail = claim["reason"]
                     if detail in ("inactive", "revoked", "deadline", "lease_expired",
-                                  "clock_moved_backward"):
+                                  "clock_moved_backward", "startup_expired",
+                                  "detached_authority_lost", "project_identity_changed",
+                                  "state_identity_changed"):
                         reason = "revoked" if detail == "inactive" else detail
                         break
                     if detail == "no_eligible_jobs":
@@ -302,7 +349,9 @@ def work(runtime, tid, ids, limit):
             reason = "interrupted"
         finally:
             with transaction(runtime._path) as db:
-                end(db, tid, runtime._clock(), reason, permit=permit)
+                ended = end(db, tid, runtime._clock(), reason, permit=permit)
+                if permit.attachment is not None and ended is not None:
+                    reason = ended
         for future in pending:
             results.append(future.result())
     return {
