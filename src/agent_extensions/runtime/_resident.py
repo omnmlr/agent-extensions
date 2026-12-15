@@ -7,7 +7,8 @@ import re
 import secrets
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from threading import Event
 
 from ._checks import validate_path
 from ._store import _MAX_JOBS, LostLease, RuntimeProblem, job, record, task, transaction
@@ -29,6 +30,9 @@ class Permit:
     definitions: frozenset[tuple[int, str, str, str | None]]
     nonce: bytes
     until: float
+    # Readers and the dispatcher share this generation. Don't revive the
+    # permit if the wall clock recovers before the dispatcher next polls.
+    clock_rollback: Event = field(default_factory=Event, compare=False, repr=False)
 
     @property
     def worker(self):
@@ -51,6 +55,12 @@ def _live(row, now):
     return row is not None and row["nonce"] is not None and row["expires"] > now
 
 
+def _clock_moved_backward(row, now):
+    # Reuse a durable, transaction-ordered heartbeat, not a process-specific
+    # monotonic timestamp that would be ambiguous on the next machine boot.
+    return row is not None and row["nonce"] is not None and now < row["heartbeat"]
+
+
 def _ours(row, permit):
     return row is not None and row["nonce"] == permit.nonce and row["generation"] == permit.generation
 
@@ -61,7 +71,9 @@ def describe(db, tid, now):
         return None
     public = {k: row[k] for k in ("generation", "state", "reason", "started", "expires", "deadline")}
     public["job_ids"] = json.loads(row["job_ids"])
-    if row["state"] != "exited" and not _live(row, now):
+    if _clock_moved_backward(row, now):
+        public.update(state="clock_uncertain", reason="clock_moved_backward")
+    elif row["state"] != "exited" and not _live(row, now):
         public.update(state="expired", reason="lease_expired")
     return public
 
@@ -76,6 +88,10 @@ def reserve(db, tid, now, affected):
 def _loss(row, permit, now):
     if not _ours(row, permit):
         return "revoked"
+    if _clock_moved_backward(row, now):
+        permit.clock_rollback.set()
+    if permit.clock_rollback.is_set():
+        return "clock_moved_backward"
     if _steady() >= permit.until or row["deadline"] <= now:
         return "deadline"
     if not _live(row, now):
@@ -87,6 +103,8 @@ def admission(db, tid, now, permit):
     """Use the same generation and time checks on claim, read and commit."""
     row = _row(db, tid)
     if permit is None:
+        if _clock_moved_backward(row, now):
+            return "clock_moved_backward"
         return "resident_active" if _live(row, now) else None
     return _loss(row, permit, now)
 
@@ -246,7 +264,9 @@ def work(runtime, tid, ids, limit):
                     reason = outcome
                     break
                 if any(item["state"] == "interrupted" for item in results):
-                    reason = "interrupted"
+                    # The file guard lost authority; no user interrupt was
+                    # received. Preserve the specific control reason above.
+                    reason = "lease_lost"
                     break
                 sleep_for = _POLL_SECONDS
                 previous = phase, detail
@@ -257,7 +277,8 @@ def work(runtime, tid, ids, limit):
                         phase, detail = "working", "checking"
                         continue
                     detail = claim["reason"]
-                    if detail in ("inactive", "revoked", "deadline", "lease_expired"):
+                    if detail in ("inactive", "revoked", "deadline", "lease_expired",
+                                  "clock_moved_backward"):
                         reason = "revoked" if detail == "inactive" else detail
                         break
                     if detail == "no_eligible_jobs":
