@@ -48,4 +48,8 @@ def register(subparsers):
     compare = subparsers.add_parser("detect", help="Compare strictly matched task outcomes")
     compare.add_argument("baseline", type=_path_argument)
     compare.add_argument("candidate", type=_path_argument)
-    compare.set_defaults(handler=lambda args: detect(args.baseline, args.candidate))
+    compare.add_argument("--planned-comparisons", type=int, default=1,
+                         help="1–1000 predeclared comparisons (default: one).")
+    compare.set_defaults(handler=lambda args: detect(
+        args.baseline, args.candidate, planned_comparisons=args.planned_comparisons,
+    ))
