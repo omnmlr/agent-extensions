@@ -128,10 +128,18 @@ def register(subparsers):
     modes.add_argument("--sha256", metavar="HEX")
     for node in (assignment, check):
         node.add_argument("--after", action="append", type=int, default=[], metavar="JOB")
-    command("run", "run queued local checks, never worker instructions").add_argument(
-        "--wait-seconds", type=float, default=0, help="maximum wait for scheduled eligibility"
+    run = command("run", "run queued local checks, never worker instructions")
+    run.epilog = (
+        "Ctrl+C during dispatch can pause the entire task and revoke other workers' claims, "
+        "even while waiting. Exit 130 may have no JSON; inspect runtime status TASK. "
+        "Use runtime worker for interruption limited to the selected checks."
     )
+    run.add_argument("--wait-seconds", type=float, default=0, help="maximum wait for scheduled eligibility")
     worker = command("worker", "wait for selected file checks in the foreground; no external agents")
+    worker.epilog = (
+        "Ctrl+C ends this worker without revoking other workers' manual assignments. "
+        "Inspect runtime status TASK before starting another worker."
+    )
     worker.add_argument("--job", dest="jobs", type=int, required=True, action="append", metavar="ID")
     worker.add_argument("--max-seconds", type=float, required=True, help="dispatch budget, 1..86400")
     command("claim", "claim one assignment; keep returned lease private").add_argument("worker")

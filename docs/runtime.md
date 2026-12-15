@@ -110,6 +110,23 @@ and `status`. Exit 1 indicates stale evidence, a blocked job or interruption; 2 
 invalid input or a runtime error. A task may have no eligible file checks while
 waiting for a human, agent, review, scheduled start or another runner.
 
+### What Ctrl+C interrupts
+
+- **`runtime run`:** Ctrl+C during dispatch, including a scheduled wait or
+  final verification, requests a task-wide pause if the run's starting epoch
+  is still current. A recorded pause invalidates all live job claims, including
+  other workers' manual assignments, and puts those jobs back in the queue. The
+  command can exit 130 without JSON. Run `runtime status TASK` in the same
+  project and state directory; do not infer a pause from 130 alone. Inspect
+  prior effects before an explicit resume. A revoked claim needs a fresh
+  claim before it can submit a result.
+- **`runtime worker`:** Prefer this when interrupting just the selected file
+  checker should leave manual assignments alone. It normally returns an
+  `interrupted` receipt for that worker.
+- **`runtime background wait`:** [Only the observer stops](background-checks.md#optional-foreground-wait).
+  The background worker is not cancelled. Inspect the saved receipt; use a
+  deliberate same-scope `pause` or `stop` to revoke background work.
+
 ### Wait for a selected set of checks
 
 Choose `worker` **instead of** `run` when the work should wait for a scheduled
@@ -256,6 +273,29 @@ saw a +7.231 ms median faster chain difference instead of +0.040 ms, reinforcing
 that the measured difference is workload- and host-specific. Queue and direct
 timings also differ in guards and event tracking, not just scheduling.
 
+To measure several separately launched CLI processes against one private task,
+run the [collaboration fixture](../benchmarks/collaboration_processes.py) with
+the Python from a reviewed installed wheel:
+
+```sh
+python -I -B benchmarks/collaboration_processes.py --pairs 5
+```
+
+Each trial submits eight synthetic assignments and reviews their saved values
+before running a dependent file check. The fixture compares one-at-a-time vs.
+up to four simultaneous CLI processes, both using the same `faster` task
+profile. It verifies that the queue refuses extra simultaneous claims, that a
+submitter label cannot approve its own result, and that partial review neither
+dispatches the dependent file check nor permits closing the task. Every accepted
+job must finish on its first attempt. The benchmark does not print lease data.
+
+In five matched pairs on Linux (Python 3.12.16, SQLite 3.55.0), the median was
+2.90 seconds with one caller at a time and 1.43 seconds with up to four. All ten
+trials reached the same accepted result. See the [raw five-pair result](../benchmarks/results/collaboration-processes-linux-2026-12-15/first.json).
+An independent repetition observed 2.94 and 1.47 seconds in one pair. This is
+local process startup and coordination, not model inference, provider
+throughput, or proof of reviewer identity. Measure your own machine.
+
 The switch regression holds four real, guarded local file checks with live
 leases at a read gate and keeps two additional checks queued. A disposable
 SQLite task switches to slower half a second after the last faster
@@ -302,8 +342,8 @@ the admission order, not the host clock or operating-system scheduling.
   a jump can advance or delay eligibility. A running dispatch waits on a
   monotonic timeout. Local checks poll for cancellation during large reads and
   revalidate the lease before committing. An OS-level blocked read may still
-  delay process exit. Ctrl+C during `run` requests a task-wide pause, including
-  during final verification. Ctrl+C during `worker` cancels only that worker.
+  delay process exit. See [the interruption scopes](#what-ctrlc-interrupts)
+  before running checks alongside manual assignments.
 - No restart service: the database survives process exit; computation requires
   a foreground command or your separately authorized supervisor. Process-level
   tests exercise abrupt exit with a controlled clock, not physical power loss.

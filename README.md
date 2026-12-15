@@ -127,7 +127,8 @@ the producing agent's writable output and pin its digest from a trusted source.
 
 A foreground interruption (Ctrl+C) during command dispatch exits with 130.
 If an output pipe closes, the CLI can exit with 1 before reporting a result.
-Neither means a change rolled back or a task paused. Inspect files and task
+Neither exit code alone establishes rollback or pause. Check [which operations
+Ctrl+C affects](docs/runtime.md#what-ctrlc-interrupts), then inspect files and task
 status before retrying.
 
 State location, in order: `--state-dir PATH` before the command,
