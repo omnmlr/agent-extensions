@@ -142,11 +142,14 @@ agent-extensions uninstall --agent codex --extension memory --apply
   if both files are gone. It cannot overwrite modified files. Back up local
   customizations yourself; never delete an unfamiliar file to force a pass.
 - After upgrading the package in the same environment, preview `init` again.
-  Only byte-identical templates (LF or CRLF) or path-specific historical
-  hashes shipped with the package qualify for managed updates. There are no
-  trusted historical hashes in the initial version. Earlier development
-  snapshots require removal using the matching old build or a manual backup
-  and review before reinstalling. No repository marker can authorize a rewrite.
+  Only exact current templates or path-specific historical hashes shipped
+  with the package qualify for managed updates. A uniform CRLF checkout of an
+  exact LF template is accepted in both cases; edited or mixed-ending files
+  are not. Upgrade writes the current template, and rollback restores the
+  original bytes. The initial version contains no trusted historical hashes.
+  Earlier development snapshots require removal using the matching old build
+  or a manual backup and review before reinstalling. No repository marker can
+  authorize a rewrite.
 - `uninstall` removes managed project files only. Omit `--extension` for
   every extension of the selected host. Empty host roots may remain; unrelated
   files, manual MCP configuration, task state and memory are not deleted.
