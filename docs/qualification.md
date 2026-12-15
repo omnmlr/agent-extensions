@@ -54,3 +54,6 @@ For a release decision, retest the exact proposed tree, include relevant
 native checks, and name the still-open limitations. An exit code and a green
 badge are not substitutes for a reproducible scenario with the expected
 result.
+
+Use the [development acceptance checks](development-acceptance.md) to repeat
+these boundaries on a proposed release tree.

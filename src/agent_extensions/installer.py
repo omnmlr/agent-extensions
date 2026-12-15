@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import secrets
 import shutil
 import stat
@@ -439,8 +440,32 @@ def _opencode_compatibility(root, extensions):
     return summary
 
 
+def _plan_digest(root, operation, agents, extensions, opencode_major, changes):
+    """A scope-and-bytes check, not permission, ownership or an atomic lock."""
+    folder = root.lstat()
+    if is_link(folder) or not stat.S_ISDIR(folder.st_mode):
+        raise _Conflict("Project root is no longer an ordinary directory.")
+
+    def digest(data):
+        return hashlib.sha256(data).hexdigest() if data is not None else None
+
+    plan = [
+        "agent-extensions.install-plan.v1", os.fspath(root), folder.st_dev, folder.st_ino,
+        operation, agents, extensions, opencode_major,
+        [[change.path.as_posix(), digest(change.before), digest(change.after)] for change in changes],
+    ]
+    encoded = json.dumps(plan, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def _manage(args: argparse.Namespace) -> dict:
     operation = args.install_action
+    fingerprint = getattr(args, "plan_digest", False)
+    expected = getattr(args, "expect_plan", None)
+    if expected is not None and (not args.apply or re.fullmatch("[0-9a-f]{64}", expected) is None):
+        return {"exit_code": 2, "error": "--expect-plan requires --apply and a reviewed lowercase SHA-256."}
+    if fingerprint and args.apply:
+        return {"exit_code": 2, "error": "--plan-digest is for preview; use --expect-plan with --apply."}
     try:
         root = _root(args.project)
     except (OSError, _Conflict, RuntimeError):
@@ -504,8 +529,17 @@ def _manage(args: argparse.Namespace) -> dict:
         result["requires_confirmation"] = guard
         if args.apply:
             return {**result, "exit_code": 2, "error": "No changes. " + guard}
-    elif args.apply:
-        result.update(_apply(root, changes))
+    else:
+        if fingerprint or expected is not None:
+            try:
+                match = _plan_digest(root, operation, agents, extensions, args.opencode_major, changes)
+            except (OSError, _Conflict):
+                return {**result, "exit_code": 2, "error": "Could not fingerprint this local plan. No changes."}
+            if expected is not None and match != expected:
+                return {**result, "exit_code": 2, "error": "Reviewed plan no longer matches. No changes."}
+            result["plan_sha256"] = match
+        if args.apply:
+            result.update(_apply(root, changes))
     return result
 
 
@@ -536,6 +570,10 @@ def register(subparsers) -> None:
                                 help="Include generated text in the plan (not existing contents)")
             parser.add_argument("--apply", action="store_true",
                                 help="Apply the plan (requires an explicit --agent)")
+            parser.add_argument("--plan-digest", action="store_true",
+                                help="Fingerprint the unblocked preview's project, scope and planned file bytes.")
+            parser.add_argument("--expect-plan", metavar="SHA256",
+                                help="Require the reviewed preview digest before writing (with --apply).")
         parser.set_defaults(handler=_manage, install_action=verb)
 
     connect = subparsers.add_parser("connect", help="Print a local MCP configuration snippet only")

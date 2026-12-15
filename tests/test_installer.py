@@ -80,6 +80,80 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(any(self.project.rglob("ae-*")))
         self.assertEqual([], list(self.home.iterdir()))
 
+    def test_pinned_plan_rejects_scope_change_before_writing(self):
+        args = ("enable", "memory", "--agent", "codex", "--opencode-major", "2")
+        one = self.cli(*args, "--plan-digest", "--show-content")
+        digest = one["plan_sha256"]
+        self.assertRegex(digest, r"^[a-f0-9]{64}$")
+        self.assertEqual(self.cli(*args, "--plan-digest")["plan_sha256"], digest)
+        self.assertFalse(list(self.project.iterdir()))
+        alternate = self.root / "another project"
+        alternate.mkdir()
+        for change in (
+            (*args, "--project", str(alternate)),
+            ("enable", "perception", "--agent", "codex", "--opencode-major", "2"),
+            ("enable", "memory", "--agent", "claude-code", "--opencode-major", "2"),
+            ("init", "--extension", "memory", "--agent", "codex", "--opencode-major", "2"),
+            ("enable", "memory", "--agent", "codex"),
+        ):
+            denied = self.cli(*change, "--expect-plan", digest, "--apply", code=2)
+            self.assertFalse(denied["applied"])
+            self.assertIn("no longer matches", denied["error"])
+            self.assertNotIn("plan_sha256", denied)
+        self.assertFalse(list(alternate.iterdir()))
+        self.assertFalse(list(self.project.iterdir()))
+        accepted = self.cli(*args, "--expect-plan", digest, "--apply")
+        self.assertTrue(accepted["applied"])
+        self.assertEqual(accepted["plan_sha256"], digest)
+        replay = self.cli(*args, "--expect-plan", digest, "--apply", code=2)
+        self.assertFalse(replay["applied"])
+        self.assertEqual(len(list(self.project.rglob("SKILL.md"))), 1)
+
+    def test_pinned_repair_will_not_recreate_a_skill_that_went_missing(self):
+        self.cli("enable", "memory", "--agent", "codex", "--apply")
+        target = self.project / ".agents/skills/ae-memory/SKILL.md"
+        policy = target.parent / "agents/openai.yaml"
+        policy.unlink()
+        repair = ("repair", "--agent", "codex", "--extension", "memory")
+        preview = self.cli(*repair, "--plan-digest")
+        self.assertEqual([row["action"] for row in preview["files"]], ["create", "keep"])
+        target.unlink()
+        denied = self.cli(*repair, "--apply", "--expect-plan", preview["plan_sha256"], code=2)
+        self.assertFalse(denied["applied"])
+        self.assertFalse(policy.exists())
+        self.assertFalse(target.exists())
+
+    def test_pinning_never_overrides_reader_or_unsafe_file_guard(self):
+        flags = ("enable", "memory", "--agent", "opencode")
+        uncertain = self.cli(*flags, "--plan-digest")
+        self.assertIn("requires_confirmation", uncertain)
+        self.assertNotIn("plan_sha256", uncertain)
+        valid = self.cli(*flags, "--opencode-major", "2", "--plan-digest")["plan_sha256"]
+        blocked = self.cli(*flags, "--apply", "--expect-plan", valid, code=2)
+        self.assertIn("requires_confirmation", blocked)
+        self.assertFalse(blocked["applied"])
+        target = self.project / ".opencode/skills/ae-memory/SKILL.md"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"synthetic-private-user-edit")
+        conflict = self.cli(*flags, "--opencode-major", "2", "--plan-digest", code=2)
+        self.assertIn("blocked", conflict)
+        self.assertNotIn("plan_sha256", conflict)
+        self.assertNotIn("synthetic-private-user-edit", json.dumps(conflict))
+        self.assertEqual(target.read_bytes(), b"synthetic-private-user-edit")
+
+    def test_plan_flag_validation_without_side_effects(self):
+        args = ("enable", "memory", "--agent", "codex")
+        original = self.cli(*args)
+        self.assertNotIn("plan_sha256", original)
+        for extra in (
+            ("--expect-plan", "f"*64),
+            ("--apply", "--expect-plan", "DO-NOT-ECHO-SYNTHETIC"),
+            ("--apply", "--plan-digest"),
+        ):
+            result = self.cli(*args, *extra, code=2)
+            self.assertNotIn("DO-NOT-ECHO-SYNTHETIC", json.dumps(result))
+            self.assertFalse(list(self.project.iterdir()))
+
     def test_selective_repair_and_uninstall(self):
         self.cli("enable", "memory", "--agent", "codex", "--apply")
         folder = self.project / ".agents/skills/ae-memory"

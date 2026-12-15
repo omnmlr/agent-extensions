@@ -34,27 +34,34 @@ a fresh virtual environment with `python -m pip install --no-index --no-deps PAT
 
 Switch to the target project. It should be trusted and idle. These commands
 use the current directory unless you specify `--project PATH`.
+This build's diagnostics and some skill previews look at PATH. Run them only
+with trusted local PATH entries and a known-local working directory on Windows;
+if you cannot establish that, skip host checks and use direct CLI workflows.
 
 ```sh
 agent-extensions doctor
 agent-extensions enable memory --agent codex --show-content
 ```
 
-Inspect the destination, files, actions and generated text. If any OpenCode
-client can read the project, [check its version first](#check-the-opencode-version-before-installing-skills),
-even for a Codex or Claude Code skill. With v1 or an unknown version, stop
-at the preview and use the CLI or manual MCP instead.
+Inspect the destination, files, actions and generated text. [Choose the
+reader case for this project](#check-the-opencode-version-before-installing-skills)
+before applying, even for a Codex or Claude Code skill. A clear preview does
+not establish who else can read the files.
 
-If the preview shows `requires_confirmation`, add `--opencode-major 2` to
-the install command only after verifying all OpenCode readers support v2.
-Otherwise, for a reviewed plan:
+For a reviewed plan in a project that **no OpenCode client will read**, this
+development build can use the existing bare apply command for Codex or Claude
+Code if the preview does not set `requires_confirmation`. If it does,
+do not supply a version you did not verify; use the CLI or MCP instead:
 
 ```sh
 agent-extensions enable memory --agent codex --apply
 agent-extensions doctor --agent codex --extension memory
 ```
 
-Applying computes a fresh plan and writes only after preflight. Choose
+If every intended OpenCode reader supports v2, add `--opencode-major 2`.
+If any reader may use an older or unknown version, leave the plan unapplied.
+
+Applying computes a fresh plan and writes only after file preflight. Choose
 `claude-code`, `codex`, `opencode` or `all`. Preview defaults to all; writes
 require an explicit `--agent`. To preview every skill for all hosts, run
 `agent-extensions init --agent all`. Use `--extension` to limit the selection.
@@ -68,31 +75,37 @@ committing them, as teammates' hosts may load them too.
 
 ## Check the OpenCode version before installing skills
 
-Only install project skills if **every** OpenCode client that reads this
-project supports the v2 explicit-invocation policy. If OpenCode is selected
-(including `--agent all`) or on PATH, confirm the major version yourself
-using a trusted installation. Add `--opencode-major 2` to skill installation
-commands only after that check. This is your declaration, not a version probe.
-The installer never launches a client or changes permissions. Presence on
-PATH does not establish a version; absence does not rule out off-PATH,
-remote or future consumers. A preview tells you when confirmation is needed.
-Uninstallation, no-op plans and repair of a missing Codex policy alone are
-still available without that declaration.
+A native folder is not private to that host. [OpenCode v1 skill discovery](https://opencode.ai/v1/docs/skills/#understand-discovery)
+includes `.opencode/skills`, `.claude/skills` and `.agents/skills`, whether
+or not the files are tracked by Git. It ignores the v2 explicit-only metadata.
+For new or rewritten `SKILL.md` files, decide for the **target checkout**:
 
-[OpenCode v1](https://opencode.ai/v1/docs/skills/) ignores the explicit-only
-metadata and reads compatibility roots. If v1 or an unknown version may
-open the project, **do not install project skills for any host there**.
-Use the local CLI or review the manual [v1 MCP](https://opencode.ai/v1/docs/mcp-servers/)
-snippet (`connect --agent opencode --opencode-v1`) instead. A mixed
-project can still have older skills: inspect all relevant roots, remove
-managed copies if needed, and keep restrictive host permissions in place.
+| Expected OpenCode readers | What to do |
+| --- | --- |
+| None, including other people who will receive the files | Use the reviewed Codex or Claude Code plan above. If this build requests a version, leave it unapplied; do not assert v2 to mean none. |
+| All readers known to support v2 explicit invocation | Add `--opencode-major 2` to the reviewed plan. This is your declaration, not a version check. |
+| Any v1 reader or unknown reader | Do not create or replace project skills for any host. Run the CLI directly or review the manual [v1 MCP](https://opencode.ai/v1/docs/mcp-servers/) snippet (`connect --agent opencode --opencode-v1`). MCP discovery is not a skill install. |
+
+Consider terminal, desktop and editor clients that actually open the
+checkout, including other profiles and collaborators. Reassess before sharing
+or if a new reader joins. A file preview or a PATH match can't establish any
+of this. The current installer can accept a bare apply without a local match;
+that is not evidence that older readers are absent. It does not launch clients,
+look at their settings, or change their permissions. Per-process filters and
+per-agent permissions can affect an individual reader, but do not establish
+what every reader will do and are not accepted here as universal safeguards.
+
+No-op, managed removal, or repair that writes only a missing Codex
+`agents/openai.yaml` companion do not add or rewrite a `SKILL.md` file.
+The policy-only repair restores Codex metadata, not protection against
+OpenCode v1. Existing copies in other roots can remain discoverable.
 
 ## What each host sees
 
 | Host | Native project path | Explicit invocation | Optional MCP configuration |
 | --- | --- | --- | --- |
 | [Claude Code](https://code.claude.com/docs/en/skills) | `.claude/skills/ae-memory/SKILL.md` | `/ae-memory` | [`.mcp.json`](https://code.claude.com/docs/en/mcp) |
-| [Codex](https://developers.openai.com/codex/skills/) | `.agents/skills/ae-memory/SKILL.md` | `$ae-memory` or `/skills` | [`.codex/config.toml`](https://developers.openai.com/codex/mcp/) in trusted projects |
+| [Codex](https://developers.openai.com/codex/skills/) | `.agents/skills/ae-memory/SKILL.md` | `$ae-memory` (list with `/skills`) | [`.codex/config.toml`](https://developers.openai.com/codex/mcp/) in trusted projects |
 | [OpenCode v2](https://opencode.ai/docs/skills/) | `.opencode/skills/ae-memory/SKILL.md` | `@ae-memory` | [`opencode.jsonc`](https://opencode.ai/docs/mcp-servers/) |
 
 Substitute `perception`, `persistence`, `collaboration`, `verification`,
@@ -127,9 +140,7 @@ simulates the host's complete catalog, user settings or organization policy.
 ```sh
 agent-extensions doctor --agent codex
 agent-extensions repair --agent codex --extension memory --show-content
-agent-extensions repair --agent codex --extension memory --apply
 agent-extensions uninstall --agent codex --extension memory
-agent-extensions uninstall --agent codex --extension memory --apply
 ```
 
 - `doctor` checks for clients and optional tools on PATH **without running
@@ -138,9 +149,13 @@ agent-extensions uninstall --agent codex --extension memory --apply
   Missing files in a partially installed skill and unsafe or modified entries
   yield exit 1. Check `incomplete`, `blocked` and `skills`. Do not rely on
   explicit-only Codex behavior until the policy is restored.
-- `repair` targets one named extension. It can reinstall that extension even
-  if both files are gone. It cannot overwrite modified files. Back up local
-  customizations yourself; never delete an unfamiliar file to force a pass.
+- `repair` targets one named extension. Apply it only after making the
+  [reader decision](#check-the-opencode-version-before-installing-skills)
+  and reviewing the plan. A preview might show only missing Codex metadata,
+  but apply re-plans; if `SKILL.md` disappears meanwhile the new plan may
+  recreate it. With v1 or unknown readers, leave repair unapplied. The
+  installer cannot overwrite modified files. Back up customizations
+  yourself; never delete an unfamiliar file to force a pass.
 - After upgrading the package in the same environment, preview `init` again.
   Only exact current templates or path-specific historical hashes shipped
   with the package qualify for managed updates. A uniform CRLF checkout of an
@@ -150,11 +165,36 @@ agent-extensions uninstall --agent codex --extension memory --apply
   Earlier development snapshots require removal using the matching old build
   or a manual backup and review before reinstalling. No repository marker can
   authorize a rewrite.
-- `uninstall` removes managed project files only. Omit `--extension` for
+- `uninstall` removes managed project files only. Re-run the removal
+  preview with `--apply` once reviewed; it does not reinstall a skill. Omit `--extension` for
   every extension of the selected host. Empty host roots may remain; unrelated
   files, manual MCP configuration, task state and memory are not deleted.
   Remove any manually installed MCP entry in the host separately before
   uninstalling the package with `python -m pip uninstall agent-extensions`.
+
+## Require the same preview before writing
+
+If review and apply are separate actions, add `--plan-digest` to an eligible
+preview. After reviewing the files and any reader requirements, pass the
+returned `plan_sha256` back with the **same** operation, project, host,
+extension and reader declaration:
+
+```sh
+agent-extensions enable memory --agent codex --show-content --plan-digest
+agent-extensions enable memory --agent codex --apply --expect-plan REVIEWED_SHA256
+```
+
+The examples assume the Codex-only reader case; include the verified v2
+declaration in **both** commands if required. A blocked or unconfirmed plan
+does not emit a digest. The digest binds the project path and its available
+filesystem identity, requested scope and selected files' before / after
+bytes. If a repair preview only wrote missing metadata but its skill became
+missing too, the changed plan now refuses instead of installing it. This
+does not authenticate the reviewer, freeze the workspace, cover modes,
+ACLs or incidental directory cleanup, or establish compatibility. Treat
+this as a local matching check, not a shareable attestation. Keep the project idle. Run a fresh
+preview after a refused or interrupted write; do not retry a digest as a
+substitute for checking the state.
 
 ## Failure and trust boundaries
 
@@ -182,14 +222,25 @@ file. Inspect the target before retrying. A preview is not a lock.
 
 ## Qualification
 
-Linux x86-64, Python 3.12.16, disposable profiles and a locally built wheel.
-The checks exercised installation, parsing and discovery, **not** a paid
-model turn, authorization, agent task success or an installed user account.
+The package, the project files and host activation are separate checks:
+
+1. `agent-extensions capabilities` and the README's offline example show
+   the CLI works. They do not install or discover any host skill.
+2. The reviewed install plan and `agent-extensions doctor --agent HOST`
+   check the expected project files. They do not prove the host discovers
+   the skill, respects its metadata, or can run the CLI.
+3. When native skills are wanted, use that host's native discovery in the
+   intended trusted project. The opt-in checks below use disposable
+   profiles. A discovery result is not proof of a successful skill invocation.
+
+The recorded checks used Linux x86-64, Python 3.12.16, and a locally built
+wheel. They cover file installation, parsing and the specific discovery
+surfaces listed below, not a paid model turn or an installed user account.
 
 | Client | Observed in these checks | Not established |
 | --- | --- | --- |
 | Claude Code 2.1.348 | `claude plugin validate .claude/skills` accepted the seven-file project; `claude mcp get agent-extensions` recognized stdio and reported pending approval. In a separate disposable profile, explicit local-scope registration connected and was removed. | Shared project connection after approval and actual skill invocation. |
-| Codex 0.172.0-alpha.2 | [App server](https://developers.openai.com/codex/app-server/) found seven enabled repo skills and listed `ae_capabilities` from disposable `CODEX_HOME`. | Behavioral enforcement of implicit invocation policy; trusted-project MCP launch. An untrusted project alone did not load its server. |
+| Codex 0.172.0-alpha.2 | [App server](https://developers.openai.com/codex/app-server/) found seven enabled repo skills and listed `ae_capabilities` from disposable `CODEX_HOME`. | Behavioral enforcement of implicit invocation policy; trusted-project MCP launch. With only the untrusted project config present, the named server was absent from the no-thread status response. |
 | OpenCode 2.5.1 | [API](https://opencode.ai/docs/build/api/) returned the seven IDs with `autoinvoke: false` and connected MCP after startup. | Policies outside the isolated project and actual model use. |
 
 A separate [hosted Windows isolation fixture](research/windows-native-preflight.md)
@@ -197,7 +248,9 @@ compiled but could not qualify an isolated stdio process. It did not run any
 of these clients and does not change their native-platform evidence.
 
 A separate legacy Linux check found that OpenCode 1.19.6 could connect
-through the v1 MCP snippet. It is not a v1 skill-policy qualification.
+through the v1 MCP snippet and discovered the Codex and Claude Code
+compatibility copies without explicit-only protection. This is a reason
+to leave those roots unchanged for v1, not a v1 skill qualification.
 
 OpenCode's first cold query could return an empty catalog. Reusing the same
 private instance revealed a real protocol mismatch: modern tool listings
@@ -205,6 +258,51 @@ needed explicit cache metadata. The correction was retested against the
 client rather than inferred from JSON structure. macOS and Windows were
 not run in this Linux qualification. Treat those installation recipes as
 unverified until supported by separate OS evidence.
+
+### Offline installer lifecycle
+
+The [lifecycle demo](../benchmarks/installer_lifecycle.py) tests the installed
+CLI without running Claude Code, Codex, OpenCode or a model. Use a trusted,
+already-installed Git and a fresh venv containing the reviewed wheel. From
+this checkout, use the venv interpreter; no package downloads are needed for
+the demo:
+
+```sh
+/path/to/venv/bin/python -I -B benchmarks/installer_lifecycle.py
+```
+
+The script requires a non-editable wheel and makes a new temporary Git
+repository for each trial. It uses an empty client PATH, a synthetic home and
+state, and unrelated project config/skill canaries. There is no real project
+argument or write target. The Linux default is `/usr/bin/git`; on other
+systems supply a trusted absolute local Git executable using `--git`.
+
+A run checks the read-only preview, unknown/v1 refusal with OpenCode in the
+selected all-host layout, all 28 exact managed files, no-op reapply, selective
+removal and repair for each layout,
+and OpenCode's compatibility-root advisory after native removal. It edits
+one synthetic skill, then verifies install, repair and uninstall each refuse
+the whole batch even though other files would be created or removed. An
+uninstall after restoring the known test edit must return the project to its
+original files, bytes, modes and directory set. It does not claim
+crash-atomicity or preservation of directory timestamps. Home and state
+canaries are checked after every CLI call.
+
+The fixture's `--opencode-major 2` is a synthetic declaration for this test,
+not permission to bypass the [reader-version policy](#check-the-opencode-version-before-installing-skills)
+on any real project. The demo does not qualify native host discovery, policy
+enforcement, permissions, or MCP connections.
+
+On Linux x86-64, three fresh workspaces with Python 3.12.16 (57 CLI calls)
+and two with Python 3.13.5 (38 calls) all passed. The offline wheel SHA-256 was
+`a937de9c3f90e3a2f5a408ed15ea8efaf3b303ca71f931440d20926b13f9631f`.
+In the 3.12 sample, median
+CLI times were 63 ms for preview, 77 ms for apply, 61 ms for no-op,
+and 59 ms for uninstall. These include CLI process startup and its own I/O,
+not fixture generation or the external snapshot checks. The JSON reports
+every trial. Timing is descriptive, and this fixture has not been run on
+macOS or Windows.
+
 
 ### Reproduce
 
@@ -219,11 +317,57 @@ The last three commands are **opt-in**. Run them in an isolated Linux
 environment with Git, the package installed in that Python environment,
 and a trusted client already available. They do not install clients or
 submit prompts. They use disposable homes and no inherited provider
-credentials. Claude Code tests its shared approval gate and an explicitly
+credentials. The Codex check requires exactly seven repository skills in two
+separate homes. The no-thread status catalog must be complete: with only a
+project configuration it must not list Agent Extensions; with the temporary
+user-scope entry that named server must list only `ae_capabilities`.
+Neither check establishes trusted-project behavior or invokes a skill or
+model.
+Claude Code tests its shared approval gate and an explicitly
 added local-scope entry in a different disposable home. OpenCode needs a short-lived, password-protected loopback
 listener. System-wide host policies can still apply; prefer a disposable
 machine with outbound networking disabled and loopback available. This
 check is not a network sandbox. Other OSes return a skip (exit 77).
+
+## Try one cross-agent review without linking accounts
+
+Agent Extensions coordinates the local queue. It does not launch clients,
+authenticate with providers, know your entitlements, impose a provider spending
+cap or transfer conversations. For a first provider-backed check, review one
+synthetic artifact with a second client that you already use. Stay offline if
+you have not approved the provider, the data and any applicable usage charges.
+
+1. In your own terminal, queue the assignment with [runtime delegate](runtime.md#complete-a-handoff).
+   Prewrite a [pinned acceptance manifest](evidence.md#test-an-artifact-not-an-assertion)
+   separately from the producer. Start with public or synthetic content; do not
+   use a private repository, real logs or full session history.
+2. [Review and verify a small handoff brief](handoff-brief.md) for the destination.
+   Open the client yourself in a trusted, disposable location containing only
+   the files you approved. Do not expose private state, raw logs, the full
+   snapshot, or a runtime claim or lease. Use a profile with no third-party
+   hooks, plugins or MCP servers, and do not grant new shell, editing, filesystem
+   or network permissions for this example. If you cannot confirm these settings
+   or the selected provider, stop. Review the exact new prompt before sending.
+3. Let the second client return a written review only. Read it and validate
+   the actual artifact locally with the pinned manifest and any other required
+   checks. Enter only the reviewed, non-sensitive result and evidence in
+   `runtime submit` and `runtime review` from your own terminal.
+   A reply or CLI exit code is not approval. Record no completion for an
+   interrupted, unauthenticated, limited or unverified run.
+
+| Client | Connect and start yourself | Limits of scripted alternatives |
+| --- | --- | --- |
+| Claude Code | Use `claude auth login` only if you need the native sign-in flow. Start `claude --permission-mode default --no-chrome` in a clean location. Manual mode alone is not a tool denylist: review the effective rules and add only the selected brief. | [Bare print mode](https://code.claude.com/docs/en/headless#start-faster-with-bare-mode) does not use Claude subscription login. Non-bare print mode can load project hooks and MCP without the interactive trust prompt. For a product using the SDK, use [Anthropic's documented credential routes](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use), not borrowed subscription tokens. |
+| Codex | Use `codex login` if needed. Start `codex --sandbox read-only --ask-for-approval on-request` and decline any added permissions. Keep the project untrusted and confirm only the selected brief reaches the prompt. | [Codex exec](https://learn.chatgpt.com/docs/non-interactive-mode) can reuse the native CLI login. That is not permission to copy its authentication cache into public CI or to trust a repo's MCP servers. Read-only mode is not a guarantee against reading or transmitting data. |
+| OpenCode v2.2.6+ | Start `opencode --standalone` in the clean location, not on a shared server. Choose an approved existing provider using [`/connect` and `/models`](https://opencode.ai/docs/cli/providers/). Verify effective [OpenCode policies](https://opencode.ai/docs/policies/) disable unrelated tools and integrations for this turn; skip it if you cannot do so. | [`opencode run`](https://opencode.ai/docs/cli/commands/#run) can emit JSONL, but `--auto` auto-approves non-denied requests and the [default rules](https://opencode.ai/docs/permissions/#defaults) are broadly permissive, including outside-project paths. Do not use it as implicit isolation. A [Claude Agent model in OpenCode](https://opencode.ai/docs/claude-agent#how-it-works) uses OpenCode tool permissions; it does not verify the Claude Code integration. |
+
+The host may retain content or send it to the selected provider. Agent
+Extensions does not see native authentication; don't add tokens to its
+config, prompts, state, briefs or results. A local result and checksum do
+not prove model identity, independence, or that the provider ran a test.
+The [offline walkthrough](../examples/review_screenshot.md) validates the
+coordination and review gates, not model use or the provider-backed part
+of this walkthrough.
 
 ## Why there is no automatic provider invocation
 
