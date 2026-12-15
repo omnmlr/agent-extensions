@@ -5,7 +5,7 @@ import json
 import sys
 
 from ._queue import PROFILES, Runtime
-from ._store import RuntimeProblem
+from ._store import RuntimeProblem, StorageContention
 
 
 def _read_lease():
@@ -26,6 +26,13 @@ def _read_lease():
 
 
 def _handle(args):
+    try:
+        return _dispatch(args)
+    except StorageContention as problem:
+        return problem.receipt()
+
+
+def _dispatch(args):
     action = args.runtime_action
     runtime = Runtime(args.state_dir)
     if action == "persist":

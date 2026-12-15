@@ -93,6 +93,13 @@ A lost token cannot submit a result; if necessary pause, inspect and resume
 the task to revoke all its leases. Pause and stop cannot kill an external
 worker. Check for prior effects before retrying anything non-idempotent.
 
+If SQLite reports storage contention, exit 2 and a JSON diagnostic name the phase
+(e.g. beginning a transaction versus committing it), [SQLite's result code](https://www.sqlite.org/rescode.html),
+and elapsed time in that phase. Its transaction outcome describes only the
+failed transaction, not the whole command: earlier accepted work can remain.
+Inspect status before retrying and use normal recovery after lease expiry;
+the diagnostic does not extend, revoke, mark accepted or replay a lease.
+
 A zero exit from `run` means the dispatch call had no adverse result, **not**
 that the task is complete. Check `job_counts`, `exit_reason`, `ready_to_close`
 and `status`. Exit 1 indicates stale evidence, a blocked job or interruption; 2 indicates
