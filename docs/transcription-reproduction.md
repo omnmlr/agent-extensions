@@ -32,8 +32,9 @@ The helper copies the speech WAV byte-for-byte. It creates exactly 11 seconds
 of zero-valued mono PCM and 11 seconds of a deterministic synthetic arpeggio,
 and writes the scorer manifest with the supplied reference words. It prints
 only filenames, hashes and durations, not the reference or source paths.
-The output folder contains a **plaintext reference transcript**. Do not add
-anything in it to Git. A cancelled or failed write can leave a partial folder;
+The output folder contains a **plaintext reference transcript** and a
+byte-for-byte audio copy, including any metadata in the source WAV. Keep the
+entire folder private; do not add anything in it to Git. A cancelled or failed write can leave a partial folder;
 choose a fresh path and verify the result before use. A platform that does not
 reproduce the historical control hashes fails explicitly instead of labeling
 different bytes equivalent.
