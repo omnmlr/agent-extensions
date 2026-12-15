@@ -154,4 +154,7 @@ not fix correlated tasks within a comparison, changed model/harness settings,
 unlimited monitoring or a search for whichever result looks worst. The
 default remains one comparison; an indefinite polling schedule is not one.
 
+See [provenance checks and the refusal example](research/detection-provenance.md)
+before using someone else's repeated runs as a measurement baseline.
+
 Exit codes: **0** completed without an adverse signal; **1** definite failure, over-budget observation or observed regression; **2** invalid, unknown, incomparable or insufficient data. A mixed batch with any unknown uses **2** and reports separate counts. Preserve reports yourself; these commands store no history or telemetry.
