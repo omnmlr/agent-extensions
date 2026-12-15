@@ -6,6 +6,7 @@ from pathlib import Path
 from .._paths import has_network_path_prefix
 from .benchmark import benchmark
 from .detection import detect
+from .planning import plan_detection
 from .usage import FORMATS, usage
 from .verification import verify
 
@@ -52,4 +53,17 @@ def register(subparsers):
                          help="1–1000 predeclared comparisons (default: one).")
     compare.set_defaults(handler=lambda args: detect(
         args.baseline, args.candidate, planned_comparisons=args.planned_comparisons,
+    ))
+
+    planning = subparsers.add_parser("detect-plan", help="Bound sensitivity under a hypothetical task-change scenario")
+    planning.add_argument("--tasks", type=int, required=True, help="Total independent paired tasks.")
+    planning.add_argument("--changed", type=int, required=True, help="Hypothetical number of changed tasks.")
+    planning.add_argument("--worse-percent", type=int, required=True,
+                          help="Hypothetical percent of changed tasks that worsen (0–100).")
+    planning.add_argument("--repetitions", type=int, default=1, help="Equal repeat count per task (default: one).")
+    planning.add_argument("--planned-comparisons", type=int, default=1,
+                          help="1–1000 predeclared comparisons (default: one).")
+    planning.set_defaults(handler=lambda args: plan_detection(
+        args.tasks, args.changed, args.worse_percent, repetitions=args.repetitions,
+        planned_comparisons=args.planned_comparisons,
     ))
