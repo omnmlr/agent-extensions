@@ -68,6 +68,19 @@ class StagingChecks(unittest.TestCase):
         self.assertEqual(result["package_bytes"], len(ci._SOURCES) * len(b"current\r\n"))
         self.assertEqual(result["wheel_sha256"], hashlib.sha256(self.wheel.read_bytes()).hexdigest())
 
+    def test_normalized_rebuild_checks_archive_bytes_not_only_importable_contents(self):
+        ci.stage(self.root, self.source, self.run)
+        self.populate(b"current\r\n")
+        first = ci.verify_wheel(self.source, self.wheel)
+        ci.require_same_archive(self.wheel.name, first, self.wheel.name, first)
+        with zipfile.ZipFile(self.wheel, "a") as archive:
+            archive.comment = b"different archive envelope, identical payloads"
+        second = ci.verify_wheel(self.source, self.wheel)
+        self.assertEqual(first["source_index_sha256"], second["source_index_sha256"])
+        self.assertNotEqual(first["wheel_sha256"], second["wheel_sha256"])
+        with self.assertRaisesRegex(RuntimeError, "identical archives"):
+            ci.require_same_archive(self.wheel.name, first, self.wheel.name, second)
+
     def test_linked_source_directory_is_refused_before_copy(self):
         moved = self.root / "copy"
         original = self.root / "src"
