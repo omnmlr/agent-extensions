@@ -54,6 +54,33 @@ the intended run or source revision matters, add that known external value
 to a separately prepared, pinned manifest and collect each run in a fresh
 directory; even that only checks what the selected exports say.
 
+### Require an already reviewed artifact snapshot
+
+When a receiving reviewer must inspect the same selected output bytes, obtain
+the separately reviewed manifest pin and complete evidence digest from a trusted
+source. Run the checks again against the intended local artifact directory:
+
+```sh
+agent-extensions verify requirements.json --root inspected-exports --pin "$REVIEWED_REQUIREMENTS_SHA256" --expect-evidence-sha256 "$REVIEWED_ARTIFACTS_SHA256"
+```
+
+The new option requires a matching `--pin` and implies `--evidence-digest`.
+It uses the same read as the checks. `criteria_verdict` reports the assertion
+outcome separately; `evidence_match` is `match`, `mismatch` or `unavailable`.
+Exit 0 requires passing assertions and a complete matching digest. A definite
+assertion failure or complete digest mismatch is exit 1, even if another
+result remains unknown. Otherwise, incomplete coverage or unknown assertions
+give exit 2. A malformed expectation, or a missing or incorrect manifest
+pin, is exit 2 before reading artifacts. Without this option the output and
+exit rules are unchanged.
+
+Select the trusted checkout and directory yourself; a matching digest doesn't
+identify a worktree, producer, run or timestamp. Identical selected files in a
+second checkout will match, and unselected files or later edits are not measured.
+Use an ordinary stable directory rather than a shortcut or redirected path.
+The direct artifact-root symlink is refused; on POSIX an ancestor shortcut
+can still resolve. A handoff or brief is separate context, not release evidence.
+
 ### Check the list, not just the stated count
 
 Two matching entries and a `count` field of 2 do not rule out a third, failing
