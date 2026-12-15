@@ -12,7 +12,8 @@
   and earlier Windows fingerprints need a fresh preview. No-op, metadata-only
   repair and managed removal stay available; POSIX behavior is unchanged.
 - Durable local queues and review receipts, selected-file worker recovery,
-  and dispatch profiles. No daemon or automatic model execution.
+  and dispatch profiles. Opt-in, isolated Linux background file checks have
+  their own task state. No daemon, auto-restart or model execution.
 - Project notes, portable handoff snapshots and private reviewed briefs.
 - Memory recognizes its own SQLite format and refuses unrelated files;
   recognized older stores keep their layout and receive an ID on normal write.

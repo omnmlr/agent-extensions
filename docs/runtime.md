@@ -1,5 +1,9 @@
 # Durable tasks and local collaboration
 
+The separate [Linux background checker](background-checks.md) has its own
+private project state. The foreground tasks and controls below do not
+operate on that state.
+
 Keep one objective, its checks, worker submissions and review decisions across
 terminal sessions. The runtime **does not** launch model CLIs, install a daemon,
 or evaluate assignment text. It dispatches two kinds of real local checks:

@@ -387,6 +387,16 @@ class Runtime:
                     return {"claimed": False, "reason": "paced", "wait_seconds": wait}
 
             jid = row["job_id"]
+            first_detached = False
+            if permit is not None and permit.attachment is not None:
+                fresh = self._clock()
+                if fresh < now:
+                    permit.clock_rollback.set()
+                    return {"claimed": False, "reason": "clock_moved_backward"}
+                if reason := _resident.admission(db, tid, fresh, permit):
+                    return {"claimed": False, "reason": reason}
+                now = fresh
+                first_detached = permit.attachment.claimed(db, jid, row["attempt"] + 1)
             token = "ae_lease_" + secrets.token_hex(32)
             expires = now + (min(self._lease_seconds, 30) if local else self._lease_seconds)
             if permit is not None:
@@ -404,6 +414,8 @@ class Runtime:
                 "expires": expires, "attempt": row["attempt"] + 1, "note": row["note"],
                 "feedback": row["feedback"],
             }
+            if first_detached:
+                claim["_first_detached"] = True
             if local:
                 claim["expected"] = row["expected"]
                 claim["task_leases"] = active + 1
@@ -458,6 +470,14 @@ class Runtime:
             row = _owned(db, tid, jid, lease, now)
             if permit is not None and _resident.admission(db, tid, now, permit):
                 raise LostLease("resident ownership lost")
+            if permit is not None and permit.attachment is not None:
+                fresh = self._clock()
+                if fresh < now:
+                    permit.clock_rollback.set()
+                if _resident._loss(_resident._row(db, tid), permit, fresh):
+                    raise LostLease("resident ownership lost")
+                row = _owned(db, tid, jid, lease, fresh)
+                now = fresh
             if (row["kind"] == "assignment") != (passed is None):
                 raise RuntimeProblem("wrong result type for job")
             state = "submitted" if passed is None else ("accepted" if passed else "blocked")
@@ -465,6 +485,8 @@ class Runtime:
                 "UPDATE jobs SET state=?,result=?,lease_hash=NULL,expires=NULL,"
                 "artifact_sha256=? WHERE task_id=? AND job_id=?", (state, result, digest, tid, jid)
             )
+            if state == "accepted" and permit is not None and permit.attachment is not None:
+                permit.attachment.accepted(db, row, digest)
             record(db, tid, now, state, jid, result)
             return {"task_id": tid, "job_id": jid, "state": state, "attempt": row["attempt"]}
 
