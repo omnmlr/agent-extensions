@@ -8,6 +8,7 @@ import sqlite3
 import stat
 from contextlib import closing, contextmanager
 from pathlib import Path
+from time import monotonic_ns
 
 from .._paths import is_link, windows_path_ok
 
@@ -56,6 +57,31 @@ class RuntimeProblem(ValueError):
 
 class LostLease(RuntimeProblem):
     """A previous claim no longer owns the job."""
+
+
+class StorageContention(RuntimeProblem):
+    """SQLite BUSY/LOCKED with a sanitized transaction-local observation."""
+
+    def __init__(self, phase, code, elapsed_ns, rolled_back):
+        super().__init__("Runtime storage is locked. Inspect task status before retrying.")
+        self.phase = phase
+        self.code = code
+        self.elapsed_ms = round(elapsed_ns / 1_000_000, 3)
+        self.outcome = (
+            "not_started" if phase in ("open", "configure", "begin")
+            else "rolled_back" if rolled_back else "unknown"
+        )
+
+    def receipt(self):
+        return {
+            "error": str(self), "exit_code": 2,
+            "storage_contention": {
+                "phase": self.phase, "sqlite_errorcode": self.code,
+                "sqlite_result": {sqlite3.SQLITE_BUSY: "SQLITE_BUSY",
+                                  sqlite3.SQLITE_LOCKED: "SQLITE_LOCKED"}[self.code & 0xff],
+                "phase_elapsed_ms": self.elapsed_ms, "transaction_outcome": self.outcome,
+            },
+        }
 
 
 def local_path(value):
@@ -151,24 +177,41 @@ def initialize(state_dir: Path, project: Path) -> Path:
 
 @contextmanager
 def transaction(path: Path, *, write: bool = True):
-    """One connection per operation. Writers serialize before checking leases."""
+    """One connection per operation; no replay of a failed transaction."""
+    phase, started = "open", monotonic_ns()
+    failure_elapsed = None
+    rolled_back = False
     try:
         kwargs = {"timeout": 5.0, "isolation_level": None}
         if hasattr(sqlite3, "LEGACY_TRANSACTION_CONTROL"):
             kwargs["autocommit"] = sqlite3.LEGACY_TRANSACTION_CONTROL
         with closing(sqlite3.connect(path, **kwargs)) as db:
+            phase, started = "configure", monotonic_ns()
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys = ON")
             db.execute("PRAGMA trusted_schema = OFF")
             db.execute("PRAGMA synchronous = FULL")
+            phase, started = "begin", monotonic_ns()
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             try:
+                phase, started = "body", monotonic_ns()
                 yield db
+                phase, started = "commit", monotonic_ns()
                 db.commit()
             except BaseException:
+                failed_phase, original_elapsed = phase, monotonic_ns() - started
+                active = db.in_transaction
+                phase, started = "rollback", monotonic_ns()
                 db.rollback()
+                rolled_back = active and not db.in_transaction
+                phase, failure_elapsed = failed_phase, original_elapsed
                 raise
+            phase, started = "close", monotonic_ns()
     except sqlite3.Error as exc:
+        code = getattr(exc, "sqlite_errorcode", None)
+        if type(code) is int and (code & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            elapsed = failure_elapsed if failure_elapsed is not None else monotonic_ns() - started
+            raise StorageContention(phase, code, elapsed, rolled_back) from exc
         raise RuntimeProblem("runtime storage unavailable; check locks and disk space") from exc
 
 

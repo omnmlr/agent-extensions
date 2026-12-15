@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from agent_extensions.runtime import LostLease, Runtime, RuntimeProblem, _runner
+from agent_extensions.runtime import LostLease, Runtime, RuntimeProblem, _runner, _store, cli
 from agent_extensions.runtime._checks import inspect_file
 from agent_extensions.runtime._evidence import snapshot
 from agent_extensions.runtime._store import _SCHEMA_V1, _directory, initialize, transaction
@@ -560,6 +560,62 @@ class RuntimeTests(unittest.TestCase):
         r.retry(t, 1)
         (self.root / "0.json").write_text("{}")
         self.assertEqual(self.run_files()["checks"][0]["state"], "accepted")
+
+    def test_busy_start_of_finish_is_reported_without_changing_the_lease(self):
+        r,t = self.r,self.t
+        r.delegate(t, "Review a synthetic artifact")
+        claim = r.claim(t, "reviewer")
+        real_connect = sqlite3.connect
+
+        def short_wait(path, **kwargs):
+            return real_connect(path, **dict(kwargs, timeout=0.05))
+
+        args = SimpleNamespace(runtime_action="submit", state_dir=self.state,
+                               task_id=t, job_id=claim["job_id"], result="Local receipt text")
+        with closing(real_connect(r._path, isolation_level=None)) as holder:
+            holder.execute("BEGIN IMMEDIATE")
+            with patch.object(_store.sqlite3, "connect", side_effect=short_wait), \
+                    patch.object(cli, "Runtime", return_value=r), \
+                    patch.object(cli, "_read_lease", return_value=claim["lease"]):
+                response = cli._handle(args)
+            holder.rollback()
+        self.assertEqual(response["exit_code"], 2)
+        recorded = response["storage_contention"]
+        self.assertEqual((recorded["phase"], recorded["sqlite_result"], recorded["transaction_outcome"]),
+                         ("begin", "SQLITE_BUSY", "not_started"))
+        self.assertGreaterEqual(recorded["phase_elapsed_ms"], 0)
+        self.assertEqual(recorded["sqlite_errorcode"] & 0xff, sqlite3.SQLITE_BUSY)
+        self.assertNotIn(str(self.state), json.dumps(response))
+        self.assertNotIn(claim["lease"], json.dumps(response))
+        latest = r.status(t)["jobs"][0]
+        self.assertEqual((latest["state"], latest["expires"], latest["result"]),
+                         ("running", claim["expires"], None))
+        self.assertEqual(r.recover(t)["expired"], 0)
+        self.now += 11
+        self.assertEqual(r.recover(t)["expired"], 1)
+
+    def test_busy_commit_rolls_back_one_body_without_replaying(self):
+        r,t = self.r,self.t
+        real_connect = sqlite3.connect
+        calls = []
+
+        def short_wait(path, **kwargs):
+            return real_connect(path, **dict(kwargs, timeout=0.05))
+
+        with closing(real_connect(r._path, isolation_level=None)) as reader:
+            reader.execute("BEGIN")
+            before = reader.execute("SELECT objective FROM tasks WHERE task_id=?", (t,)).fetchone()[0]
+            with patch.object(_store.sqlite3, "connect", side_effect=short_wait):
+                with self.assertRaises(_store.StorageContention) as raised:
+                    with transaction(r._path) as db:
+                        calls.append("body")
+                        db.execute("UPDATE tasks SET objective='uncommitted fixture' WHERE task_id=?", (t,))
+            reader.rollback()
+        report = raised.exception.receipt()["storage_contention"]
+        self.assertEqual((report["phase"], report["sqlite_result"], report["transaction_outcome"]),
+                         ("commit", "SQLITE_BUSY", "rolled_back"))
+        self.assertEqual(calls, ["body"])
+        self.assertEqual(r.status(t)["objective"], before)
 
     def test_json_depth_limit_ignores_quoted_brackets(self):
         r, t = self.r, self.t
