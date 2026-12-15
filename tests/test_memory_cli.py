@@ -72,6 +72,41 @@ class MemoryCliTests(unittest.TestCase):
                          ["deleted_count"], 4)
         self.assertTrue((self.cwd / "task.json").exists())
 
+    def test_query_excerpt_and_exact_whole_local_and_imported_note(self):
+        suffix = "\nQueue checkpoint: wait for the separately reviewed receipt."
+        body = "x" * (2048 - len(suffix)) + suffix
+        record_id = self.cli("remember", "--project", "origin", "--stdin", stdin=body)["id"]
+        common = ("recall", "queue checkpoint", "--project", "origin", "--max-chars", "80")
+        prefix = self.cli(*common)
+        excerpt = self.cli(*common, "--excerpt")
+        prior, shown = prefix["records"][0], excerpt["records"][0]
+        self.assertEqual(prior["id"], shown["id"])
+        self.assertNotIn("Queue checkpoint", prior["text"])
+        self.assertIn(suffix.strip(), shown["text"])
+        self.assertTrue(shown["truncated"])
+        self.assertEqual(excerpt["shown_chars"], 80)
+        self.assertEqual(self.cli("recall", "--project", "origin", "--id", record_id,
+                                  "--max-chars", "2048")["records"][0]["text"], body)
+        error = self.cli("recall", "--project", "origin", "--excerpt", expect_success=False)
+        self.assertEqual(json.loads(error)["exit_code"], 2)
+        self.assertEqual(json.loads(error)["help"], "agent-extensions recall --help")
+        self.cli("handoff", "export", "excerpt-note.json", "--project", "origin",
+                 "--objective", "Review the same note", "--record", record_id)
+        digest = self.cli("handoff", "preview", "excerpt-note.json")["sha256"]
+        self.cli("handoff", "import", "excerpt-note.json", "--project", "other",
+                 "--confirm-digest", digest)
+        imported = self.cli("recall", "queue checkpoint", "--project", "other",
+                            "--handoff", digest, "--max-chars", "80", "--excerpt")["records"][0]
+        self.assertEqual(imported["origin"], "imported")
+        self.assertEqual(imported["handoff"], digest)
+        self.assertTrue(imported["truncated"])
+        self.assertIn(suffix.strip(), imported["text"])
+        got = self.cli("recall", "--project", "other", "--id", imported["id"],
+                       "--handoff", digest, "--max-chars", "2048")["records"][0]
+        self.assertEqual(got["text"], body)
+        self.assertIs(got["truncated"], False)
+        self.assertNotIn("excerpt", got)
+
     def test_cli_distinguishes_no_publish_from_pending_staging_cleanup(self):
         from agent_extensions.__main__ import main
 
