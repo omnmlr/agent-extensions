@@ -8,6 +8,9 @@ from ._store import RuntimeProblem, StorageContention
 def handle(args):
     try:
         action = args.background_action
+        if action == "wait":
+            from ._background_wait import wait_for_receipt
+            return wait_for_receipt(args.state_dir, args.project, args.request_id, args.max_seconds)
         runtime = BackgroundRuntime(args.state_dir, project=args.project, create=action == "create")
         if action == "create":
             return runtime.persist(args.objective, profile=args.profile)
@@ -61,7 +64,7 @@ def register(actions):
         node.set_defaults(handler=handle)
         if name == "status":
             node.add_argument("task_id", nargs="?")
-        elif name not in ("create", "receipt"):
+        elif name not in ("create", "receipt", "wait"):
             node.add_argument("task_id")
         return node
 
@@ -87,6 +90,9 @@ def register(actions):
     status = verb("status", "inspect only this namespace; no file read by default")
     status.add_argument("--verify-files", action="store_true", help="explicitly re-read accepted files")
     verb("receipt", "inspect one background launch receipt").add_argument("request_id")
+    wait = verb("wait", "observe one receipt in the foreground without starting or stopping work")
+    wait.add_argument("request_id")
+    wait.add_argument("--max-seconds", type=float, required=True, help="observer budget, 1..60 seconds")
     verb("receipts", "inspect a bounded page of this task's launch receipts").add_argument(
         "--before", metavar="RECEIPT"
     )

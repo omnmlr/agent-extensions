@@ -101,13 +101,12 @@ def _local_root(value, *, create=False, project=False):
     return path
 
 
-class BackgroundRuntime(Runtime):
-    """Isolated finite file-check scope, never opened by ordinary Runtime."""
+class _BackgroundPaths:
+    """Resolve private background paths without opening a database."""
 
     def __init__(self, state_dir, *, project=None, create=False):
         if sys.platform != "linux":
             raise RuntimeProblem("background file checks are qualified only on supported Linux installations")
-        self._lease_seconds = 900
         self._clock = time.time
         self.project = _local_root(project if project is not None else Path.cwd(), project=True)
         self.state_dir = _local_root(state_dir, create=create)
@@ -134,19 +133,7 @@ class BackgroundRuntime(Runtime):
             self.identities = self._identities()
         except FileNotFoundError:
             raise RuntimeProblem("background state does not exist; create an explicit task first") from None
-        with transaction(self._path, write=new_file) as db:
-            if new_file:
-                _initialize_schema(db, self.project)
-                for statement in _SCHEMA:
-                    db.execute(statement)
-                db.execute(f"PRAGMA application_id={_APP}")
-                db.execute("PRAGMA user_version=4")
-            app, version = (db.execute("PRAGMA " + key).fetchone()[0]
-                            for key in ("application_id", "user_version"))
-            if (app, version) != (_APP, 4):
-                raise RuntimeProblem("unknown background state; no migration or repair is performed")
-            if db.execute("SELECT 1 FROM tasks WHERE project!=? LIMIT 1", (str(self.project),)).fetchone():
-                raise RuntimeProblem("state belongs to another project")
+        self._new_file = new_file
 
     def _identities(self):
         return [
@@ -165,6 +152,28 @@ class BackgroundRuntime(Runtime):
             if current != identities[index]:
                 return "project_identity_changed" if index == 0 else "state_identity_changed"
         return None
+
+
+class BackgroundRuntime(_BackgroundPaths, Runtime):
+    """Isolated finite file-check scope, never opened by ordinary Runtime."""
+
+    def __init__(self, state_dir, *, project=None, create=False):
+        super().__init__(state_dir, project=project, create=create)
+        self._lease_seconds = 900
+        new_file = self._new_file
+        with transaction(self._path, write=new_file) as db:
+            if new_file:
+                _initialize_schema(db, self.project)
+                for statement in _SCHEMA:
+                    db.execute(statement)
+                db.execute(f"PRAGMA application_id={_APP}")
+                db.execute("PRAGMA user_version=4")
+            app, version = (db.execute("PRAGMA " + key).fetchone()[0]
+                            for key in ("application_id", "user_version"))
+            if (app, version) != (_APP, 4):
+                raise RuntimeProblem("unknown background state; no migration or repair is performed")
+            if db.execute("SELECT 1 FROM tasks WHERE project!=? LIMIT 1", (str(self.project),)).fetchone():
+                raise RuntimeProblem("state belongs to another project")
 
 
 def _json(value):
@@ -504,35 +513,38 @@ class _Attachment:
         return _resident._loss(resident, permit, fresh) or "drained"
 
 
+def _receipt_snapshot(db, clock, request_id, row):
+    snapshot = json.loads(row["snapshot"])
+    resident = _resident.describe(db, row["task_id"], clock())
+    live = resident if resident and resident["generation"] == row["generation"] else None
+    return {
+        "request_id": request_id, "task_id": row["task_id"],
+        "spawn_observed": bool(row["spawned"]),
+        "admission": row["admission"], "denial": row["denial"],
+        "generation": row["generation"], "durable_worker_terminal": row["terminal"],
+        "startup_window_observation": (
+            _startup_loss(row, clock(), time.monotonic())
+            if row["admission"] == "issued" else None
+        ),
+        "os_process_exit": "not_observed",
+        "first_claim": None if row["first_job"] is None else {
+            "job_id": row["first_job"], "attempt": row["first_attempt"]
+        },
+        "resident_observation": None if live is None else live["state"],
+        "selected_job_ids": [j for j, selected, _, _, _, _ in snapshot if selected],
+        "historical_accepted_not_revalidated": _historical(snapshot),
+        "accepted_this_generation": [
+            {"job_id": jid, "attempt": attempt} for jid, attempt in db.execute(
+                "SELECT job_id,attempt FROM detach_accepted WHERE request_id=? ORDER BY job_id",
+                (request_id,),
+            )
+        ],
+    }
+
+
 def receipt(runtime, request_id):
     with transaction(runtime._path, write=False) as db:
-        row = _request(db, request_id)
-        snapshot = json.loads(row["snapshot"])
-        resident = _resident.describe(db, row["task_id"], runtime._clock())
-        live = resident if resident and resident["generation"] == row["generation"] else None
-        return {
-            "request_id": request_id, "task_id": row["task_id"],
-            "spawn_observed": bool(row["spawned"]),
-            "admission": row["admission"], "denial": row["denial"],
-            "generation": row["generation"], "durable_worker_terminal": row["terminal"],
-            "startup_window_observation": (
-                _startup_loss(row, runtime._clock(), time.monotonic())
-                if row["admission"] == "issued" else None
-            ),
-            "os_process_exit": "not_observed",
-            "first_claim": None if row["first_job"] is None else {
-                "job_id": row["first_job"], "attempt": row["first_attempt"]
-            },
-            "resident_observation": None if live is None else live["state"],
-            "selected_job_ids": [j for j, selected, _, _, _, _ in snapshot if selected],
-            "historical_accepted_not_revalidated": _historical(snapshot),
-            "accepted_this_generation": [
-                {"job_id": jid, "attempt": attempt} for jid, attempt in db.execute(
-                    "SELECT job_id,attempt FROM detach_accepted WHERE request_id=? ORDER BY job_id",
-                    (request_id,),
-                )
-            ],
-        }
+        return _receipt_snapshot(db, runtime._clock, request_id, _request(db, request_id))
 
 
 def receipts(runtime, tid, *, before=None):

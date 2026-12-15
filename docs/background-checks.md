@@ -87,6 +87,30 @@ A failed prerequisite or stale accepted result is not auto-reset. This
 background interface has no retry or recheck verb; preserve that history
 and explicitly enroll a fresh check set if you still need to run it.
 
+### Optional foreground wait
+
+```sh
+agent-extensions runtime background wait RECEIPT --max-seconds 30
+```
+
+This only observes one already-known receipt in the same project. It does
+not launch work, verify artifact contents, change a lease, send a
+notification, or monitor anything after the command returns. Set a finite
+observer budget of 1–60 seconds. The last on-time observation, if there was
+one, is the same receipt as the normal inspection command. Its durable
+terminal state is not proof of OS exit. For example, a durable
+`superseded` result means expired authority was replaced; it does not say
+the prior process exited or the task completed.
+
+An observed drain exits 0. A denied admission, other observed terminal
+reason, or expiration of the observer budget exits 1 with a distinct
+outcome. If storage is busy through the whole observation and no receipt
+could be read, it exits 2 without a fabricated snapshot. Unknown or
+unreadable state is likewise an error. Ctrl+C exits 130. Timeout and
+Ctrl+C stop **only the observer**; use the same-scope `pause` or `stop`
+command if you intend to revoke work. Reads do not wait for a SQLite busy
+handler; OS scheduling and trusted local I/O can still delay command return.
+
 ## Qualification boundary
 
 This is an isolated development candidate; its presence is not an
