@@ -73,7 +73,7 @@ exposes read-only discovery, not a shell.
 | Extension | Try it | Limit |
 | --- | --- | --- |
 | [Persistence](docs/runtime.md) | `runtime persist`, `checkpoint`, `pause`, `resume`, `run`, `worker` | Finite local worker for selected checks, not an always-on background service or model runner. |
-| [Memory](docs/memory.md) | `remember`, `recall`, `forget`, `handoff` | Selected notes and reviewed JSON snapshots, not a live session transfer. |
+| [Memory](docs/memory.md) | `remember`, `recall`, `forget`, `handoff`, `handoff-brief` | Selected notes, JSON snapshots and [reviewed file attachments](docs/handoff-brief.md), not a live session transfer. |
 | [Collaboration](docs/runtime.md) | `runtime delegate`, `claim`, `submit`, `review` | Workers must participate. A label is not proof of identity. |
 | [Verification](docs/evidence.md) | `verify` a file digest, typed JSON value or array length against a manifest | Agreement with supplied criteria does not establish their correctness. |
 | [Observability](docs/evidence.md) | `usage`, `benchmark`, `detect` on explicitly supplied records | A measured difference does not reveal why a model changed. |

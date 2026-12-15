@@ -41,6 +41,9 @@ arguments. Never submit secrets. Arguments can appear in process lists and histo
 
 ## Move a task from one agent to another
 
+For a reviewer who needs only a few fields, use a [reviewed handoff brief](handoff-brief.md)
+instead of attaching or importing the whole snapshot.
+
 For example, save a decision while working with Claude Code, then continue in
 Codex or OpenCode. Use your own terminal in a private directory **outside** version
 control or shared sync folders. Substitute the ID returned above; omit `--record`
