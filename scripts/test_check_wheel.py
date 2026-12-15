@@ -134,7 +134,9 @@ class StagingChecks(unittest.TestCase):
                     stdout = None
                     if "capabilities" in args:
                         stdout = json.dumps({"modules": {
-                            name: [] for name in ("installer", "perception", "runtime", "memory", "evidence")
+                            name: [] for name in (
+                                "installer", "perception", "runtime", "memory", "evidence", "skill_inspect",
+                            )
                         }}).encode()
                     return CompletedProcess(args, 0, stdout=stdout)
 
