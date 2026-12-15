@@ -534,6 +534,44 @@ class DetectionTests(TempCase):
         self.assertIsNone(verdict["baseline"]["median_elapsed_ms"])
         self.assertEqual(verdict["loss_share_ci95"][0], 0)
 
+    def test_timing_compares_matched_tasks_not_pooled_medians(self):
+        a, b = copy.deepcopy(self.before["report"]), copy.deepcopy(self.after["report"])
+        a["cases"], b["cases"] = a["cases"][:3], b["cases"][:3]
+        for report, times in ((a, (1, 2, 1000)), (b, (2, 3, 0))):
+            for case, elapsed in zip(report["cases"], times):
+                for trial in case["trials"]:
+                    trial.update(status="pass", elapsed_ms=elapsed)
+        b["cases"].reverse()
+        result = compare(a, b)
+        self.assertEqual(result["baseline"]["median_elapsed_ms"], 2)
+        self.assertEqual(result["candidate"]["median_elapsed_ms"], 2)
+        paired = result["paired_timing"]
+        self.assertEqual((paired["median_task_delta_ms"], paired["slower_tasks"],
+                          paired["faster_tasks"], paired["tied_tasks"]), (1, 2, 1, 0))
+        self.assertEqual(result["verdict"], "insufficient_tasks")
+
+    def test_paired_timing_excludes_failed_tasks_and_requires_all_eligible_timings(self):
+        a, b = copy.deepcopy(self.before["report"]), copy.deepcopy(self.before["report"])
+        b.update(run="b", recorded_at="2026-01-02T00:00:00Z")
+        a["cases"], b["cases"] = a["cases"][:3], b["cases"][:3]
+        for report in (a, b):
+            report["repetitions"] = 2
+            for case in report["cases"]:
+                case["trials"] = [{"status": "pass", "elapsed_ms": 10} for _ in range(2)]
+        b["cases"][0]["trials"][0]["elapsed_ms"] = 9
+        b["cases"][2]["trials"][1] = {"status": "fail", "elapsed_ms": 1}
+        paired = compare(a, b)["paired_timing"]
+        self.assertEqual((paired["eligible_tasks"], paired["timed_tasks"],
+                          paired["outcome_excluded_tasks"], paired["median_task_delta_ms"]),
+                         (2, 2, 1, -0.25))
+        a["cases"][0]["trials"][0]["elapsed_ms"] = None
+        paired = compare(a, b)["paired_timing"]
+        self.assertEqual((paired["timed_tasks"], paired["untimed_eligible_tasks"]), (1, 1))
+        self.assertIsNone(paired["median_task_delta_ms"])
+        self.assertIsNone(paired["faster_tasks"])
+        b["cases"][0]["trials"][0]["status"] = "unknown"
+        self.assertNotIn("paired_timing", compare(a, b))
+
     def test_sign_test_exact_small_null(self):
         # Enumerate every sign-count possibility for up to 16 changing tasks.
         for n in range(1, 17):

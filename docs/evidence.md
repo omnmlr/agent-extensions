@@ -111,6 +111,18 @@ For a real run, prepare the `ae.benchmark.v1` plan as in the fixture, mark it `m
 
 `detect` accepts these benchmark results or the nested `ae.eval.v1` report alone (≤4 MiB, ≤2,048 cases and 8,192 trials). For externally graded results, set each trial's `status` to `pass`, `fail`, `unknown` or `limited` and `elapsed_ms` to a nonnegative integer or null. Timing medians require full coverage and are descriptive only. Never mark a rate limit as an incorrect answer. A benchmark envelope must match its nested pass, fail and unknown counts and exit code. This checks consistency, not authenticity: preserve the original trusted plan and captured files for independent re-grading.
 
+`paired_timing` gives equal weight to each task that passed every repeat in
+both runs. For each eligible task it subtracts the baseline median from the
+candidate median, then reports the median of those differences and counts of
+faster, slower and tied tasks. It pairs tasks by ID, not repeat position.
+The timing summary is null when an eligible task lacks timing or there are no
+eligible tasks. The coverage counts stay visible. This is descriptive, not an
+alert or a test: it excludes failed tasks and can miss changes affecting only
+those tasks. It is not an overall speed estimate. Displayed medians can round
+at very large durations. Run duration is not model inference latency unless
+you captured that narrower measurement consistently. Valid timing values do
+not change the outcome verdict.
+
 - Supply distinct run IDs and increasing timestamps. Match provider, agent, model and pinned version, reasoning, prompts, context, toolset, sampler (including seed policy), harness, execution environment, limits and grader. Fingerprint canonical inputs with SHA-256, not secret-bearing raw prompts in reports. Record network and load conditions when relevant. Both model and model version must avoid explicit floating selectors: latest, unknown, floating, default, current, rolling, stable, auto or unpinned, alone or as a delimited suffix. This conservative rule rejects aliases even alongside a separate resolved version. Opaque identifiers and matching fingerprints are **not** proof the underlying model or conditions stayed fixed.
 - Match all tasks with equal repeat counts. No dropping failed or slow cases. Missing trials or altered settings block inference. Repeated attempts belong within one independent task; identical prompt/context pairs cannot be split into extra cases.
 - Preselect a single comparison. The endpoint is paired task direction: compare passes per task, remove ties, use an [exact two-sided binomial sign test](https://www.itl.nist.gov/div898/software/dataplot/refman1/ch3/t_test.pdf#page=5) under independent fair signs. The [95% Wilson interval](https://www.itl.nist.gov/div898/handbook/prc/section2/prc241.htm) estimates the share of **changed tasks that worsened**, not the mean quality change. P-values below 1e-300 are upper-bounded, not rounded to zero.

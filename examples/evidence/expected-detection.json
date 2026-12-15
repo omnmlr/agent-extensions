@@ -37,6 +37,17 @@
     "non_tied_tasks": 8,
     "p_two_sided": 0.0078125,
     "p_upper_bound": false,
+    "paired_timing": {
+        "eligible_tasks": 4,
+        "faster_tasks": null,
+        "median_task_delta_ms": null,
+        "outcome_excluded_tasks": 8,
+        "scope": "tasks with all trials passing in both runs",
+        "slower_tasks": null,
+        "tied_tasks": null,
+        "timed_tasks": 0,
+        "untimed_eligible_tasks": 4
+    },
     "pass_rate_delta": -0.2222222222222222,
     "tasks": 12,
     "test": "paired task sign, excluding ties",

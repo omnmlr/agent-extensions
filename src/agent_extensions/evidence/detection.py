@@ -128,6 +128,46 @@ def _summary(cases: dict) -> dict:
     }
 
 
+def _twice_median(values: list[int]) -> int:
+    """Exact integer arithmetic, including half-unit medians."""
+    ordered = sorted(values)
+    return ordered[len(ordered) // 2] + ordered[(len(ordered) - 1) // 2]
+
+
+def _paired_timing(before: dict, after: dict) -> dict:
+    """Compare successful task timings without pairing arbitrary repeat positions."""
+    deltas = []
+    outcome_excluded = untimed = 0
+    for key, case in before.items():
+        a, b = case["trials"], after[key]["trials"]
+        if any(trial["status"] != "pass" for trials in (a, b) for trial in trials):
+            outcome_excluded += 1
+            continue
+        left = [trial["elapsed_ms"] for trial in a]
+        right = [trial["elapsed_ms"] for trial in b]
+        if None in left or None in right:
+            untimed += 1
+            continue
+        # Double the medians while computing deltas: even-sized tasks can have
+        # half-millisecond medians. Keep comparisons exact until JSON display.
+        deltas.append(_twice_median(right) - _twice_median(left))
+    paired = len(deltas)
+    full_coverage = paired > 0 and untimed == 0
+    # The median of half-integer deltas can itself be a quarter millisecond.
+    delta = _twice_median(deltas) / 4 if full_coverage else None
+    return {
+        "scope": "tasks with all trials passing in both runs",
+        "eligible_tasks": paired + untimed,
+        "timed_tasks": paired,
+        "untimed_eligible_tasks": untimed,
+        "outcome_excluded_tasks": outcome_excluded,
+        "median_task_delta_ms": delta,
+        "faster_tasks": sum(d < 0 for d in deltas) if full_coverage else None,
+        "slower_tasks": sum(d > 0 for d in deltas) if full_coverage else None,
+        "tied_tasks": deltas.count(0) if full_coverage else None,
+    }
+
+
 def compare(left: dict, right: dict) -> dict:
     before, after = validate_report(left), validate_report(right)
     differences = _unmatched(left, right, before, after)
@@ -162,6 +202,7 @@ def compare(left: dict, right: dict) -> dict:
         "losses": losses, "gains": gains, "ties": changes.count(0),
         "non_tied_tasks": losses + gains, "minimum_non_tied_for_alpha": _MIN_NON_TIED,
         "pass_rate_delta": delta, "minimum_absolute_delta": _MIN_DIFFERENCE,
+        "paired_timing": _paired_timing(before, after),
         "test": "paired task sign, excluding ties", "alpha": _ALPHA, **test,
         "interpretation": "Observed outcomes only. No signal is not proof of equivalence. Cause unknown.",
     }

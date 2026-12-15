@@ -12,7 +12,7 @@ from pathlib import Path
 from . import __version__
 from ._paths import has_network_path_prefix, valid_windows_spelling, windows_path_ok
 
-_MODULES = ("installer", "perception", "runtime", "memory", "evidence")
+_MODULES = ("installer", "perception", "runtime", "memory", "evidence", "briefing")
 
 
 def _error(message: str, command: str = "") -> int:
