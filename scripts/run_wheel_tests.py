@@ -6,7 +6,7 @@ import shutil
 import sys
 import unittest
 
-_MEDIA_PREFIX = "test_perception.RealMediaTests."
+_MEDIA_PREFIX = ("test_perception.RealMediaTests.", "test_perception_regions.ScreenshotTests.")
 
 
 class Result(unittest.TextTestResult):
