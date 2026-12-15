@@ -95,7 +95,8 @@ as the CLI.
 | [Interoperability](docs/adapters.md) | `capabilities`, `doctor`, `enable`, `repair`, `connect` | Finding a binary does not prove login or host compatibility. |
 | [Perception](docs/perception.md) | `perception inspect`, `watch`, `listen`, `compare` on local media | Requires FFmpeg and ffprobe. Timestamped samples and levels are not transcription or continuous video understanding. |
 
-Use `agent-extensions --help` to see exactly what your checkout contains.
+Use `agent-extensions capabilities --extensions` for a [static JSON catalog](docs/agent-assisted-install.md#discover-extension-options-before-choosing-skills).
+Use `agent-extensions --help` for the full command list.
 Prefix queue actions with `agent-extensions runtime`. The slower, normal and
 faster profiles control dispatch timing and concurrency, not model reasoning
 or subscription limits.

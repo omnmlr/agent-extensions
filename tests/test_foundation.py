@@ -209,6 +209,78 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(data["modules"], {"installer": ["example"]})
         self.assertNotIn("secret", out)
 
+    def test_extension_catalog_is_static_and_does_not_probe_installation(self):
+        from agent_extensions import installer
+        from agent_extensions._skill_templates import EXTENSIONS
+
+        cli.build_parser()  # Warm fixed package and standard-library imports.
+        prevented = AssertionError("catalog must not inspect or spawn a host")
+        with (patch.object(installer, "capabilities", side_effect=prevented),
+              patch.object(installer, "_windows_policy", side_effect=prevented),
+              patch.object(installer.shutil, "which", side_effect=prevented),
+              patch.object(cli, "_state_dir", side_effect=prevented),
+              patch.object(os, "getcwd", side_effect=prevented),
+              patch.object(subprocess, "Popen", side_effect=prevented)):
+            code, out, err = self.invoke("--state-dir", "unused-private-state", "capabilities", "--extensions")
+        self.assertEqual((code, err), (0, ""))
+        self.assertNotIn("unused-private-state", out)
+        data = json.loads(out)
+        self.assertEqual(set(data), {"schema", "version", "observation", "environment_probed", "extensions"})
+        self.assertEqual(data["schema"], "agent-extensions.extension-catalog/v1")
+        self.assertEqual(data["version"], __version__)
+        self.assertEqual(data["observation"], "static_package_catalog")
+        self.assertIs(data["environment_probed"], False)
+        self.assertEqual([row["id"] for row in data["extensions"]], list(EXTENSIONS))
+        route_by_argv = {}
+        for row in data["extensions"]:
+            self.assertEqual(set(row), {"id", "skill", "description", "registered_commands"})
+            self.assertEqual(row["skill"], "ae-" + row["id"])
+            self.assertEqual(row["description"], EXTENSIONS[row["id"]][0])
+            self.assertTrue(row["registered_commands"])
+            for command in row["registered_commands"]:
+                argv = tuple(command["argv"])
+                self.assertNotIn(argv, route_by_argv)
+                route_by_argv[argv] = command
+        self.assertEqual(route_by_argv["perception", "inspect"]["requires"], ["ffprobe"])
+        self.assertEqual(route_by_argv["perception", "listen"]["requires"], ["ffmpeg", "ffprobe"])
+        background = route_by_argv["runtime", "background", "start"]
+        self.assertEqual(background["platforms"], ["linux"])
+        self.assertEqual(background["activation"], "explicit_opt_in")
+        self.assertEqual(background["noninteractive_required_options"], ["--receipt-id"])
+        wait = route_by_argv["runtime", "background", "wait"]
+        self.assertEqual(wait["requires"], ["existing_local_receipt"])
+        self.assertEqual(wait["platforms"], ["linux"])
+        self.assertEqual(wait["required_options"], ["--max-seconds"])
+        self.assertEqual(route_by_argv["mcp",]["tool"], "ae_verify_pinned")
+        self.assertEqual(route_by_argv["mcp",]["activation"], "explicit_opt_in")
+
+    def test_extension_catalog_routes_and_options_match_the_registered_parser(self):
+        code, stdout, err = self.invoke("capabilities", "--extensions")
+        self.assertEqual((code, err), (0, ""))
+        data = json.loads(stdout)
+        parser = cli.build_parser()
+        for row in data["extensions"]:
+            for command in row["registered_commands"]:
+                argv = command["argv"]
+                with self.subTest(extension=row["id"], argv=argv):
+                    output = io.StringIO()
+                    with redirect_stdout(output), self.assertRaises(SystemExit) as caught:
+                        parser.parse_args([*argv, "--help"])
+                    self.assertEqual(caught.exception.code, 0)
+                    self.assertIn("usage:", output.getvalue())
+                    for field in ("required_options", "noninteractive_required_options"):
+                        for option in command.get(field, []):
+                            self.assertIn(option, output.getvalue())
+
+    def test_extension_catalog_does_not_advertise_commands_missing_from_the_build(self):
+        probe = Mock(side_effect=AssertionError("not an environment report"))
+        self.fake(lambda _: {}, probe=probe)
+        code, out, err = self.invoke("capabilities", "--extensions")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(len(json.loads(out)["extensions"]), 7)
+        self.assertTrue(all(not row["registered_commands"] for row in json.loads(out)["extensions"]))
+        probe.assert_not_called()
+
     def test_only_valid_exit_codes_are_propagated(self):
         self.fake(lambda args: result)
         for code in (0, 1, 2, 130):

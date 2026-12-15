@@ -38,6 +38,28 @@ brief, so the attachment does not carry an identifier for the unselected source.
 A brief is limited to 16 selected items and 8,192 UTF-8 bytes including its heading.
 The command fails rather than silently cutting context.
 
+## Optional: include a known Git base
+
+If the recipient needs a starting revision, run this yourself in your
+ordinary, trusted local checkout. Do not use an unfamiliar or redirected
+checkout. [Git](https://git-scm.com/docs/git-rev-parse) checks that HEAD
+resolves to a commit; `--no-lazy-fetch` prevents fetching a missing object.
+
+    git --no-lazy-fetch rev-parse --verify -q 'HEAD^{commit}'
+
+Copy only the full lowercase ID. If the command fails, Git lacks the option,
+or no ID is printed, omit the revision. In your private scratch directory
+outside version control, substitute the ID for FULL_COMMIT_ID:
+
+    agent-extensions handoff export base-task.json --project demo --objective "Review from the known base" --revision FULL_COMMIT_ID
+    agent-extensions handoff-brief plan base-task.json --project demo --recipient codex --include revision
+
+If that is the revision you want to share, use `base-task.json` and the same
+`--include revision` selection in the reviewed prepare step above. Agent
+Extensions does not run Git, read repository metadata, or stage, commit or
+push anything. This is a known base, not a snapshot of working-tree changes,
+a backup, a new checkpoint, or release evidence.
+
 ## Attach manually in the client you chose
 
 Open the local client yourself. Select the one brief file, not the source JSON,
