@@ -1,0 +1,151 @@
+"""Terminal and stdio entry points. Only package-owned modules can register commands."""
+
+import argparse
+import json
+import os
+import sys
+from contextlib import suppress
+from importlib import import_module
+from importlib.util import find_spec
+from pathlib import Path
+
+from . import __version__
+
+_MODULES = ("installer", "perception", "runtime", "memory", "evidence")
+
+
+def _error(message: str, command: str = "") -> int:
+    # Invalid inputs can contain objectives, private paths or credentials.
+    # Do not echo argv, environment variables or raw OS / parser exceptions.
+    help_command = f"{command} --help" if command else "agent-extensions --help"
+    print(json.dumps({"error": message, "help": help_command, "exit_code": 2}), file=sys.stderr)
+    return 2
+
+
+class Parser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        kwargs["allow_abbrev"] = False
+        super().__init__(*args, **kwargs)
+
+    def error(self, message):
+        self.exit(_error("Invalid arguments.", self.prog))
+
+
+def _state_dir(value: str | None) -> Path:
+    if value is None:
+        value = os.environ.get("AGENT_EXTENSIONS_STATE_DIR")
+    if value is None:
+        return Path.home() / ".agent-extensions"
+    if not value.strip() or "\x00" in value:
+        raise ValueError("Invalid state directory")
+    return Path(value).expanduser()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = Parser(
+        prog="agent-extensions",
+        description="Local tools for coding agents. Run COMMAND --help for details.",
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument(
+        "--state-dir",
+        metavar="PATH",
+        help="State location (default: AGENT_EXTENSIONS_STATE_DIR or ~/.agent-extensions).",
+    )
+    commands = parser.add_subparsers(dest="_ae_command", required=True, metavar="COMMAND")
+    modules = {}
+    probe = None
+    for name in _MODULES:
+        qualified = f"agent_extensions.{name}"
+        if find_spec(qualified) is None:
+            continue
+        # A missing extension is fine. A broken dependency inside one isn't.
+        module = import_module(qualified)
+        before = set(commands.choices)
+        module.register(commands)
+        modules[name] = sorted(set(commands.choices) - before)
+        if name == "installer":
+            probe = getattr(module, "capabilities", None)
+
+    def capabilities(_args):
+        result = {
+            "name": "agent-extensions",
+            "version": __version__,
+            "commands": sorted(commands.choices),
+            "modules": modules,
+        }
+        if probe is not None:
+            report = probe()
+            # Deliberately omit paths, environments, config contents and identities.
+            result["agents_on_path"] = {
+                agent: report["agents"][agent]["on_path"] is True
+                for agent in ("claude-code", "codex", "opencode")
+                if agent in report["agents"]
+            }
+            result["dependencies_on_path"] = {
+                tool: report["dependencies"][tool] is True
+                for tool in ("ffmpeg", "ffprobe", "git")
+                if tool in report["dependencies"]
+            }
+        return result
+
+    commands.add_parser("capabilities", help="List available commands without running them.").set_defaults(
+        handler=capabilities
+    )
+    commands.add_parser("mcp", help="Serve read-only discovery on stdio.").set_defaults(
+        handler=capabilities, mcp_stdio=True
+    )
+    return parser
+
+
+def _dispatch(argv) -> int:
+    args = build_parser().parse_args(argv)
+    if not hasattr(args, "command"):
+        args.command = args._ae_command
+    help_command = f"agent-extensions {args._ae_command}"
+    if args._ae_command not in ("mcp", "capabilities"):
+        try:
+            args.state_dir = _state_dir(args.state_dir)
+        except (ValueError, OSError, RuntimeError):
+            return _error("Invalid state directory. Check --state-dir or AGENT_EXTENSIONS_STATE_DIR.")
+    try:
+        result = args.handler(args)
+        if not isinstance(result, dict):
+            return _error("Invalid command result.", help_command)
+        code = result.get("exit_code", 0)
+        if type(code) is not int or code not in (0, 1, 2):
+            return _error("Invalid command exit code.", help_command)
+        if getattr(args, "mcp_stdio", False):
+            from .mcp import serve
+
+            return serve(sys.stdin.buffer, sys.stdout.buffer, result)
+        print(json.dumps(result, allow_nan=False))
+        return code
+    except BrokenPipeError:
+        return 1
+    except (ValueError, OSError):
+        return _error("Command failed. Check inputs, access permissions and dependencies.", help_command)
+
+
+def main(argv=None) -> int:
+    try:
+        try:
+            return _dispatch(argv)
+        finally:
+            # Includes argparse's --help/--version SystemExit paths. At interpreter
+            # shutdown it is too late to handle a buffered write to a closed pipe.
+            sys.stdout.flush()
+    except KeyboardInterrupt:
+        # A foreground interrupt is not evidence of a pause or a rollback.
+        return 130
+    except BrokenPipeError:
+        if sys.stdout is sys.__stdout__:
+            # Never close a caller's replacement stream. Closing the real one
+            # avoids Python's second flush and its unrelated shutdown status 120.
+            with suppress(BrokenPipeError):
+                sys.stdout.close()
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

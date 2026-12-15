@@ -1,0 +1,20 @@
+{
+  "schema": "ae.verify.v1",
+  "checks": [
+    {
+      "id": "exact-output",
+      "file": "result.json",
+      "sha256": "7938b47304320d354276700325313e6e6a43f1a0a4a1397714018bb7f51b0f6f"
+    },
+    {
+      "id": "accepted",
+      "file": "result.json",
+      "at": [
+        "records",
+        0,
+        "accepted"
+      ],
+      "equals": true
+    }
+  ]
+}

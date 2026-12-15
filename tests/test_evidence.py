@@ -1,0 +1,478 @@
+"""All logs and benchmark cases are synthetic. No provider traffic or real histories."""
+
+import copy
+from hashlib import sha256
+import json
+import math
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import MagicMock, patch
+
+from agent_extensions.evidence import _input, benchmark, detect, usage, verify
+from agent_extensions.evidence.detection import _sign_test, compare
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLES = ROOT / "examples" / "evidence"
+
+
+def cli(*args):
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "agent_extensions.evidence", *args],
+        cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+        capture_output=True, text=True, check=False, timeout=10,
+    )
+    if result.stderr:
+        raise AssertionError(result.stderr)
+    data = json.loads(result.stdout)
+    if result.returncode != data["exit_code"]:
+        raise AssertionError("exit status disagrees with the report")
+    return data
+
+
+class TempCase(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def write(self, value, path="manifest.json"):
+        file = self.root / path
+        file.write_text(value if isinstance(value, str) else json.dumps(value), encoding="utf-8")
+        return file
+
+
+class FileSnapshotTests(unittest.TestCase):
+    @staticmethod
+    def snapshot(**changes):
+        return SimpleNamespace(**{
+            "st_dev": 1, "st_ino": 2, "st_mode": stat.S_IFREG | 0o644, "st_nlink": 1,
+            "st_size": 3, "st_mtime_ns": 11, "st_ctime_ns": 7,
+            "st_birthtime_ns": 7, "st_file_attributes": 0, **changes,
+        })
+
+    def read_with_stats(self, before, opened, after, *, os_name):
+        path = Path("fixture")
+        self.stream = MagicMock()
+        self.stream.__enter__.return_value = self.stream
+        self.stream.fileno.return_value = 123
+        self.stream.read.return_value = b"abc"
+        with (
+            patch.object(_input.os, "name", os_name),
+            patch.object(_input.os, "stat", return_value=before),
+            patch.object(_input.os, "open", return_value=123),
+            patch.object(_input.os, "fdopen", return_value=self.stream),
+            patch.object(_input.os, "fstat", side_effect=[opened, after]),
+        ):
+            return _input._read_at(path, 3, None, True)
+
+    def test_windows_path_birthtime_and_descriptor_ctime_can_differ(self):
+        # CPython #157671: same NTFS file, path ctime is creation time and handle
+        # ctime is metadata change time. Keep each stability comparison meaningful.
+        before = self.snapshot()
+        opened = self.snapshot(st_ctime_ns=13)
+        self.assertEqual(self.read_with_stats(before, opened, opened, os_name="nt"), b"abc")
+        del before.st_birthtime_ns
+        del opened.st_birthtime_ns
+        self.assertEqual(self.read_with_stats(before, opened, opened, os_name="nt"), b"abc")
+
+    def test_initial_snapshot_catches_different_metadata_before_read(self):
+        before = self.snapshot()
+        for name, field, value in (
+            ("nt", "st_dev", 9), ("nt", "st_ino", 9),
+            ("nt", "st_size", 9), ("nt", "st_mtime_ns", 9),
+            ("nt", "st_birthtime_ns", 9), ("posix", "st_ctime_ns", 9),
+            ("nt", "st_nlink", 2), ("nt", "st_file_attributes", stat.FILE_ATTRIBUTE_REPARSE_POINT),
+        ):
+            with self.subTest(name=name, field=field):
+                opened = self.snapshot(**{field: value})
+                with self.assertRaises(_input.InputError):
+                    self.read_with_stats(before, opened, opened, os_name=name)
+                self.stream.read.assert_not_called()
+
+    def test_same_descriptor_snapshot_still_checks_read_consistency(self):
+        opened = self.snapshot()
+        for field, value in (
+            ("st_mtime_ns", 9), ("st_ctime_ns", 9), ("st_size", 9), ("st_nlink", 2),
+        ):
+            with self.subTest(field=field):
+                after = self.snapshot(**{field: value})
+                with self.assertRaisesRegex(_input.InputError, "file changed during read"):
+                    self.read_with_stats(opened, opened, after, os_name="nt")
+                self.stream.read.assert_called_once_with(4)
+
+
+class VerificationTests(TempCase):
+    def evaluate(self, *checks):
+        return verify(self.write({"schema": "ae.verify.v1", "checks": checks}), self.root)
+
+    def rule(self, **kwargs):
+        return {"file": "record.json", "id": "score", "at": ["answer", 0], "equals": True, **kwargs}
+
+    def test_documented_argv(self):
+        manifest = EXAMPLES / "manifest.json"
+        result = cli("verify", manifest, "--root", EXAMPLES / "output",
+                     "--pin", sha256(manifest.read_bytes()).hexdigest())
+        self.assertEqual((result["exit_code"], result["verdict"]), (0, "pass"))
+        self.assertEqual([c["verdict"] for c in result["checks"]], ["pass", "pass"])
+
+    def test_bad_pin_fails_before_readback(self):
+        result = cli("verify", EXAMPLES / "manifest.json", "--root", self.root, "--pin", "e" * 64)
+        self.assertEqual(result["exit_code"], 2)
+        self.assertNotIn("checks", result)
+
+    def test_missing_and_mismatch_are_distinct(self):
+        self.assertEqual(self.evaluate(self.rule())["verdict"], "unknown")
+        self.write({"answer": [1]}, "record.json")  # 1 == True in Python, not here.
+        result = self.evaluate(self.rule(), self.rule(id="other", file="missing.json"))
+        self.assertEqual([c["verdict"] for c in result["checks"]], ["fail", "unknown"])
+        self.assertEqual(result["exit_code"], 1)
+
+    def test_sha_in_addition_to_readback(self):
+        artifact = self.write({"answer": [True]}, "record.json")
+        rule = self.rule(sha256=sha256(artifact.read_bytes()).hexdigest())
+        self.assertEqual(self.evaluate(rule)["verdict"], "pass")
+        self.write({"answer": [True], "other": 2}, "record.json")
+        self.assertEqual(self.evaluate(rule)["checks"][0]["reason"], "digest_mismatch")
+
+    def test_decimal_is_not_rounded_into_equality(self):
+        self.write('{"answer":[0.10000000000000001]}', "record.json")
+        self.assertEqual(self.evaluate(self.rule(equals=0.1))["verdict"], "fail")
+
+    def test_invalid_or_missing_readback_never_passes(self):
+        for raw in ['{"answer":[true],"answer":[true]}', "{}", '{"answer":[NaN]}',
+                    "null", "[]", "[" * 2000 + "]" * 2000]:
+            with self.subTest(raw=raw[:30]):
+                self.write(raw, "record.json")
+                self.assertEqual(self.evaluate(self.rule())["verdict"], "fail")
+
+    def test_unsafe_paths_and_unknown_operators_rejected(self):
+        for rule in [self.rule(file=f) for f in ("../r", "a/b", "a\\b", ".env", "/tmp/out", "C:x")] + [
+            self.rule(command="untrusted"), self.rule(at=[False]), self.rule(at=[-1]),
+            self.rule(at=["key"], equals={}), self.rule(id=""),
+        ]:
+            with self.subTest(rule=rule), self.assertRaises(ValueError):
+                self.evaluate(rule)
+        with self.assertRaises(ValueError):
+            self.evaluate()
+        with self.assertRaises(ValueError):
+            self.evaluate(self.rule(), self.rule())
+
+    def test_symlinks_and_hardlinks_are_not_read(self):
+        target = self.write({"answer": [True]}, "outside")
+        alias = self.root / "record.json"
+        try:
+            alias.symlink_to(target)
+            (self.root / "alias").hardlink_to(target)
+        except (OSError, NotImplementedError):
+            self.skipTest("links unavailable on test volume")
+        self.assertEqual(self.evaluate(self.rule())["verdict"], "unknown")
+        self.assertEqual(self.evaluate(self.rule(file="alias"))["verdict"], "unknown")
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires FIFO support")
+    def test_fifo_fails_closed(self):
+        os.mkfifo(self.root / "record.json")
+        self.assertEqual(self.evaluate(self.rule())["verdict"], "unknown")
+
+    def test_oversized_json_artifact_is_unknown(self):
+        self.write(" " * (1 << 20) + '{"answer":[true]}', "record.json")
+        self.assertEqual(self.evaluate(self.rule())["checks"][0]["reason"], "json_limit")
+
+    def test_error_and_result_do_not_echo_artifact_payload(self):
+        self.write({"answer": ["do-not-print"]}, "record.json")
+        self.assertNotIn("do-not-print", json.dumps(self.evaluate(self.rule())))
+        outcome = cli("verify", self.write('{"do-not-print":invalid}'), "--root", self.root)
+        self.assertNotIn("do-not-print", json.dumps(outcome))
+        self.assertEqual(outcome["exit_code"], 2)
+
+
+class UsageTests(TempCase):
+    def events(self, fmt):
+        return [json.loads(line) for line in (EXAMPLES / f"{fmt}.jsonl").read_text(
+            encoding="utf-8"
+        ).splitlines()]
+
+    def summary(self, fmt, rows, **kwargs):
+        return usage(self.write("\n".join(json.dumps(row) for row in rows)), fmt, **kwargs)
+
+    def test_provider_arithmetic_fixtures_and_no_billing_inference(self):
+        for fmt in ("codex", "claude-code", "opencode"):
+            with self.subTest(fmt=fmt):
+                report = cli("usage", EXAMPLES / f"{fmt}.jsonl", "--format", fmt,
+                             "--token-budget", "44", "--elapsed-ms", "4000")
+                self.assertEqual(report["observed_tokens"]["total"], 44)
+                self.assertEqual(report["observed_tokens"]["input"], 35)
+                self.assertEqual(report["observed_tokens"]["output"], 9)
+                self.assertEqual(report["observed_tokens_per_hour"], 39600)
+                self.assertEqual(report["budget"], "within_observed")
+                self.assertIsNone(report["billing_usd"])
+                self.assertNotIn("Synthetic", json.dumps(report))
+
+    def test_codex_subsets_not_additive(self):
+        events = self.events("codex")
+        result = self.summary("codex", events, token_budget=43)
+        self.assertEqual(result["exit_code"], 1)
+        self.assertIsNone(result["reported_cost_usd"])
+        self.assertIsNone(result["observed_tokens_per_hour"])
+        events[-1]["usage"]["cached_input_tokens"] = 36
+        with self.assertRaises(ValueError):
+            self.summary("codex", events)
+
+    def test_claude_cumulative_snapshots_not_summed(self):
+        header, partial, final = self.events("claude-code")
+        result = self.summary("claude-code", [header, partial, partial, final])
+        self.assertEqual(result["usage_records"], 1)
+        self.assertEqual(result["observed_tokens"]["total"], 44)
+        self.assertEqual(result["reported_cost_usd"], "0.0001")
+        self.assertEqual(result["elapsed_source"], "result")
+        del final["usage"]["cache_creation_input_tokens"]
+        with self.assertRaises(ValueError):
+            self.summary("claude-code", [final])
+
+    def test_opencode_steps_add_and_missing_price_is_not_zero(self):
+        rows = self.events("opencode")
+        report = self.summary("opencode", rows)
+        self.assertEqual(report["usage_records"], 2)
+        self.assertEqual(report["observed_tokens"]["reasoning"], 3)
+        self.assertEqual(float(report["reported_cost_usd"]), 0.0001)
+        del rows[1]["part"]["cost"]
+        self.assertIsNone(self.summary("opencode", rows)["reported_cost_usd"])
+
+    def test_repeated_terminal_or_step_cannot_inflate_totals(self):
+        for fmt in ("codex", "claude-code", "opencode"):
+            rows = self.events(fmt)
+            with self.subTest(fmt=fmt), self.assertRaises(ValueError):
+                self.summary(fmt, rows + [rows[-1]])
+
+    def test_repeated_opencode_message_different_event_id(self):
+        rows = self.events("opencode")
+        replay = copy.deepcopy(rows[1])
+        replay["part"]["id"] = "new-id"
+        with self.assertRaises(ValueError):
+            self.summary("opencode", rows[:2] + [replay] + rows[2:])
+
+    def test_opencode_final_stop_cannot_be_counted_twice(self):
+        rows = self.events("opencode")
+        second = copy.deepcopy(rows[-1])
+        second["part"].update(id="p5", messageID="m3")
+        with self.assertRaises(ValueError):
+            self.summary("opencode", rows + [second])
+
+    def test_malformed_budget_and_missing_invocation_boundary(self):
+        rows = self.events("claude-code")
+        with self.assertRaises(ValueError):
+            self.summary("claude-code", rows, token_budget=-1)
+        with self.assertRaises(ValueError):
+            self.summary("claude-code", rows, elapsed_ms=0)
+        with self.assertRaises(ValueError):
+            self.summary("claude-code", rows[:1] + rows)
+
+    def test_known_events_after_completion_are_not_silently_accepted(self):
+        for fmt in ("codex", "claude-code"):
+            rows = self.events(fmt)
+            report = self.summary(fmt, rows + [rows[-2]])
+            self.assertEqual(report["exit_code"], 2)
+
+    def test_failed_truncated_or_unknown_events_never_claim_coverage(self):
+        for fmt in ("codex", "opencode", "claude-code"):
+            rows = self.events(fmt)
+            for variant in [[], rows[:-1], rows + [{"type": "new"}], rows + [{"type": "error"}]]:
+                with self.subTest(fmt=fmt, size=len(variant)):
+                    report = self.summary(fmt, variant, token_budget=500)
+                    self.assertEqual(report["exit_code"], 2)
+                    self.assertEqual(report["budget"], "unknown")
+                    self.assertIsNone(report["observed_tokens_per_hour"])
+
+    def test_invalid_counts_and_private_data_are_not_echoed(self):
+        rows = self.events("codex")
+        for invalid in [-1, True, 1.0, "do-not-print", 2**53]:
+            rows[-1]["usage"]["input_tokens"] = invalid
+            with self.assertRaisesRegex(ValueError, "invalid count"):
+                self.summary("codex", rows)
+        result = cli("usage", self.write('{"type":"do-not-print","type":"secret"}'),
+                     "--format", "codex")
+        self.assertNotIn("do-not-print", json.dumps(result))
+        self.assertNotIn("secret", json.dumps(result))
+        self.assertEqual(result["exit_code"], 2)
+
+
+class DetectionTests(TempCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.demo = Path(temp.name) / "demo"
+        subprocess.run([sys.executable, "-B", EXAMPLES / "make_fixture.py", cls.demo],
+                       check=True, timeout=10)
+        cls.plan = cls.demo / "plan.json"
+        cls.before = cli("benchmark", cls.plan, "--run", "a", "--root", cls.demo / "before",
+                         "--recorded-at", "2026-01-01T00:00:00Z")
+        cls.after = cli("benchmark", cls.plan, "--run", "b", "--root", cls.demo / "after",
+                        "--recorded-at", "2026-01-02T00:00:00Z")
+
+    def test_end_to_end_injected_regression(self):
+        self.assertEqual((self.before["exit_code"], self.after["exit_code"]), (0, 1))
+        a, b = self.write(self.before, "a.json"), self.write(self.after, "b.json")
+        result = cli("detect", a, b)
+        self.assertEqual(result, detect(a, b))
+        self.assertEqual(result["verdict"], "observed_regression")
+        self.assertEqual(result["cause"], "unknown")
+        self.assertEqual(result["kind"], "fixture")
+        self.assertEqual((result["losses"], result["gains"], result["ties"]), (8, 0, 4))
+        self.assertAlmostEqual(result["pass_rate_delta"], -8 / 36)
+        self.assertEqual(result["p_two_sided"], 2 / 2**8)
+        self.assertEqual(result["loss_share_ci95"][1], 1)
+        self.assertEqual(result["exit_code"], 1)
+
+    def test_repeated_trials_not_independent_tasks(self):
+        a, b = copy.deepcopy(self.before["report"]), copy.deepcopy(self.after["report"])
+        for report in (a, b):
+            report["cases"] = report["cases"][:1]
+            report["repetitions"] = 90
+            report["cases"][0]["trials"] *= 30
+        result = compare(a, b)
+        self.assertEqual(result["verdict"], "insufficient_tasks")
+        self.assertEqual(result["p_two_sided"], 1)
+
+    def test_identical_outcomes_not_equivalence(self):
+        a, b = self.before["report"], copy.deepcopy(self.after["report"])
+        b["cases"] = a["cases"][::-1]
+        result = compare(a, b)
+        self.assertEqual(result["verdict"], "no_signal")
+        self.assertEqual(result["ties"], 12)
+        self.assertIsNone(result["p_two_sided"])
+
+    def test_missing_or_rate_limited_is_not_zero(self):
+        a, b = self.before["report"], copy.deepcopy(self.after["report"])
+        for special in ["unknown", "limited"]:
+            b["cases"][0]["trials"][0]["status"] = special
+            result = compare(a, b)
+            self.assertEqual(result["verdict"], "incomplete")
+            self.assertIsNone(result["candidate"]["pass_rate"])
+            self.assertNotIn("p_two_sided", result)
+        b["cases"][0]["trials"].pop()
+        with self.assertRaises(ValueError):
+            compare(a, b)
+
+    def test_all_settings_are_matched(self):
+        a = self.before["report"]
+        for key in a["settings"]:
+            b = copy.deepcopy(self.after["report"])
+            b["settings"][key] = "0" * 64 if key.endswith("_sha256") else "other"
+            with self.subTest(key=key):
+                result = compare(a, b)
+                self.assertEqual(result["verdict"], "incomparable")
+                self.assertEqual(result["mismatches"], [key])
+                self.assertNotIn("p_two_sided", result)
+
+    def test_prompt_context_or_case_identity_mismatch(self):
+        a = self.before["report"]
+        for key in ("prompt_sha256", "context_sha256", "id"):
+            b = copy.deepcopy(self.after["report"])
+            b["cases"][0][key] = "c" * 64
+            self.assertEqual(compare(a, b)["exit_code"], 2)
+        b["cases"][0] = b["cases"][1]
+        with self.assertRaises(ValueError):
+            compare(a, b)
+
+    def test_wrong_order_unpinned_or_mixed_provenance(self):
+        a, b = copy.deepcopy(self.before["report"]), copy.deepcopy(self.after["report"])
+        self.assertEqual(compare(b, a)["verdict"], "incomparable")
+        b["kind"] = "measurement"
+        self.assertEqual(compare(a, b)["kind"], "mixed")
+        b["kind"] = "fixture"
+        a["settings"]["model_version"] = b["settings"]["model_version"] = "latest"
+        self.assertEqual(compare(a, b)["mismatches"], ["unpinned_model_version"])
+
+    def test_explicit_floating_selectors_are_not_pinned_snapshots(self):
+        for alias in ("example-latest", "provider/model:latest", "model@LATEST", "sdk/default",
+                      "provider.current", "name_rolling", "auto", "floating", "unpinned"):
+            with self.subTest(alias=alias):
+                a, b = copy.deepcopy(self.before["report"]), copy.deepcopy(self.after["report"])
+                a["settings"]["model_version"] = b["settings"]["model_version"] = alias
+                report = compare(a, b)
+                self.assertEqual(report["mismatches"], ["unpinned_model_version"])
+                self.assertEqual(report["exit_code"], 2)
+                self.assertNotIn("p_two_sided", report)
+        a["settings"]["model_version"] = b["settings"]["model_version"] = "stable-model-2026-01"
+        self.assertEqual(compare(a, b)["verdict"], "observed_regression")
+        a["settings"]["model"] = b["settings"]["model"] = "vendor:latest"
+        self.assertEqual(compare(a, b)["mismatches"], ["unpinned_model_version"])
+
+    def test_inconsistent_benchmark_summaries_are_rejected(self):
+        left = self.write(self.before, "base.json")
+        for field, bad in [
+            ("counts", {"pass": 36, "fail": 0, "unknown": 0}),
+            ("counts", {"pass": 28, "fail": 8, "unknown": False}),
+            ("counts", {"pass": 28, "fail": 8}),
+            ("counts", {"pass": 28, "fail": 8, "unknown": 0, "extra": 0}),
+            ("exit_code", 0), ("exit_code", True), ("exit_code", 1.0),
+            ("plan_pinned", 0), ("evidence_sha256", "untrusted"), ("other", 0),
+        ]:
+            with self.subTest(field=field, bad=bad):
+                changed = {**self.after, field: bad}
+                with self.assertRaises(ValueError):
+                    detect(left, self.write(changed))
+        contradiction = {**self.after, "counts": self.before["counts"], "exit_code": 0}
+        reply = cli("detect", left, self.write(contradiction))
+        self.assertEqual(reply["exit_code"], 2)
+        self.assertNotIn("verdict", reply)
+        self.assertNotIn("p_two_sided", reply)
+
+    def test_partial_batch_cannot_suppress_a_missing_outcome(self):
+        left, partial = self.write(self.before, "base.json"), copy.deepcopy(self.after)
+        partial["report"]["cases"][0]["trials"][0]["status"] = "unknown"
+        partial["counts"].update(fail=7, unknown=1)
+        with self.assertRaises(ValueError):
+            detect(left, self.write(partial))
+        partial["exit_code"] = 2
+        self.assertEqual(detect(left, self.write(partial))["verdict"], "incomplete")
+
+    def test_five_changed_tasks_cannot_cross_sign_threshold(self):
+        a, b = self.before["report"], copy.deepcopy(self.after["report"])
+        b["cases"][5:] = a["cases"][5:]
+        summary = compare(a, b)
+        self.assertEqual((summary["non_tied_tasks"], summary["minimum_non_tied_for_alpha"]), (5, 6))
+        self.assertEqual(summary["p_two_sided"], 0.0625)
+        self.assertEqual(summary["verdict"], "no_signal")
+
+    def test_bad_pin_unknown_output_invalid_time(self):
+        with self.assertRaises(ValueError):
+            benchmark(self.plan, self.root, "r", "2026-12-12T00:00:00Z", "0" * 64)
+        with self.assertRaises(ValueError):
+            benchmark(self.plan, self.root, "r", "2026-13-31T00:00:00Z")
+        result = benchmark(self.plan, self.root, "r", "2026-12-12T00:00:00Z")
+        self.assertEqual(result["counts"]["unknown"], 36)
+        self.assertEqual(result["exit_code"], 2)
+
+    def test_improvement_and_timing_require_complete_data(self):
+        a, b = copy.deepcopy(self.before["report"]), copy.deepcopy(self.after["report"])
+        a["cases"], b["cases"] = b["cases"], a["cases"]
+        for case in a["cases"]:
+            for trial in case["trials"]:
+                trial["elapsed_ms"] = 10
+        a["cases"][0]["trials"][0]["elapsed_ms"] = None
+        verdict = compare(a, b)
+        self.assertEqual(verdict["verdict"], "observed_improvement")
+        self.assertIsNone(verdict["baseline"]["median_elapsed_ms"])
+        self.assertEqual(verdict["loss_share_ci95"][0], 0)
+
+    def test_sign_test_exact_small_null(self):
+        # Enumerate every sign-count possibility for up to 16 changing tasks.
+        for n in range(1, 17):
+            rejected = 0
+            for k in range(n + 1):
+                test = _sign_test(k, n - k)
+                expected = min(1, 2 * sum(math.comb(n, j) for j in range(min(k, n - k) + 1)) / 2**n)
+                self.assertEqual(test["p_two_sided"], expected)
+                if test["p_two_sided"] < 0.05:
+                    rejected += math.comb(n, k)
+            self.assertLessEqual(rejected / 2**n, 0.05)
+        massive = _sign_test(2048, 0)
+        self.assertGreater(massive["p_two_sided"], 0)
+        self.assertTrue(massive["p_upper_bound"])

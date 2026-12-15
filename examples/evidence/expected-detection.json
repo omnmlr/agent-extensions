@@ -1,0 +1,45 @@
+{
+    "alpha": 0.05,
+    "baseline": {
+        "failures": 0,
+        "limited": 0,
+        "median_elapsed_ms": null,
+        "pass_rate": 1.0,
+        "passes": 36,
+        "timed_trials": 0,
+        "trials": 36,
+        "unknown": 0
+    },
+    "baseline_sha256": "165b75e64ece4c257a9ca53d2ba0cd85a2ff641b8a148eb85e9c6eb697367511",
+    "candidate": {
+        "failures": 8,
+        "limited": 0,
+        "median_elapsed_ms": null,
+        "pass_rate": 0.7777777777777778,
+        "passes": 28,
+        "timed_trials": 0,
+        "trials": 36,
+        "unknown": 0
+    },
+    "candidate_sha256": "272496a97f43a4b567715b636efdae0e7b63eae715ef660c7b5432b2d1df68a1",
+    "cause": "unknown",
+    "exit_code": 1,
+    "gains": 0,
+    "interpretation": "Observed outcomes only. No signal is not proof of equivalence. Cause unknown.",
+    "kind": "fixture",
+    "loss_share_ci95": [
+        0.6755924351161198,
+        1.0
+    ],
+    "losses": 8,
+    "minimum_absolute_delta": 0.05,
+    "minimum_non_tied_for_alpha": 6,
+    "non_tied_tasks": 8,
+    "p_two_sided": 0.0078125,
+    "p_upper_bound": false,
+    "pass_rate_delta": -0.2222222222222222,
+    "tasks": 12,
+    "test": "paired task sign, excluding ties",
+    "ties": 4,
+    "verdict": "observed_regression"
+}

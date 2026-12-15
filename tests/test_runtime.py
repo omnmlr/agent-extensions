@@ -1,0 +1,539 @@
+"""Executable invariants for task ownership, recovery, dispatch and review."""
+
+import concurrent.futures
+from contextlib import closing
+import hashlib
+import json
+import os
+from pathlib import Path, PureWindowsPath
+import shutil
+import sqlite3
+import stat
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from agent_extensions.runtime import LostLease, Runtime, RuntimeProblem
+from agent_extensions.runtime._checks import inspect_file
+from agent_extensions.runtime._store import _SCHEMA_V1, _directory, initialize
+
+
+class RuntimeTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.state = self.root / "state"
+        self.now = 1000.0
+        self.r = self.open()
+        self.t = self.r.persist("Validate manifests", project=self.root, profile="faster")["task_id"]
+
+    def open(self):
+        return Runtime(self.state, project=self.root, clock=lambda: self.now, lease_seconds=10)
+
+    def run_files(self):
+        return self.r.run(self.t, project=self.root)
+
+    def test_project_isolation_with_a_shared_state_directory(self):
+        other = self.root / "second"
+        other.mkdir()
+        foreign = Runtime(self.state, project=other)
+        self.assertEqual(foreign.status()["tasks"], [])
+        with self.assertRaises(RuntimeProblem):
+            foreign.status(self.t)
+        with self.assertRaises(RuntimeProblem):
+            foreign.claim(self.t, "w")
+        with self.assertRaises(RuntimeProblem):
+            foreign.persist("mixup", project=self.root)
+        self.assertNotEqual(foreign._path, self.r._path)
+
+    def test_explicit_network_state_prefixes_rejected_before_filesystem_access(self):
+        with patch.object(Path, "mkdir", side_effect=AssertionError), patch.object(
+            Path, "lstat", side_effect=AssertionError
+        ), patch.object(Path, "resolve", side_effect=AssertionError):
+            for path in ("//server/share", PureWindowsPath(r"\\server\share\folder"),
+                         PureWindowsPath(r"\\?\C:\folder"), PureWindowsPath(r"\\.\C:\folder")):
+                with self.subTest(path=path), self.assertRaisesRegex(RuntimeProblem, "local path"):
+                    initialize(path, self.root)
+
+    def test_synthetic_reparse_directories_are_rejected(self):
+        info = SimpleNamespace(
+            st_mode=stat.S_IFDIR | 0o700, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT
+        )
+        with patch.object(Path, "lstat", return_value=info), patch.object(
+            Path, "mkdir", side_effect=AssertionError
+        ):
+            for path in (self.state, self.state / "runtime"):
+                with self.assertRaisesRegex(RuntimeProblem, "without links"):
+                    _directory(path)
+
+    def test_copied_state_cannot_be_rebound_to_another_project(self):
+        other = self.root / "second"
+        other.mkdir()
+        foreign = Runtime(self.state, project=other)
+        shutil.copyfile(self.r._path, foreign._path)
+        with self.assertRaises(RuntimeProblem):
+            Runtime(self.state, project=other)
+
+    def test_deferred_jobs_report_unfinished_state(self):
+        r, t = self.r, self.t
+        r.check(t, "manifest", kind="json")
+        r.schedule(t, after=60)
+        result = self.run_files()
+        self.assertEqual(result["exit_reason"], "scheduled")
+        self.assertEqual(result["deferred_seconds"], 60)
+        self.assertEqual(result["job_counts"], {"queued": 1})
+        self.assertFalse(result["ready_to_close"])
+        self.assertEqual(result["checks"], [])
+
+    def test_task_cursor_with_equal_timestamps(self):
+        identifiers = {self.t}
+        for _ in range(100):
+            identifiers.add(self.r.persist("Another item")["task_id"])
+        first = self.r.status()
+        second = self.r.status(before=first["next_before"])
+        last = self.r.status(before=second["next_before"])
+        self.assertFalse(last["more"])
+        self.assertEqual(len(last["tasks"]), 1)
+        combined = first["tasks"] + second["tasks"] + last["tasks"]
+        self.assertEqual({entry["task_id"] for entry in combined}, identifiers)
+
+    def test_refuse_nonempty_unrelated_database_without_writes(self):
+        other = self.root / "unrelated"
+        other.mkdir()
+        path = Runtime(self.state, project=other)._path
+        path.unlink()
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("CREATE TABLE saved_notes(note TEXT)")
+            db.execute("INSERT INTO saved_notes VALUES('keep')")
+            db.commit()
+        path.chmod(0o600)
+        old = path.read_bytes()
+        with self.assertRaisesRegex(RuntimeProblem, "unknown"):
+            Runtime(self.state, project=other)
+        self.assertEqual(path.read_bytes(), old)
+
+    def test_v1_migration_preserves_results_but_requires_recheck(self):
+        path = self.r._path
+        path.unlink()
+        with closing(sqlite3.connect(path)) as db:
+            for statement in _SCHEMA_V1:
+                db.execute(statement)
+            db.execute(
+                "INSERT INTO tasks(task_id,objective,project,state,profile,created,due)"
+                " VALUES(?, 'legacy', ?, 'active','faster',0,0)",
+                (self.t, str(self.root.resolve())),
+            )
+            db.execute(
+                "INSERT INTO jobs(task_id,job_id,kind,label,state,result,attempt)"
+                " VALUES(?,1,'json','old.json','accepted','prior pass',1)", (self.t,)
+            )
+            db.commit()
+        path.chmod(0o600)
+        (self.root / "old.json").write_text("{}")
+        r = self.open()
+        self.assertEqual(r.status(self.t)["jobs"][0]["result"], "prior pass")
+        with self.assertRaisesRegex(RuntimeProblem, "stale"):
+            r.close(self.t, "No digest")
+        r.recheck(self.t, 1)
+        self.assertTrue(r.run(self.t)["ready_to_close"])
+        self.assertEqual(self.open().close(self.t, "Reviewed")["state"], "completed")
+
+    def test_recheck_fences_only_transitive_dependants(self):
+        r, t = self.r, self.t
+        (self.root / "file").write_text("{}")
+        r.check(t, "file", kind="json")
+        r.delegate(t, "Write", worker="a", depends_on=[1])
+        r.delegate(t, "Summarize", worker="b", depends_on=[2])
+        r.delegate(t, "Publish review", worker="c", depends_on=[2])
+        r.delegate(t, "Unrelated", worker="d")
+        self.run_files()
+        author = r.claim(t, "a")
+        r.finish(t, 2, author["lease"], "Version one")
+        r.review(t, 2, 1, "peer", "checked", accept=True)
+        submission = r.claim(t, "b")
+        r.finish(t, 3, submission["lease"], "Draft")
+        pending = r.claim(t, "c")
+        unrelated = r.claim(t, "d")
+        old = r.events(t)["events"]
+        self.assertEqual(r.recheck(t, 1)["requeued"], [1, 2, 3, 4])
+        self.assertEqual(r.events(t)["events"][:len(old)], old)
+        with self.assertRaises(LostLease):
+            r.finish(t, 4, pending["lease"], "obsolete")
+        with self.assertRaises(RuntimeProblem):
+            r.review(t, 3, 1, "peer", "obsolete", accept=True)
+        r.finish(t, 5, unrelated["lease"], "independent")
+        self.assertFalse(r.claim(t, "a")["claimed"])
+        self.assertEqual([j["state"] for j in r.status(t)["jobs"]], ["queued"]*4 + ["submitted"])
+
+    def test_interrupt_during_final_rehash_pauses_without_replay(self):
+        r, t = self.r, self.t
+        (self.root / "file").write_text("{}")
+        r.check(t, "file", kind="json")
+        with patch("agent_extensions.runtime._evidence.inspect_file", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_files()
+        saved = self.open().status(t)
+        self.assertEqual(saved["state"], "paused")
+        self.assertEqual(saved["jobs"][0]["state"], "accepted")
+        r.resume(t)
+        result = self.run_files()
+        self.assertEqual(result["checks"], [])
+        self.assertTrue(result["ready_to_close"])
+
+    def test_final_rehash_interrupt_must_not_pause_replacement_epoch(self):
+        r, t = self.r, self.t
+        (self.root / "file").write_text("{}")
+        r.check(t, "file", kind="json")
+
+        def replace(*args):
+            other = self.open()
+            other.pause(t)
+            other.resume(t)
+            raise KeyboardInterrupt
+
+        with patch("agent_extensions.runtime._evidence.inspect_file", replace):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_files()
+        saved = self.open().status(t)
+        self.assertEqual(saved["state"], "active")
+        self.assertEqual(saved["epoch"], 2)
+        self.assertEqual(self.run_files()["checks"], [])
+
+    def test_ordinary_status_never_opens_an_artifact(self):
+        r, t = self.r, self.t
+        (self.root / "file").write_text("{}")
+        r.check(t, "file", kind="json")
+        self.run_files()
+        with patch("agent_extensions.runtime._evidence.inspect_file", side_effect=AssertionError):
+            self.assertIn("tasks", r.status())
+            self.assertEqual(r.status(t)["readiness"], "verification_required")
+            with self.assertRaises(RuntimeProblem):
+                r.status(verify_files=True)
+
+    def test_task_change_during_file_revalidation_prevents_close(self):
+        r, t = self.r, self.t
+        (self.root / "file").write_text("{}")
+        r.check(t, "file", kind="json")
+        self.run_files()
+
+        def revise(*args):
+            result = inspect_file(*args)
+            self.open().delegate(t, "New review")
+            return result
+
+        with patch("agent_extensions.runtime._evidence.inspect_file", revise):
+            with self.assertRaises(RuntimeProblem):
+                r.close(t, "Premature")
+        self.assertEqual(r.status(t)["state"], "active")
+
+    def test_checkpoint_during_rehash_invalidates_close_only_for_its_task(self):
+        r, t = self.r, self.t
+        other = r.persist("Independent")["task_id"]
+        (self.root / "file").write_text("{}")
+        r.check(t, "file", kind="json")
+        self.run_files()
+
+        def revise(*args):
+            result = inspect_file(*args)
+            self.open().checkpoint(target, "Pending revision")
+            return result
+
+        with patch("agent_extensions.runtime._evidence.inspect_file", revise):
+            target = t
+            with self.assertRaisesRegex(RuntimeProblem, "task changed"):
+                r.close(t, "Premature")
+            self.assertEqual(self.open().status(t)["note"], "Pending revision")
+            self.assertEqual(r.status(t)["state"], "active")
+            target = other
+            self.assertEqual(r.close(t, "Reconsidered")["state"], "completed")
+
+    def test_checkpoint_between_rehash_and_commit_fences_signoff(self):
+        r, t = self.r, self.t
+        (self.root / "file").write_text("{}")
+        r.check(t, "file", kind="json")
+        self.run_files()
+        transition = r._transition
+
+        def revise(*args, **kwargs):
+            self.open().checkpoint(t, "Updated requirement")
+            return transition(*args, **kwargs)
+
+        with patch.object(r, "_transition", revise):
+            with self.assertRaisesRegex(RuntimeProblem, "task changed"):
+                r.close(t, "Premature")
+        self.assertEqual(self.open().status(t)["state"], "active")
+        self.assertEqual(self.open().events(t)["events"][-1]["detail"], "Updated requirement")
+        self.assertEqual(r.close(t, "Reviewed again")["state"], "completed")
+
+    def test_event_pagination(self):
+        r, t = self.r, self.t
+        for i in range(100):
+            r.checkpoint(t, f"progress {i}")
+        first = r.events(t)
+        second = r.events(t, since=first["events"][-1]["event_id"])
+        self.assertTrue(first["more"])
+        self.assertFalse(second["more"])
+        self.assertEqual([e["detail"] for e in second["events"]], ["progress 99"])
+
+    def test_durable_dependency_review_correction_and_close(self):
+        r, t = self.r, self.t
+        r.delegate(t, "Review unit outcomes", worker="Alpha")
+        r.delegate(t, "Summarize", worker="Beta", depends_on=[1, 1])
+        self.assertFalse(r.claim(t, "beta")["claimed"])
+        r.checkpoint(t, "Contract version 1")
+        first = r.claim(t, "alpha")
+        self.assertEqual(first["task_note"], "Contract version 1")
+        r.finish(t, 1, first["lease"], "no evidence")
+        self.assertFalse(r.claim(t, "beta")["claimed"])
+        with self.assertRaises(RuntimeProblem):
+            r.close(t, "we are done")
+        with self.assertRaises(RuntimeProblem):
+            r.review(t, 1, 1, "ALPHA", "accept", accept=True)
+        r.review(t, 1, 1, "reviewer", "Provide suite evidence", accept=False)
+        second = self.open().claim(t, "alpha")
+        self.assertEqual(second["feedback"], "Provide suite evidence")
+        r.finish(t, 1, second["lease"], "three cases")
+        with self.assertRaises(RuntimeProblem):
+            r.review(t, 1, 1, "reviewer", "obsolete", accept=True)
+        r.review(t, 1, 2, "reviewer", "checked three cases", accept=True)
+        next_claim = self.open().claim(t, "beta")
+        self.assertEqual(next_claim["prerequisites"], [{"job_id": 1, "result": "three cases"}])
+        r.finish(t, 2, next_claim["lease"], "all cases accounted for")
+        r.review(t, 2, 1, "reviewer", "checked summary", accept=True)
+        self.assertTrue(self.open().status(t)["ready_to_close"])
+        self.assertEqual(r.close(t, "scope covered")["state"], "completed")
+        with self.assertRaises(RuntimeProblem):
+            r.resume(t)
+        with self.assertRaises(RuntimeProblem):
+            r.delegate(t, "late")
+
+    def test_lost_lease_and_renewal(self):
+        r, t = self.r, self.t
+        r.delegate(t, "Write")
+        first = r.claim(t, "author")
+        self.now += 7
+        r.checkpoint(t, "outline", job_id=1, lease=first["lease"])
+        with self.assertRaises(RuntimeProblem):
+            r.checkpoint(t, "outline", job_id=1, lease=first["lease"])
+        self.now += 3
+        self.assertFalse(self.open().claim(t, "other")["claimed"])
+        self.now += 7  # exactly at the renewed lease boundary
+        self.assertEqual(r.status(t)["jobs"][0]["state"], "expired")
+        with self.assertRaises(LostLease):
+            r.finish(t, 1, first["lease"], "late")
+        second = self.open().claim(t, "other")
+        self.assertEqual(second["note"], "outline")
+        self.assertNotEqual(first["lease"], second["lease"])
+        with self.assertRaises(LostLease):
+            r.checkpoint(t, "old checkpoint", job_id=1, lease=first["lease"])
+        r.finish(t, 1, second["lease"], "ready")
+
+    def test_repeated_interruptions_block_until_retry(self):
+        r, t = self.r, self.t
+        r.delegate(t, "Draft")
+        for attempt in range(1, 4):
+            claim = self.open().claim(t, "w")
+            self.assertEqual(claim["attempt"], attempt)
+            self.now += 11
+        self.assertEqual(r.recover(t)["expired"], 1)
+        self.assertEqual(r.status(t)["jobs"][0]["state"], "blocked")
+        self.assertFalse(r.claim(t, "w")["claimed"])
+        r.retry(t, 1)
+        self.assertEqual(r.claim(t, "w")["attempt"], 4)
+
+    def test_task_id_scope_and_cycle_rejection(self):
+        r, t = self.r, self.t
+        for dependency in (0, 1, 2, -1, True):
+            with self.assertRaises(RuntimeProblem):
+                r.delegate(t, "self or future", depends_on=[dependency])
+        r.delegate(t, "A")
+        other = r.persist("Elsewhere", project=self.root)["task_id"]
+        with self.assertRaises(RuntimeProblem):
+            r.delegate(other, "B", depends_on=[1])
+        r.delegate(other, "C")
+        first = r.claim(t, "agent")
+        r.claim(other, "agent")
+        with self.assertRaises(LostLease):
+            r.finish(other, 1, first["lease"], "mix-up")
+        self.assertEqual(len(r.status()["tasks"]), 2)
+
+    def test_parallel_claims_serialize_and_respect_capacity(self):
+        r, t = self.r, self.t
+        for _ in range(8):
+            r.delegate(t, "Review")
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            claims = list(pool.map(lambda n: self.open().claim(t, f"w{n}"), range(16)))
+        claimed = [item for item in claims if item["claimed"]]
+        self.assertEqual(len(claimed), 4)
+        self.assertEqual({c["job_id"] for c in claimed}, {1, 2, 3, 4})
+        self.assertEqual({c["reason"] for c in claims if not c["claimed"]}, {"capacity"})
+        r.profile(t, "slower")
+        self.now += 3
+        self.assertEqual(r.claim(t, "w")["reason"], "capacity")
+
+    def test_profile_spacing_and_schedule(self):
+        r, t = self.r, self.t
+        for _ in range(4):
+            r.delegate(t, "Review")
+        r.schedule(t, after=5)
+        r.profile(t, "slower")
+        self.assertEqual(r.claim(t, "w")["reason"], "scheduled")
+        self.now += 5
+        first = r.claim(t, "w")
+        r.finish(t, 1, first["lease"], "ready")
+        self.assertEqual(r.claim(t, "w")["wait_seconds"], 2)
+        r.profile(t, "normal")
+        self.assertEqual(r.claim(t, "w")["wait_seconds"], 0.25)
+        self.now += 0.25
+        self.assertTrue(r.claim(t, "w")["claimed"])
+        r.profile(t, "faster")
+        self.assertTrue(r.claim(t, "w")["claimed"])
+
+    def test_pause_resume_and_terminal_stop_fence_claims(self):
+        r, t = self.r, self.t
+        r.delegate(t, "Draft")
+        first = r.claim(t, "w")
+        r.pause(t)
+        self.assertFalse(self.open().claim(t, "w")["claimed"])
+        r.resume(t)
+        second = self.open().claim(t, "w")
+        with self.assertRaises(LostLease):
+            r.finish(t, 1, first["lease"], "old")
+        r.stop(t)
+        with self.assertRaises(LostLease):
+            r.finish(t, 1, second["lease"], "late")
+        with self.assertRaises(RuntimeProblem):
+            r.resume(t)
+        self.assertEqual(self.open().status(t)["jobs"][0]["state"], "cancelled")
+
+    def test_no_cleartext_lease_in_status_events_or_database(self):
+        r, t = self.r, self.t
+        r.delegate(t, "Draft")
+        token = r.claim(t, "w")["lease"]
+        with self.assertRaises(RuntimeProblem):
+            r.checkpoint(t, token)
+        self.assertNotIn(token, json.dumps(r.status(t)))
+        self.assertNotIn(token, json.dumps(r.events(t)))
+        self.assertNotIn(token.encode(), r._path.read_bytes())
+        if os.name == "posix":
+            self.assertEqual(r._path.stat().st_mode & 0o777, 0o600)
+
+    def test_file_jobs_do_not_execute_assignments(self):
+        r, t = self.r, self.t
+        payload = b'{"name": 1}'
+        path = self.root / "manifest.json"
+        path.write_bytes(payload)
+        r.check(t, "manifest.json", kind="json")
+        r.check(t, "manifest.json", kind="sha256", expected=hashlib.sha256(payload).hexdigest(),
+                depends_on=[1])
+        r.delegate(t, "Review details", depends_on=[2])
+        self.assertEqual([c["state"] for c in self.run_files()["checks"]], ["accepted"] * 2)
+        self.assertEqual(self.run_files()["checks"], [])
+        self.assertEqual(r.status(t)["jobs"][2]["state"], "queued")
+        self.assertEqual(r.claim(t, "reviewer")["job_id"], 3)
+        with self.assertRaises(RuntimeProblem):
+            r.run(t, project=self.state)
+
+    def test_bounded_checks_block_without_echoing_contents(self):
+        r, t = self.r, self.t
+        for i, data in enumerate((b'{"dup":1,"dup":2}', b'NaN', b'1e999', b'NOT_PRIVATE_OUTPUT',
+                                  b'"' + b'a'*1048576 + b'"', b'['*5000)):
+            name = f"{i}.json"
+            (self.root / name).write_bytes(data)
+            r.check(t, name, kind="json")
+        r.check(t, "3.json", kind="sha256", expected="0"*64)
+        self.assertEqual([j["state"] for j in self.run_files()["checks"]], ["blocked"] * 7)
+        self.assertNotIn("NOT_PRIVATE_OUTPUT", json.dumps(r.events(t)))
+        r.retry(t, 1)
+        (self.root / "0.json").write_text("{}")
+        self.assertEqual(self.run_files()["checks"][0]["state"], "accepted")
+
+    def test_json_depth_limit_ignores_quoted_brackets(self):
+        r, t = self.r, self.t
+        for index, depth in enumerate((128, 129)):
+            content = "[" * depth + json.dumps('"[' * 500) + "]" * depth
+            name = f"{index}.json"
+            (self.root / name).write_text(content)
+            r.check(t, name, kind="json")
+        checks = self.run_files()["checks"]
+        self.assertEqual([j["state"] for j in checks], ["accepted", "blocked"])
+
+    def test_guarded_paths_and_types(self):
+        r, t = self.r, self.t
+        for name in ("", "../out", "/root", "sub/.env", "a//b", "NUL.txt", "COM1", "a/"*32 + "b", "C:foo", "a\\b"):
+            with self.assertRaises(RuntimeProblem):
+                r.check(t, name, kind="json")
+        for kind in ("unrecognized", "sha256"):
+            with self.assertRaises(RuntimeProblem):
+                r.check(t, "file", kind=kind)
+        for value in (-1, True, float("inf"), float("nan")):
+            with self.assertRaises(RuntimeProblem):
+                r.schedule(t, after=value)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file semantics")
+    def test_link_and_non_regular_checks(self):
+        r, t = self.r, self.t
+        valid = self.root / "valid"
+        valid.write_text("{}")
+        (self.root / "link").symlink_to(valid)
+        (self.root / "dir").symlink_to(self.root, target_is_directory=True)
+        os.mkfifo(self.root / "fifo")
+        for name in ("link", "dir/valid", "fifo"):
+            r.check(t, name, kind="json")
+        self.assertEqual([c["state"] for c in self.run_files()["checks"]], ["blocked"]*3)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file semantics")
+    def test_private_store_rejects_links_and_wrong_version(self):
+        link = self.root / "linked"
+        link.symlink_to(self.state, target_is_directory=True)
+        with self.assertRaises(RuntimeProblem):
+            Runtime(link)
+        with sqlite3.connect(self.r._path) as db:
+            db.execute("PRAGMA user_version=999")
+        db.close()
+        with self.assertRaises(RuntimeProblem):
+            self.open()
+
+    def test_old_runner_cannot_dispatch_after_fast_pause_resume(self):
+        r, t = self.r, self.t
+        r.profile(t, "slower")
+        (self.root / "manifest").write_text("{}")
+        for _ in range(2):
+            r.check(t, "manifest", kind="json")
+        started, restart = threading.Event(), threading.Event()
+
+        def delayed(*args):
+            started.set()
+            self.assertTrue(restart.wait(5))
+            return inspect_file(*args)
+
+        with patch("agent_extensions.runtime._runner.inspect_file", delayed):
+            with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                result = pool.submit(self.run_files)
+                self.assertTrue(started.wait(5))
+                self.open().pause(t)
+                self.open().resume(t)
+                self.now += 5
+                restart.set()
+                self.assertEqual(result.result(timeout=5)["checks"][0]["state"], "interrupted")
+        jobs = r.status(t)["jobs"]
+        self.assertEqual([j["state"] for j in jobs], ["queued", "queued"])
+        self.assertEqual([j["attempt"] for j in jobs], [1, 0])
+
+    def test_parallel_local_jobs_really_overlap(self):
+        r, t = self.r, self.t
+        (self.root / "manifest").write_text("{}")
+        for _ in range(4):
+            r.check(t, "manifest", kind="json")
+        barrier = threading.Barrier(4, timeout=5)
+
+        def parallel(*args):
+            barrier.wait()
+            return inspect_file(*args)
+
+        with patch("agent_extensions.runtime._runner.inspect_file", parallel):
+            self.assertEqual(len(self.run_files()["checks"]), 4)
+        self.assertTrue(r.status(t, verify_files=True)["ready_to_close"])

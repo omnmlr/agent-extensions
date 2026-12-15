@@ -1,0 +1,151 @@
+"""CLI binding: keep lease tokens in pipes, not argv or environment variables."""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from ._queue import PROFILES, Runtime
+from ._store import RuntimeProblem
+
+
+def _read_lease():
+    if sys.stdin.isatty():
+        raise RuntimeProblem("pipe the private claim JSON or lease token into standard input")
+    # A valid claim can contain non-ASCII text escaped to JSON surrogate pairs.
+    limit = 512 * 1024
+    raw = sys.stdin.read(limit + 1)
+    if len(raw) > limit:
+        raise RuntimeProblem("lease input exceeds 512 Ki characters")
+    value = raw.strip()
+    if value.startswith("{"):
+        try:
+            return json.loads(value)["lease"]
+        except (ValueError, RecursionError, TypeError, KeyError) as exc:
+            raise RuntimeProblem("invalid claim JSON") from exc
+    return value
+
+
+def _handle(args):
+    action = args.runtime_action
+    runtime = Runtime(args.state_dir)
+    if action == "persist":
+        return runtime.persist(args.objective, profile=args.profile)
+    tid = args.task_id
+    if action == "status":
+        return runtime.status(tid, before=args.before, verify_files=args.verify_files)
+    if action == "recheck":
+        return runtime.recheck(tid, args.job_id)
+    if action == "delegate":
+        return runtime.delegate(tid, args.label, worker=args.worker, depends_on=args.after)
+    if action == "check":
+        return runtime.check(
+            tid, args.path, kind="json" if args.valid_json else "sha256",
+            expected=args.sha256, depends_on=args.after,
+        )
+    if action == "claim":
+        return runtime.claim(tid, args.worker)
+    if action == "checkpoint":
+        return runtime.checkpoint(
+            tid, args.note, job_id=args.job_id, lease=_read_lease() if args.job_id is not None else None
+        )
+    if action == "submit":
+        return runtime.finish(tid, args.job_id, _read_lease(), args.result)
+    if action == "review":
+        return runtime.review(
+            tid, args.job_id, args.attempt, args.reviewer, args.evidence, accept=args.accept
+        )
+    if action == "retry":
+        return runtime.retry(tid, args.job_id)
+    if action == "close":
+        return runtime.close(tid, args.decision)
+    if action == "events":
+        return runtime.events(tid, since=args.since)
+    if action == "profile":
+        return runtime.profile(tid, args.profile)
+    if action == "run":
+        return runtime.run(tid, wait_seconds=args.wait_seconds)
+    if action == "schedule":
+        return runtime.schedule(tid, after=args.after)
+    return {
+        "pause": runtime.pause, "resume": runtime.resume, "stop": runtime.stop,
+        "recover": runtime.recover,
+    }[action](tid)
+
+
+def register(subparsers):
+    runtime = subparsers.add_parser(
+        "runtime", help="durable local tasks, worker assignments and read-only checks"
+    )
+    actions = runtime.add_subparsers(dest="runtime_action", required=True)
+
+    def command(name, description, *, job=False):
+        node = actions.add_parser(name, help=description, description=description)
+        node.set_defaults(handler=_handle)
+        if name == "status":
+            node.add_argument("task_id", nargs="?")
+        elif name != "persist":
+            node.add_argument("task_id")
+        if job:
+            node.add_argument("job_id", type=int)
+        return node
+
+    create = command("persist", "save an objective for the current project")
+    create.add_argument("objective")
+    create.add_argument("--profile", choices=PROFILES, default="normal")
+    status = command("status", "show task details or page through tasks")
+    status.add_argument("--before", metavar="TASK", help="list older tasks after next_before")
+    status.add_argument("--verify-files", action="store_true", help="re-read accepted file digests")
+    command("recheck", "requeue an accepted file job and all dependent work", job=True)
+    command("pause", "fence all leases and preserve pending work")
+    command("resume", "return a paused task to eligibility")
+    command("recover", "requeue expired leases or block repeatedly interrupted work")
+    command("stop", "cancel unfinished work permanently")
+    command("retry", "explicitly requeue a blocked job", job=True)
+    command("close", "sign off after all jobs were accepted").add_argument("decision")
+    command("profile", "set task concurrency and pacing").add_argument("profile", choices=PROFILES)
+    command("events", "read this task's event trail").add_argument("--since", type=int, default=0)
+    command("schedule", "defer new claims, in seconds; starts no daemon").add_argument(
+        "--after", required=True, type=float
+    )
+    assignment = command("delegate", "queue instructions for a named worker or any claimant")
+    assignment.add_argument("label")
+    assignment.add_argument("--worker")
+    check = command("check", "queue a local file check, relative to the original project")
+    check.add_argument("path")
+    modes = check.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--valid-json", action="store_true")
+    modes.add_argument("--sha256", metavar="HEX")
+    for node in (assignment, check):
+        node.add_argument("--after", action="append", type=int, default=[], metavar="JOB")
+    command("run", "run queued local checks, never worker instructions").add_argument(
+        "--wait-seconds", type=float, default=0, help="maximum wait for scheduled eligibility"
+    )
+    command("claim", "claim one assignment; keep returned lease private").add_argument("worker")
+    note = command("checkpoint", "save progress; --job requires a lease on stdin")
+    note.add_argument("note")
+    note.add_argument("--job", dest="job_id", type=int)
+    command("submit", "submit a result; requires a lease on stdin", job=True).add_argument("result")
+    review = command("review", "review a specific submission attempt", job=True)
+    review.add_argument("attempt", type=int)
+    review.add_argument("reviewer")
+    review.add_argument("evidence")
+    decisions = review.add_mutually_exclusive_group(required=True)
+    decisions.add_argument("--accept", action="store_true")
+    decisions.add_argument("--reject", action="store_true")
+
+
+def main():
+    """A standalone entry point for exercising the runtime without other extensions."""
+    parser = argparse.ArgumentParser(prog="python -m agent_extensions.runtime")
+    parser.add_argument("--state-dir", type=Path, required=True)
+    register(parser.add_subparsers(required=True))
+    args = parser.parse_args()
+    try:
+        result = args.handler(args)
+    except (OSError, RuntimeProblem) as exc:
+        parser.error(str(exc))
+    except KeyboardInterrupt:
+        return 130
+    print(json.dumps(result, allow_nan=False))
+    return result.get("exit_code", 0)

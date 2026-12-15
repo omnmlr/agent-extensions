@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Agent Extensions</title>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#6142c7"/>
+  <path d="m15 19 13 13-13 13" fill="none" stroke="#fff" stroke-width="6"
+        stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M36 32h15m-7.5-7.5v15" fill="none" stroke="#e5d9ff" stroke-width="5.5"
+        stroke-linecap="round"/>
+</svg>

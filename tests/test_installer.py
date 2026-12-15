@@ -1,0 +1,405 @@
+"""Round-trip the public CLI in clean project fixtures; never run host binaries."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+from unittest import mock
+
+from agent_extensions import installer
+
+
+class InstallerTests(unittest.TestCase):
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.root = Path(workspace.name)
+        self.project = self.root / "sample project"
+        self.home = self.root / "empty-home"
+        self.project.mkdir()
+        self.home.mkdir()
+        self.env = {
+            **os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home),
+            "PATH": str(self.root),
+            "PYTHONPATH": str(Path(installer.__file__).resolve().parents[1]),
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+
+    def cli(self, *args, code=0):
+        cmd = [os.path.abspath(sys.executable), "-m", "agent_extensions", "--state-dir",
+               str(self.root / "scratch"), *args]
+        result = subprocess.run(cmd, cwd=self.project, env=self.env, capture_output=True,
+                                text=True, timeout=15, check=False)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return json.loads(result.stdout or result.stderr)
+
+    def test_full_round_trip_preserves_host_configs_and_foreign_files(self):
+        for rel in (".claude/settings.json", ".mcp.json", ".codex/config.toml",
+                    "opencode.jsonc", ".opencode/skills/other/SKILL.md"):
+            file = self.project / rel
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(b"private-config-sentinel\n# intentionally not valid JSON\n")
+
+        def snapshot():
+            return {p: p.read_bytes() for p in self.project.rglob("*") if p.is_file()}
+
+        original = snapshot()
+        plan = self.cli("init", "--agent", "all")
+        self.assertFalse(plan["applied"])
+        self.assertEqual(original, snapshot())
+        self.assertEqual(28, len(plan["files"]))
+        applied = self.cli("init", "--agent", "all", "--opencode-major", "2", "--apply")
+        self.assertTrue(applied["applied"])
+        self.assertEqual(plan["files"], applied["files"])
+        self.assertEqual(28, len(snapshot()) - len(original))
+        for host in (".claude", ".agents", ".opencode"):
+            skills = list((self.project / host / "skills").glob("ae-*/SKILL.md"))
+            self.assertEqual(len(skills), 7)
+            for skill in skills:
+                text = skill.read_text(encoding="utf-8")
+                self.assertIn(f"name: {skill.parent.name}\n", text)
+                self.assertIn("disable-model-invocation: true\n", text)
+                self.assertNotIn("allowed-tools:", text)
+                if host == ".agents":
+                    policy = skill.parent / "agents/openai.yaml"
+                    self.assertIn("allow_implicit_invocation: false", policy.read_text())
+        repeated = self.cli("init", "--agent", "all", "--opencode-major", "2", "--apply")
+        self.assertTrue(all(f["action"] == "keep" for f in repeated["files"]))
+        self.assertNotIn("private-config-sentinel", json.dumps(self.cli("doctor")))
+        self.cli("uninstall", "--agent", "all", "--apply")
+        self.assertEqual(original, snapshot())
+        self.assertFalse(any(self.project.rglob("ae-*")))
+        self.assertEqual([], list(self.home.iterdir()))
+
+    def test_selective_repair_and_uninstall(self):
+        self.cli("enable", "memory", "--agent", "codex", "--apply")
+        folder = self.project / ".agents/skills/ae-memory"
+        policy = folder / "agents/openai.yaml"
+        self.assertTrue(policy.is_file())
+        self.assertFalse((self.project / ".claude").exists())
+        self.assertEqual(1, len(list(self.project.rglob("SKILL.md"))))
+        extra = folder / "notes.txt"
+        extra.write_text("keep", encoding="utf-8")
+        policy.unlink()
+        repair = self.cli("repair", "--agent", "codex", "--extension", "memory", "--apply")
+        self.assertTrue(policy.is_file())
+        self.assertEqual(["create", "keep"], [e["action"] for e in repair["files"]])
+        self.cli("uninstall", "--agent", "codex", "--extension", "memory")
+        self.assertTrue(policy.exists())
+        self.cli("uninstall", "--agent", "codex", "--extension", "memory", "--apply")
+        self.assertFalse(policy.exists())
+        self.assertEqual("keep", extra.read_text())
+
+    def test_modified_file_blocks_whole_batch_without_echo(self):
+        self.cli("enable", "memory", "--agent", "opencode", "--opencode-major", "2", "--apply")
+        target = self.project / ".opencode/skills/ae-memory/SKILL.md"
+        original = target.read_bytes() + b"\nuser-edit-private\n"
+        target.write_bytes(original)
+        for verb in ("init", "repair", "uninstall"):
+            result = self.cli(verb, "--extension", "memory", "--agent", "all",
+                              "--apply", code=2)
+            self.assertEqual([".opencode/skills/ae-memory/SKILL.md"], result["blocked"])
+            self.assertNotIn("user-edit-private", json.dumps(result))
+            self.assertFalse(result["applied"])
+            self.assertEqual(original, target.read_bytes())
+            self.assertFalse((self.project / ".agents").exists())
+
+    def test_no_implicit_write_scope_or_home_install(self):
+        self.cli("init", "--apply", code=2)
+        self.cli("enable", "../../x", "--agent", "codex", "--apply", code=2)
+        self.cli("init", "--agent", "all", "--project", str(self.home), "--apply", code=2)
+        self.assertFalse(list(self.project.iterdir()))
+        self.assertFalse(list(self.home.iterdir()))
+
+    def test_project_and_parent_links_rejected(self):
+        link = self.project / ".agents"
+        try:
+            link.symlink_to(self.home, target_is_directory=True)
+        except OSError:
+            self.skipTest("This account cannot create symlinks")
+        self.cli("enable", "memory", "--agent", "codex", "--apply", code=2)
+        self.cli("enable", "memory", "--agent", "codex", "--project", str(link),
+                 "--apply", code=2)
+        self.assertFalse(list(self.home.iterdir()))
+
+    def test_hardlink_and_oversize_targets_are_unsafe(self):
+        target = self.project / ".claude/skills/ae-memory/SKILL.md"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"x" * 50000)
+        self.assertEqual("unsafe", self.cli("doctor", code=1)["skills"][0]["status"])
+        target.write_bytes(b"x")
+        os.link(target, self.home / "linked")
+        self.assertEqual("unsafe", self.cli("doctor", code=1)["skills"][0]["status"])
+        self.cli("uninstall", "--agent", "claude-code", "--apply", code=2)
+        self.assertEqual(target.read_bytes(), b"x")
+
+    def test_detect_without_executing_path_binaries(self):
+        binary = self.root / ("claude.exe" if os.name == "nt" else "claude")
+        binary.write_text("#!/bin/sh\ntouch launched\n", encoding="utf-8")
+        binary.chmod(0o700)
+        self.env["PATH"] = str(self.root)
+        report = self.cli("doctor")
+        self.assertTrue(report["agents"]["claude-code"]["on_path"])
+        self.assertFalse(report["agents"]["opencode"]["on_path"])
+        self.assertFalse(report["dependencies"]["ffmpeg"])
+        self.assertFalse((self.project / "launched").exists())
+
+    def test_render_client_specific_mcp_schemas_and_never_write_configs(self):
+        expected = [os.path.abspath(sys.executable), "-I", "-m", "agent_extensions", "mcp"]
+        server = "agent-extensions"
+        for name, flags in (("claude-code", []), ("codex", []), ("opencode", []),
+                            ("opencode", ["--opencode-v1"])):
+            data = self.cli("connect", "--agent", name, *flags)
+            self.assertFalse(data["applied"])
+            text = data["snippet"]
+            if name == "opencode":
+                mcp = json.loads(text)["mcp"]
+                config = (mcp if flags else mcp["servers"])[server]
+                self.assertEqual(config, {"type": "local", "command": expected})
+            else:
+                config = (tomllib.loads(text)["mcp_servers"] if name == "codex"
+                          else json.loads(text)["mcpServers"])[server]
+                self.assertEqual([config["command"], *config["args"]], expected)
+        self.cli("connect", "--agent", "codex", "--opencode-v1", code=2)
+        self.assertEqual([], list(self.project.iterdir()))
+
+    def test_allowlisted_upgrade_then_failing_write_rolls_back(self):
+        path = Path(".claude/skills/ae-memory/SKILL.md")
+        target = self.project / path
+        target.parent.mkdir(parents=True)
+        original = b"previous template"
+        target.write_bytes(original)
+        digests = {path.as_posix(): frozenset({hashlib.sha256(original).hexdigest()})}
+        with mock.patch.object(installer, "_PRIOR_DIGESTS", digests):
+            plan, changes = installer._plan(
+                self.project, ["claude-code"], ["memory", "perception"], "init"
+            )
+        self.assertEqual(["update", "create"], [f["action"] for f in plan])
+        # A user file appeared between preview and execution.
+        collision = self.project / changes[1].path
+        collision.parent.mkdir(parents=True)
+        collision.write_bytes(b"user file")
+        report = installer._apply(self.project, changes)
+        self.assertFalse(report["applied"])
+        self.assertEqual([], report["rollback_incomplete"])
+        self.assertEqual(original, target.read_bytes())
+        self.assertEqual(b"user file", collision.read_bytes())
+        self.assertFalse(list(self.project.rglob("*.tmp")))
+
+    def test_doctor_never_hides_missing_policy_or_orphaned_policy(self):
+        self.cli("enable", "memory", "--agent", "codex", "--apply")
+        skill = self.project / ".agents/skills/ae-memory/SKILL.md"
+        policy = skill.parent / "agents/openai.yaml"
+        for missing in (policy, skill):
+            old = missing.read_bytes()
+            missing.unlink()
+            report = self.cli("doctor", "--agent", "codex", code=1)
+            self.assertEqual([missing.relative_to(self.project).as_posix()], report["incomplete"])
+            self.assertIn("Explicit-only", report["warning"])
+            self.assertEqual(2, len(report["skills"]))
+            missing.write_bytes(old)
+        self.assertEqual([], self.cli("doctor")["incomplete"])
+
+    def test_kept_policy_disappearing_before_apply_blocks_skill_creation(self):
+        self.cli("enable", "memory", "--agent", "codex", "--apply")
+        skill = self.project / ".agents/skills/ae-memory/SKILL.md"
+        skill.unlink()
+        _, plan = installer._plan(self.project, ["codex"], ["memory"], "repair")
+        (skill.parent / "agents/openai.yaml").unlink()
+        self.assertFalse(installer._apply(self.project, plan)["applied"])
+        self.assertFalse(skill.exists())
+
+    def test_foreign_scripts_are_not_activated(self):
+        script = self.project / ".claude/skills/ae-memory/.claude-plugin/plugin.json"
+        script.parent.mkdir(parents=True)
+        script.write_bytes(b"{}")
+        self.cli("enable", "memory", "--agent", "claude-code", "--apply", code=2)
+        self.assertEqual(script.read_bytes(), b"{}")
+        self.assertFalse((script.parents[1] / "SKILL.md").exists())
+
+    def test_crlf_is_not_a_content_change(self):
+        self.cli("enable", "memory", "--agent", "codex", "--apply")
+        for path in self.project.rglob("*"):
+            if path.is_file():
+                path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+        self.assertEqual([], self.cli("doctor")["blocked"])
+        self.cli("uninstall", "--agent", "codex", "--apply")
+        self.assertFalse(list(self.project.rglob("SKILL.md")))
+
+    @unittest.skipUnless(os.name == "posix", "POSIX hardlink installation")
+    def test_transient_unlink_failure_after_publish_rolls_back(self):
+        original = os.unlink
+        faults = []
+
+        def fail_once(name, *args, **kwargs):
+            if str(name).endswith(".tmp") and not faults:
+                faults.append(name)
+                raise PermissionError("fixture")
+            return original(name, *args, **kwargs)
+
+        _, plan = installer._plan(self.project, ["codex"], ["memory"], "init")
+        with mock.patch.object(installer.os, "unlink", side_effect=fail_once):
+            report = installer._apply(self.project, plan)
+        self.assertTrue(faults)
+        self.assertFalse(report["applied"])
+        self.assertEqual([], report["rollback_incomplete"])
+        self.assertEqual([], list(self.project.iterdir()))
+
+    @unittest.skipUnless(os.name == "posix", "POSIX hardlink installation")
+    def test_continuous_cleanup_failure_is_not_reported_as_rolled_back(self):
+        _, plan = installer._plan(self.project, ["codex"], ["memory"], "init")
+        with mock.patch.object(installer.os, "unlink", side_effect=PermissionError("fixture")):
+            report = installer._apply(self.project, plan)
+        pending = {p.relative_to(self.project).as_posix()
+                   for p in self.project.rglob("*") if p.is_file()}
+        self.assertTrue(pending)
+        self.assertEqual(pending, set(report["rollback_incomplete"]))
+
+    def test_interrupt_after_unlink_restores_skill_and_permissions(self):
+        self.cli("enable", "memory", "--agent", "codex", "--apply")
+        target = self.project / ".agents/skills/ae-memory/SKILL.md"
+        target.chmod(0o644)
+        before = target.read_bytes()
+        mode = target.stat().st_mode
+        original = os.unlink
+
+        def interrupt(name, *args, **kwargs):
+            result = original(name, *args, **kwargs)
+            if str(name).endswith("SKILL.md"):
+                raise KeyboardInterrupt
+            return result
+
+        _, plan = installer._plan(self.project, ["codex"], ["memory"], "uninstall")
+        with mock.patch.object(installer.os, "unlink", side_effect=interrupt):
+            report = installer._apply(self.project, plan)
+        self.assertFalse(report["applied"])
+        self.assertEqual([], report["rollback_incomplete"])
+        self.assertEqual(before, target.read_bytes())
+        self.assertEqual(mode, target.stat().st_mode)
+
+    def test_content_preview_matches_applied_files_only(self):
+        plan = self.cli("enable", "memory", "--agent", "codex", "--show-content")
+        self.assertFalse(list(self.project.iterdir()))
+        self.assertEqual(2, len(plan["templates"]))
+        self.cli("enable", "memory", "--agent", "codex", "--apply")
+        for relative, content in plan["templates"].items():
+            self.assertEqual(content.encode(), (self.project / relative).read_bytes())
+        repeated = self.cli("enable", "memory", "--agent", "codex", "--show-content")
+        self.assertEqual({}, repeated["templates"])
+
+    def test_directory_fallback_round_trip(self):
+        with mock.patch.object(installer, "_DIR_FD", False):
+            for operation in ("init", "uninstall"):
+                _, changes = installer._plan(self.project, ["codex"], ["memory"], operation)
+                self.assertTrue(installer._apply(self.project, changes)["applied"])
+        self.assertFalse(list(self.project.rglob("SKILL.md")))
+
+    def test_disk_failure_on_second_write_removes_first(self):
+        _, changes = installer._plan(self.project, ["codex"], ["memory"], "init")
+        with mock.patch.object(installer.os, "fsync", side_effect=[None, OSError("disk full")]):
+            result = installer._apply(self.project, changes)
+        self.assertFalse(result["applied"])
+        self.assertEqual([], result["rollback_incomplete"])
+        self.assertFalse(list(self.project.iterdir()))
+
+    def test_upgrade_only_accepts_the_pinned_filename(self):
+        first = self.project / ".claude/skills/ae-memory/SKILL.md"
+        second = self.project / ".claude/skills/ae-verification/SKILL.md"
+        original = b"approved old template"
+        for path in (first, second):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(original)
+        prior = {first.relative_to(self.project).as_posix(): {hashlib.sha256(original).hexdigest()}}
+        with mock.patch.object(installer, "_PRIOR_DIGESTS", prior):
+            rows, changes = installer._plan(self.project, ["claude-code"], ["memory"], "init")
+            other, _ = installer._plan(self.project, ["claude-code"], ["verification"], "init")
+            self.assertEqual("blocked", other[0]["action"])
+            self.assertEqual("update", rows[0]["action"])
+            self.assertTrue(installer._apply(self.project, changes)["applied"])
+        self.assertEqual(installer.render_skill("memory"), first.read_bytes())
+        self.assertEqual(original, second.read_bytes())
+
+    def test_opencode_doctor_reports_compatibility_copies_after_native_removal(self):
+        self.cli("enable", "memory", "--agent", "all", "--opencode-major", "2", "--apply")
+        self.cli("uninstall", "--agent", "opencode", "--apply")
+        report = self.cli("doctor", "--agent", "opencode")
+        self.assertEqual(report["skills"], [])
+        self.assertIn("doctor without --agent", report["warning"])
+        self.assertIn("unknown version", report["warning"])
+        self.assertEqual(report["compatibility_roots"], {
+            ".agents/skills": {"managed_copies": 1, "unverified_paths": 0},
+            ".claude/skills": {"managed_copies": 1, "unverified_paths": 0},
+        })
+        other = self.cli("doctor", "--agent", "opencode", "--extension", "perception")
+        self.assertEqual(other["compatibility_roots"][".agents/skills"]["managed_copies"], 0)
+        self.assertNotIn("compatibility_roots", self.cli("doctor"))
+
+    def test_opencode_doctor_redacts_edited_and_unsafe_compatibility_paths(self):
+        self.cli("enable", "memory", "--agent", "all", "--opencode-major", "2", "--apply")
+        edited = self.project / ".claude/skills/ae-memory/SKILL.md"
+        unsafe = self.project / ".agents/skills/ae-memory/SKILL.md"
+        edited.write_bytes(b"secret-content")
+        unsafe.unlink()
+        unsafe.mkdir()
+        report = self.cli("doctor", "--agent", "opencode", "--extension", "memory")
+        self.assertNotIn("secret-content", json.dumps(report))
+        for key in (".agents/skills", ".claude/skills"):
+            self.assertEqual(report["compatibility_roots"][key],
+                             {"managed_copies": 0, "unverified_paths": 1})
+        self.assertEqual(edited.read_bytes(), b"secret-content")
+        self.assertTrue(unsafe.is_dir())
+        self.assertEqual(len(self.cli("doctor", code=1)["blocked"]), 2)
+
+    def test_opencode_skill_install_requires_confirmed_v2(self):
+        preview = self.cli("enable", "memory", "--agent", "opencode")
+        self.assertIn("--opencode-major 2", preview["requires_confirmation"])
+        for agent in ("all", "opencode"):
+            for declaration in ([], ["--opencode-major", "1"], ["--opencode-major", "3"]):
+                result = self.cli("enable", "memory", "--agent", agent, *declaration,
+                                  "--apply", code=2)
+                self.assertFalse(result["applied"])
+                self.assertFalse(list(self.project.iterdir()))
+        self.cli("enable", "memory", "--agent", "opencode", "--opencode-major", "2", "--apply")
+        # Independent of the current major, a no-op and removal must remain available.
+        self.cli("enable", "memory", "--agent", "opencode", "--apply")
+        self.cli("uninstall", "--agent", "opencode", "--opencode-major", "1", "--apply")
+        self.assertFalse(list(self.project.rglob("SKILL.md")))
+
+    def test_opencode_cross_discovery_guard_no_execution_or_settings_change(self):
+        opencode = self.root / ("opencode.exe" if os.name == "nt" else "opencode")
+        opencode.write_text("#!/bin/sh\ntouch launched\n", encoding="utf-8")
+        opencode.chmod(0o700)
+        config = self.project / "opencode.jsonc"
+        strict = b'{"permission":{"skill":{"ae-*":"deny"}}}'
+        config.write_bytes(strict)
+        for host in ("claude-code", "codex"):
+            result = self.cli("enable", "memory", "--agent", host, "--apply", code=2)
+            self.assertIn("--opencode-major 2", result["error"])
+        self.assertEqual([config], list(self.project.iterdir()))
+        self.cli("enable", "memory", "--agent", "codex", "--opencode-major", "2", "--apply")
+        self.assertEqual(config.read_bytes(), strict)
+        policy = self.project / ".agents/skills/ae-memory/agents/openai.yaml"
+        policy.unlink()
+        self.cli("repair", "--agent", "codex", "--extension", "memory", "--apply")
+        self.assertTrue(policy.is_file())
+        self.cli("uninstall", "--agent", "codex", "--apply")
+        self.assertFalse((self.project / "launched").exists())
+        self.assertEqual(config.read_bytes(), strict)
+
+    def test_declared_v1_blocks_cross_discovery_even_when_off_path(self):
+        self.cli("enable", "memory", "--agent", "codex", "--opencode-major", "1",
+                 "--apply", code=2)
+        self.assertFalse(list(self.project.iterdir()))
+        result = self.cli("connect", "--agent", "opencode", "--opencode-v1")
+        self.assertIn("ignores explicit-only", result["opencode_notice"])
+        self.assertFalse(result["applied"])
+
+
+if __name__ == "__main__":
+    unittest.main()

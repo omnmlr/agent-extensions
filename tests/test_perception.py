@@ -1,0 +1,272 @@
+"""No user media, network access, third-party Python modules or paid APIs."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+import wave
+import zlib
+
+from agent_extensions import perception as p
+
+
+class GuardTests(unittest.TestCase):
+    def test_bad_inputs_rejected_before_spawn(self):
+        with patch.object(p.subprocess, "Popen", side_effect=AssertionError):
+            for name in ("https://example.invalid/a.mp4", "//server/file.wav",
+                         r"\\server\file.wav", "pipe:0", "playlist.m3u8", "a.txt"):
+                with self.subTest(name=name), self.assertRaises(p.MediaError):
+                    p.inspect_media(name)
+            for kw in ({"seconds": float("nan")}, {"seconds": 61}, {"start": -1},
+                       {"start": float("inf")}, {"frames": 0}, {"frames": 13},
+                       {"hz": 9}, {"hz": 2.5}, {"mode": "inspect", "output": "unsafe"},
+                       {"mode": "compare"}, {"other": "file.png"}, {"mode": "describe"}):
+                with self.subTest(kw=kw), self.assertRaises(p.MediaError):
+                    p.inspect_media("unknown.mp4", **kw)
+
+    def test_typed_error_is_static_and_regular_value_error_is_not_exposed(self):
+        parser = argparse.ArgumentParser()
+        p.register(parser.add_subparsers(required=True))
+        sensitive_name = "sensitive-do-not-echo.m3u8"
+        args = parser.parse_args(["perception", "inspect", sensitive_name])
+        expected = {"error": "unsupported media suffix; see Perception documentation",
+                    "exit_code": 2}
+        self.assertEqual(args.handler(args), expected)
+        proc = subprocess.run([
+            sys.executable, "-m", "agent_extensions.perception", "inspect", sensitive_name,
+        ], text=True, capture_output=True, timeout=10)
+        self.assertEqual(proc.returncode, 2)
+        self.assertEqual(json.loads(proc.stdout), expected)
+        self.assertNotIn(sensitive_name, proc.stderr)
+        with patch.object(p, "inspect_media", side_effect=ValueError("not a safe error")):
+            with self.assertRaises(ValueError):
+                args.handler(args)
+
+    def test_audio_length_mismatch_is_not_silently_ignored(self):
+        marker = b"frame:0 pts:0 pts_time:0\nlavfi.astats.Overall.Number_of_samples=1600.000000\n"
+        with self.assertRaisesRegex(p.MediaError, "disagree"):
+            p._audio_runs(marker, 1, 1599)
+
+    def test_file_limit_and_direct_symlink(self):
+        with tempfile.TemporaryDirectory() as td:
+            file = Path(td) / "clip.mp4"
+            file.write_bytes(b"data")
+            with patch.object(p, "_MAX_BYTES", 3), self.assertRaisesRegex(p.MediaError, "regular"):
+                p.inspect_media(file)
+            link = Path(td) / "link.mp4"
+            try:
+                link.symlink_to(file)
+            except OSError:
+                self.skipTest("symlinks not supported by this user account")
+            with self.assertRaisesRegex(p.MediaError, "symlinks"):
+                p.inspect_media(link)
+
+    def test_missing_dependencies_clear_and_no_cwd_lookup(self):
+        with patch.dict(os.environ, PATH=os.pathsep.join([".", str(Path.cwd())])):
+            with self.assertRaisesRegex(p.MediaError, "ffmpeg not found"):
+                p._tool("ffmpeg")
+
+    def test_duplicate_out_of_range_or_ambiguous_timing_is_not_repaired(self):
+        line = b"frame:0 pts:0 pts_time:0\nae_sample=1\n"
+        for malformed in (line + line.replace(b"frame:0", b"frame:1"),
+                          line.replace(b"pts:0", b"pts:1"), line + b"diagnostic\n",
+                          line.replace(b"ae_sample=1", b"source metadata")):
+            with self.subTest(data=malformed), self.assertRaises(p.MediaError):
+                p._times(malformed, 0, 1, 1)
+
+    def test_runtime_bounds_and_credential_isolation(self):
+        original = subprocess.Popen
+        for script, reason in (
+            ("import sys; sys.stdout.buffer.write(b'x'*100000)", "safety limit"),
+            ("import sys; sys.stderr.buffer.write(b'x'*200000)", "safety limit"),
+            ("import time; time.sleep(5)", "timed out"),
+            ("import sys; sys.exit('private details')", "failed"),
+        ):
+            def synthetic(command, **kwargs):
+                self.assertNotIn("FFREPORT", kwargs["env"])
+                self.assertNotIn("PRIVATE_TOKEN", kwargs["env"])
+                self.assertFalse(kwargs["shell"])
+                self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
+                return original([sys.executable, "-I", "-c", script], **kwargs)
+
+            with self.subTest(reason=reason), patch.object(p, "_tool", return_value="test"), \
+                    patch.dict(os.environ, FFREPORT="x", PRIVATE_TOKEN="hidden"), \
+                    patch.object(p.subprocess, "Popen", side_effect=synthetic), \
+                    self.assertRaisesRegex(p.MediaError, reason) as error:
+                deadline = time.monotonic() + (0.1 if reason == "timed out" else 3)
+                p._run("ffmpeg", [], 10, deadline)
+            self.assertNotIn("private details", str(error.exception))
+
+    def test_early_changes_do_not_hide_the_end(self):
+        chosen, _ = p._select(list(range(32)), [0, 1, 0.9, 0.8, 0.7] + [0] * 27, 5)
+        self.assertEqual(chosen[0], (0, "first"))
+        self.assertEqual(chosen[-1], (31, "coverage"))
+        self.assertIn((1, "change"), chosen)
+
+    def test_selection_fills_gaps_and_retains_colour_change(self):
+        times = [i / 4 for i in range(10)]
+        chosen, candidates = p._select(times, [0] * 5 + [0.6] + [0] * 4, 3)
+        self.assertEqual(chosen, [(0, "first"), (5, "change"), (9, "coverage")])
+        self.assertEqual(candidates, [5])
+        self.assertEqual(p._select(times, [0] + [0.15] * 9, 3)[1], [])
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg tools")
+class RealMediaTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        td = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(td.cleanup)
+        cls.base = Path(td.name)
+        cls.video = cls.base / "red blue;$(ignored).mkv"
+        subprocess.run([
+            p._tool("ffmpeg"), "-nostdin", "-v", "error",
+            "-f", "lavfi", "-i", "color=red:s=160x90:r=10:d=1",
+            "-f", "lavfi", "-i", "color=blue:s=160x90:r=10:d=2",
+            "-itsoffset", "0.6", "-f", "lavfi", "-i", "sine=frequency=440:duration=2.4:sample_rate=48000",
+            "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+            "-map", "[v]", "-map", "2:a", "-metadata", "title=PRIVATE_METADATA",
+            "-c:v", "ffv1", "-threads", "1", "-c:a", "pcm_s16le", str(cls.video),
+        ], check=True, timeout=15)
+        cls.wav = cls.base / "sample.wav"
+        with wave.open(str(cls.wav), "wb") as wav:
+            wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            wav.writeframes(b"\0" * 16000 + struct.pack("<h", 16384) * 8091)
+
+    def test_registered_cli_and_metadata_boundary(self):
+        parser = argparse.ArgumentParser()
+        p.register(parser.add_subparsers(required=True))
+        args = parser.parse_args(["perception", "inspect", str(self.video)])
+        result = args.handler(args)
+        self.assertNotIn("PRIVATE_METADATA", json.dumps(result))
+        self.assertNotIn(str(self.base), json.dumps(result))
+        self.assertEqual(result["media"]["video"]["width"], 160)
+        self.assertEqual(result["media"]["audio"]["sample_rate_hz"], 48000)
+        self.assertNotIn("signal", result)
+        self.assertNotIn("visual", result)
+
+    def test_standalone_cli_timestamps_match_exported_images(self):
+        target = self.base / "preview"
+        proc = subprocess.run([
+            sys.executable, "-m", "agent_extensions.perception", "watch", str(self.video),
+            "--seconds", "2.36", "--start", "0.33", "--frames", "2", "--output", str(target),
+        ], capture_output=True, text=True, timeout=30, check=True)
+        result = json.loads(proc.stdout)
+        self.assertFalse(result["native_model_analysis"])
+        self.assertFalse(result["transcription"])
+        frames = result["visual"]["frames"]
+        self.assertEqual([f["time_s"] for f in frames], [0.4, 1.1])
+        self.assertEqual(frames[1]["reason"], "change")
+        self.assertEqual(result["visual"]["strongest_changes"][0]["after_s"], 0.9)
+        self.assertEqual(result["signal"]["windows"][0]["start_s"], 0.6)
+        self.assertEqual(len(result["signal"]["windows"]), 5)
+        for frame, channel in zip(frames, (0, 2)):
+            data = (target / frame["file"]).read_bytes()
+            self.assertEqual(frame["sha256"], hashlib.sha256(data).hexdigest())
+            self.assertEqual(struct.unpack(">II", data[16:24]), (160, 90))
+            self.assertNotIn(b"PRIVATE_METADATA", data)
+            # Decode the first row directly rather than trusting our own JSON.
+            pixel = zlib.decompress(data[41:-16])[1:5]
+            self.assertGreater(pixel[channel], 245)
+            self.assertEqual(pixel[3], 255)
+
+    def test_actual_audio_not_missing_or_speech(self):
+        exported = self.base / "local-sample"
+        result = p.inspect_media(self.wav, mode="listen", output=exported)
+        clip = result["signal"]["clip"]
+        with wave.open(str(exported / clip["file"]), "rb") as wav:
+            self.assertEqual((wav.getnchannels(), wav.getframerate(), wav.getnframes()),
+                             (1, 16000, 16091))
+        self.assertEqual(clip["sha256"], hashlib.sha256((exported / "audio.wav").read_bytes()).hexdigest())
+        windows = result["signal"]["windows"]
+        self.assertFalse(result["transcription"])
+        self.assertTrue(windows[0]["digital_zero"])
+        self.assertIsNone(windows[0]["rms_dbfs"])
+        self.assertAlmostEqual(windows[1]["rms_dbfs"], -6.02, places=2)
+        self.assertEqual(windows[2]["samples"], 91)
+        self.assertEqual(windows[2]["start_s"], 1.0)
+        with self.assertRaisesRegex(p.MediaError, "no visual"):
+            p.inspect_media(self.wav)
+
+    def test_does_not_confuse_missing_audio_with_measured_silence(self):
+        result = p.inspect_media(self.video, seconds=0.4)
+        self.assertEqual(result["signal"]["windows"], [])
+        self.assertIn("warning", result["signal"])
+        with self.assertRaisesRegex(p.MediaError, "no audio samples"):
+            p.inspect_media(self.video, mode="listen", seconds=0.4)
+
+    def test_one_pixel_alpha_difference_has_exact_coordinates(self):
+        a, b, c = (self.base / name for name in ("before.png", "after.png", "small.png"))
+        pixels = bytearray([10, 31, 70, 255] * 20)
+        a.write_bytes(p._png(5, 4, pixels))
+        pixels[(2 * 5 + 3) * 4 + 3] = 252
+        b.write_bytes(p._png(5, 4, pixels))
+        c.write_bytes(p._png(4, 4, pixels[:64]))
+        result = p.inspect_media(a, mode="compare", other=b)["comparison"]
+        self.assertEqual(result["changed_pixels"], 1)
+        self.assertEqual(result["bounds_xyxy_exclusive"], [3, 2, 4, 3])
+        with self.assertRaisesRegex(p.MediaError, "equal decoded"):
+            p.inspect_media(a, mode="compare", other=c)
+
+    def test_gap_inside_one_audio_window_is_not_hidden(self):
+        path = self.base / "discontinuous.mkv"
+        subprocess.run([
+            p._tool("ffmpeg"), "-nostdin", "-v", "error",
+            "-f", "lavfi", "-i", "color=blue:size=160x90:rate=10:duration=0.4",
+            "-f", "lavfi", "-i", "sine=frequency=500:sample_rate=16000:duration=0.4",
+            "-af", r"asetnsamples=n=1600:p=0,aselect=eq(n\,0)+eq(n\,3)",
+            "-c:a", "pcm_s16le", "-c:v", "ffv1", "-threads", "1", str(path),
+        ], check=True, timeout=15)
+        signal = p.inspect_media(path)["signal"]
+        self.assertEqual(signal["timing_jumps"], 1)
+        self.assertIn("discontinuous", signal["warning"])
+        self.assertEqual([(w["start_s"], w["samples"]) for w in signal["windows"]],
+                         [(0.0, 1600), (0.3, 1600)])
+        target = self.base / "not-continuous"
+        with self.assertRaisesRegex(p.MediaError, "discontinuous"):
+            p.inspect_media(path, mode="listen", output=target)
+        self.assertFalse(target.exists())
+
+    def test_variable_frame_times_are_not_replaced_by_an_ideal_grid(self):
+        path = self.base / "sparse.mkv"
+        subprocess.run([
+            p._tool("ffmpeg"), "-nostdin", "-v", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=10:duration=1.5",
+            "-vf", r"select=eq(n\,0)+eq(n\,3)+eq(n\,9)+eq(n\,14)",
+            "-fps_mode", "vfr", "-c:v", "ffv1", "-threads", "1", str(path),
+        ], check=True, timeout=15)
+        result = p.inspect_media(path, output=self.base / "variable")
+        frames = result["visual"]["frames"]
+        self.assertEqual([x["time_s"] for x in frames], [0, 0.3, 0.9, 1.4])
+        self.assertEqual([(f["width"], f["height"]) for f in frames], [(960, 540)] * 4)
+        self.assertNotIn("signal", result)
+
+    def test_no_overwrite_or_export_if_validation_fails(self):
+        sentinel = self.base / "frame-001.png"
+        sentinel.write_bytes(b"unchanged")
+        with self.assertRaisesRegex(p.MediaError, "new directory"):
+            p.inspect_media(self.video, output=self.base)
+        self.assertEqual(sentinel.read_bytes(), b"unchanged")
+        destination = self.base / "invalid"
+        with self.assertRaises(p.MediaError):
+            p.inspect_media(self.video, start=8, output=destination)
+        self.assertFalse(destination.exists())
+
+    def test_disguised_manifest_is_rejected(self):
+        fake = self.base / "not-real.mp4"
+        fake.write_text("#EXTM3U\n#EXTINF:1,\nfile:sample.wav\n", encoding="utf8")
+        with self.assertRaises(p.MediaError):
+            p.inspect_media(fake, mode="inspect")
+
+
+if __name__ == "__main__":
+    unittest.main()
