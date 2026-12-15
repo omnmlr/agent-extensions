@@ -122,22 +122,36 @@ accepted checks; it does **not** re-read them or sign off on task completion.
 During execution inspect `runtime status TASK` from a second terminal:
 `worker` records the generation, selected IDs, lease expiry, deadline and
 whether it is `waiting` (schedule, pacing, capacity or dependencies),
-`working`, `expired` or `exited`. The worker prints one JSON result on exit.
+`working`, `expired`, `clock_uncertain` or `exited`. The worker prints one JSON
+result on exit.
 `run` will not claim checks while a worker holds the task.
 
 | Exit | Interpretation |
 | --- | --- |
 | 0 | `drained` or `already_accepted`: selected jobs passed historically, not necessarily the whole task. |
-| 1 | Deadline reached, check blocked, generation revoked or lease lost. Inspect status and events. |
+| 1 | Deadline reached, check blocked, generation revoked, lease lost or detected clock rollback. Inspect status and events. |
 | 2 | Invalid selection, another active worker, storage failure or invalid input. |
 | 130 | Ctrl+C. End this worker and requeue its unfinished checks. Other workers' manual assignments stay active. |
+
+A file check can lose its lease without a user interrupt. The worker reports
+a more specific control reason when one is available, otherwise
+`lease_lost` with exit 1. A check row marked `interrupted` only means that
+its result was not accepted.
 
 The required budget is 1–86,400 seconds. The worker checks both elapsed time
 and an absolute deadline, renews a lease of at most five seconds and refuses
 late results. The budget bounds dispatch and result acceptance, not a blocked
 OS read or process cleanup. Changes to wall time may cause early expiry or
-delay recovery. `pause` or `stop` revokes the whole task. To change selected
-work, pause, inspect, resume and explicitly start a new worker.
+delay recovery. When the wall clock is earlier than an active worker's last
+recorded heartbeat, status reports `clock_uncertain`/`clock_moved_backward`.
+Once a running worker observes this rollback, its generation stops accepting
+results even if the clock recovers before the next poll. Reading status alone
+does not cancel the worker or expire an unattended lease. Inspect status and the
+host clock before manually restarting. This is a
+detectable rollback check, not proof of stable time: forward jumps, rollback
+within the heartbeat interval, and manual assignment leases remain on wall
+time. `pause` or `stop` revokes the whole task. To change selected work, pause,
+inspect, resume and explicitly start a new worker.
 
 After a crash, inspect `status`; wait for expiry before restarting with the
 same IDs and a **newly authorized** budget. Repeated lease loss can block

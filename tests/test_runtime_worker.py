@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from threading import Event, local
 import time
 import unittest
 from unittest.mock import patch
@@ -182,6 +183,58 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(result["state"], "interrupted")
         self.assertEqual(r.status(t)["worker"]["generation"], successor.generation)
 
+    def test_known_wall_rollback_is_not_expiry_or_permission_to_continue(self):
+        r, t = self.r, self.t
+        permit, _ = _resident._start(r, t, [1], 20)
+        claim = r._claim(t, permit.worker, epoch=permit.epoch, permit=permit)
+        self.assertTrue(claim["claimed"])
+        self.advance(-2)
+        saved = r.status(t)
+        self.assertEqual(saved["worker"]["state"], "clock_uncertain")
+        self.assertEqual(saved["worker"]["reason"], "clock_moved_backward")
+        self.assertEqual(saved["jobs"][0]["state"], "running")
+        self.assertEqual(r.recover(t)["expired"], 0)
+        self.assertEqual(_resident._pulse(r, permit, "working", "checking"),
+                         "clock_moved_backward")
+        with patch("agent_extensions.runtime._checks._open", side_effect=AssertionError):
+            self.assertEqual(_runner._execute(r, r.project, claim, permit)["state"], "interrupted")
+        result = r.run(t)
+        self.assertEqual((result["exit_reason"], result["exit_code"]), ("clock_moved_backward", 1))
+        self.assertEqual(result["checks"], [])
+        self.assertIsNone(r.status(t)["jobs"][0]["result"])
+
+    def test_sampled_rollback_fences_same_permit_after_wall_restoration(self):
+        r, t = self.r, self.t
+        permit, _ = _resident._start(r, t, [1], 20)
+        claim = r._claim(t, permit.worker, epoch=permit.epoch, permit=permit)
+        self.assertTrue(claim["claimed"])
+        self.advance(-2)
+        with patch("agent_extensions.runtime._checks._open", side_effect=AssertionError):
+            self.assertEqual(_runner._execute(r, r.project, claim, permit)["state"], "interrupted")
+            self.advance(3)
+            self.assertEqual(_resident._pulse(r, permit, "working", "checking"),
+                             "clock_moved_backward")
+            self.assertEqual(_runner._execute(r, r.project, claim, permit)["state"], "interrupted")
+        r.pause(t)
+        r.resume(t)
+        restarted = r.worker(t, [1], max_seconds=3)
+        self.assertEqual((restarted["generation"], restarted["reason"]), (2, "drained"))
+
+    def test_foreground_clock_rollback_exits_without_unstarted_work(self):
+        r, t = self.r, self.t
+        r.schedule(t, after=20)
+        with patch.object(_resident, "_rest", lambda _: self.advance(-2)):
+            result = r.worker(t, [1], max_seconds=10)
+        self.assertEqual((result["reason"], result["exit_code"]), ("clock_moved_backward", 1))
+        status = r.status(t)
+        self.assertEqual(status["worker"]["reason"], "clock_moved_backward")
+        self.assertEqual(status["worker"]["state"], "exited")
+        self.assertEqual(status["jobs"][0]["attempt"], 0)
+        self.assertEqual(status["jobs"][0]["state"], "queued")
+        self.advance(22)
+        restarted = r.worker(t, [1], max_seconds=2)
+        self.assertEqual((restarted["reason"], restarted["generation"]), ("drained", 2))
+
     def test_controlled_schedule_waits_longer_than_lease(self):
         self.r.schedule(self.t, after=11)
         with patch.object(_resident, "_steady", lambda: self.now), patch.object(
@@ -267,6 +320,67 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(r.status(t)["worker"]["generation"], second.generation)
         self.assertEqual(r.status(t)["worker"]["state"], "waiting")
         self.assertTrue(r._claim(t, second.worker, epoch=second.epoch, permit=second)["claimed"])
+
+    def test_file_lease_loss_is_not_a_user_interrupt(self):
+        # Only this file reader observes a transient clock discontinuity.
+        wall = local()
+        r = Runtime(self.state, project=self.root, clock=lambda: getattr(wall, "now", 100.0))
+        t = self.t
+
+        def check(_root, _claim, guard):
+            wall.now = 3700.0
+            try:
+                guard()
+            finally:
+                del wall.now
+            raise AssertionError("a known lost lease must refuse the check")
+
+        with patch("agent_extensions.runtime._runner.inspect_file", side_effect=check):
+            result = r.worker(t, [1], max_seconds=5)
+        self.assertEqual((result["reason"], result["exit_code"]), ("lease_lost", 1))
+        self.assertEqual([check["state"] for check in result["checks"]], ["interrupted"])
+        status = r.status(t)
+        self.assertEqual(status["worker"]["reason"], "lease_lost")
+        self.assertEqual((status["jobs"][0]["state"], status["jobs"][0]["result"]), ("queued", None))
+        self.assertEqual(r.worker(t, [1], max_seconds=5)["reason"], "drained")
+        self.assertEqual(r.status(t)["jobs"][0]["attempt"], 2)
+
+    def test_lease_loss_keeps_an_already_accepted_sibling(self):
+        wall, completed = local(), Event()
+        r = Runtime(self.state, project=self.root, clock=lambda: getattr(wall, "now", 100.0))
+        t = self.t
+        r.check(t, "b", kind="json")
+        r.check(t, "unselected", kind="json")
+        inspect, finish = _runner.inspect_file, r._finish
+
+        def read(root, claim, guard):
+            if claim["job_id"] == 2:
+                return inspect(root, claim, guard)
+            if not completed.wait(timeout=3):
+                raise AssertionError("the synthetic sibling did not finish")
+            wall.now = 3700.0
+            try:
+                guard()
+            finally:
+                del wall.now
+            raise AssertionError("a known lost lease must refuse the check")
+
+        def accept(tid, jid, *args, **kwargs):
+            result = finish(tid, jid, *args, **kwargs)
+            if jid == 2:
+                completed.set()
+            return result
+
+        with patch.object(_runner, "inspect_file", side_effect=read), patch.object(r, "_finish", side_effect=accept):
+            result = r.worker(t, [1, 2], max_seconds=6)
+        self.assertEqual((result["reason"], result["exit_code"]), ("lease_lost", 1))
+        self.assertEqual([item["state"] for item in result["checks"]], ["interrupted", "accepted"])
+        jobs = r.status(t)["jobs"]
+        self.assertEqual([(job["state"], job["attempt"]) for job in jobs],
+                         [("queued", 1), ("accepted", 1), ("queued", 0)])
+        result = r.worker(t, [1, 2], max_seconds=5)
+        self.assertEqual((result["reason"], result["skipped"]), ("drained", [2]))
+        self.assertEqual([job["attempt"] for job in r.status(t)["jobs"]], [2, 1, 0])
 
     def test_pause_resume_revokes_generation_before_new_dispatch(self):
         r, t = self.r, self.t

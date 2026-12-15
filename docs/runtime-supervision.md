@@ -21,6 +21,47 @@ tool version. Changing any of them requires a new grant. Save its history
 outside the working tree. Never store account material, model transcripts,
 general command strings, arbitrary environment variables or login credentials.
 
+## Resume manually in a fresh terminal
+
+Return to the original project directory. Use the same private state directory
+and task ID. Inspect the worker state: wait rather than starting a duplicate
+while the old lease is live. If it reports `clock_uncertain`, inspect the host
+clock rather than assuming the lease expired. Once status reports the old
+worker as expired, review the selected check IDs and authorize a new finite
+budget. For example:
+
+```sh
+agent-extensions --state-dir "$PRIVATE_STATE" runtime status "$TASK"
+# After checking expiry and authorizing a fresh budget:
+agent-extensions --state-dir "$PRIVATE_STATE" runtime worker "$TASK" --job 1 --job 2 --max-seconds 20
+agent-extensions --state-dir "$PRIVATE_STATE" runtime status "$TASK" --verify-files
+```
+
+These example IDs must be the checks you have approved. Work on an already
+accepted check is not dispatched again, but acceptance can be stale: use
+the explicit verification status. Do not automatically retry an interrupt,
+a blocked check or stopped work. A pause must be explicitly resumed.
+
+### Optional Linux process qualification
+
+From a trusted checkout, install the reviewed wheel in a dedicated virtual
+environment (not the editable source tree). Then run its Python:
+
+```sh
+/path/to/venv/bin/python -I -B benchmarks/runtime_lifecycle.py
+```
+
+The workload is three synthetic local JSON checks. The benchmark checks
+parent exit without a controlling terminal, real closure of a disposable
+controlling pseudoterminal, and a deliberate interrupt. It requires permission
+to fork, allocate a PTY and reap its own Linux child processes. Do not use
+`-O` or `-OO`; the checks rely on assertions. The standalone test runner
+resets its own signal handling before starting disposable children. This does
+not change the shell, other processes or Agent Extensions itself. All state lives
+in temporary folders. No OS service, recurring schedule, model session or
+paid request starts. A PTY hangup is not an OS logout, a reboot or a
+power-loss qualification. Recovery remains explicitly manual.
+
 ## Recovery policy
 
 1. Start only from a visible user request. Preview file paths, budgets, the

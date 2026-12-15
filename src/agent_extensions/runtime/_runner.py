@@ -101,9 +101,9 @@ def _report(runtime, tid, results, reason, peak, next_wait):
         ))
     evidence = readiness(runtime, view, verify_files=view.accepted)
     blocked = counts.get("blocked", 0)
-    adverse = evidence.get("exit_code") or blocked or reason in ("interrupted", "inactive", "resident_active") or any(
-        row["state"] != "accepted" for row in results
-    )
+    adverse = evidence.get("exit_code") or blocked or reason in (
+        "interrupted", "inactive", "resident_active", "clock_moved_backward",
+    ) or any(row["state"] != "accepted" for row in results)
     return {
         "task_id": tid, "state": view.state, "checks": results, "exit_reason": reason,
         "peak_task_leases": peak, "deferred_seconds": next_wait, "job_counts": counts,
