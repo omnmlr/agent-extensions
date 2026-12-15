@@ -6,14 +6,17 @@ attempts, checkpoints, outcomes and exits. A short lease and a new generation
 on takeover fence delayed results. Pause and resume change the task epoch.
 No process manager, OS login item, automatic retry service, provider access or
 remote control endpoint is installed. See [the worker walkthrough](runtime.md).
+An explicitly started [Linux background checker](background-checks.md) can
+continue a selected finite plan after a terminal closes in the tested setup.
+It uses a separate state directory and does not start work on its own.
 
 When a foreground worker handles Ctrl+C, the CLI exits with 130 and returns its
 `interrupted` receipt. Check `runtime status TASK` to confirm the stored worker
 state. An abrupt termination may produce no receipt; do not assume the task
 paused or the lease was released. A later worker needs a fresh, explicit start.
 
-**Design only:** closing a terminal, logging out and rebooting are different
-events. An optional future supervisor would need a separate grant, not just a
+**Design only for automatic restart:** closing a terminal, logging out and
+rebooting are different events. An optional future supervisor would need a separate grant, not just a
 saved task. The grant should bind the canonical project and state directory,
 task epoch, IDs and definitions of the requested read-only checks, a fixed
 expiry, a cumulative work budget, a small restart count and the installed
@@ -91,6 +94,22 @@ power-loss qualification. Recovery remains explicitly manual.
 - **Windows:** consider only a least-privileged [interactive user context](https://learn.microsoft.com/en-us/windows/win32/taskschd/security-contexts-for-running-tasks)
   and a [single-instance policy](https://learn.microsoft.com/en-us/windows/win32/taskschd/taskschedulerschema-multipleinstancespolicy-settingstype-element).
   Those controls do not replace the database lease and epoch.
+
+## Native reasoning and local supervision are different
+
+[OpenAI's persistent reasoning guide](https://developers.openai.com/api/docs/guides/persistent-reasoning)
+documents a model-managed goal and clock across tool calls. In the Responses
+API beta it currently uses a 24-hour deadline setting instead of fixed
+reasoning effort. Background API queue time counts toward the deadline, and
+steering during the same turn does not extend it. The guide also warns that
+persistent reasoning can use more tokens and cost more. These are provider
+properties, not entitlements inferred from an installed Codex client.
+
+Agent Extensions does something narrower: it preserves local task intent,
+evidence digests and recovery decisions. Its dispatch profiles
+change local scheduling, not a model's thinking speed, token allowance or
+provider deadline. No command here requests or emulates native persistent
+reasoning.
 
 A provider adapter would be a separate capability. It must be disabled by
 default and require explicit approval for a documented provider interface,

@@ -75,7 +75,11 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "installer":
             probe = getattr(module, "capabilities", None)
 
-    def capabilities(_args):
+    def capabilities(args):
+        if getattr(args, "extensions", False):
+            from ._extension_catalog import catalog
+
+            return catalog(commands.choices)
         result = {
             "name": "agent-extensions",
             "version": __version__,
@@ -100,9 +104,9 @@ def build_parser() -> argparse.ArgumentParser:
             }
         return result
 
-    commands.add_parser("capabilities", help="List available commands without running them.").set_defaults(
-        handler=capabilities
-    )
+    discovery = commands.add_parser("capabilities", help="List available commands without running them.")
+    discovery.add_argument("--extensions", action="store_true", help="List extension metadata without probing hosts.")
+    discovery.set_defaults(handler=capabilities)
     mcp = commands.add_parser("mcp", help="Serve read-only local tools on stdio.")
     mcp.add_argument("--verify-root", metavar="ABSOLUTE_DIRECTORY",
                      help="Opt in at startup to a hash-only manifest in one trusted local folder.")

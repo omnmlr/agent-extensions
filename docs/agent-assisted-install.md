@@ -11,6 +11,17 @@ You can start by asking your agent:
 > only. Show me the plan before adding native skills or changing any client
 > configuration.
 
+On Windows PowerShell, if activating the environment is unavailable, use its
+Python directly from the reviewed checkout. Do not change execution policy.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install .
+.\.venv\Scripts\python.exe -I -m agent_extensions capabilities --extensions
+```
+
+Use the [offline build options](../README.md#try-a-failed-check-and-recovery)
+instead when the required build tools are already installed in the environment.
+
 ## What the agent should do
 
 1. Confirm the intended checkout and target project. Inspect the source
@@ -42,6 +53,41 @@ You can start by asking your agent:
 4. MCP is optional. If requested, print a [configuration preview](mcp.md).
    Do not modify account, credentials, or shared host configuration for
    the user. Discovery and tool invocation are separate tests.
+
+## Discover extension options before choosing skills
+
+`agent-extensions capabilities --extensions` returns the seven extension IDs,
+their optional skill names, curated registered CLI paths and applicable
+prerequisites. It is static package metadata, not a check of installed skills,
+Linux eligibility, tool binaries, accounts, credentials or permissions. It
+does not inspect PATH, the working project or state. The usual
+`capabilities` and `ae_capabilities` MCP discovery are unchanged.
+
+For example, pass the JSON directly to your setup logic:
+
+```sh
+agent-extensions capabilities --extensions | python -c 'import json,sys; c=json.load(sys.stdin); print(next(e["registered_commands"] for e in c["extensions"] if e["id"] == "perception"))'
+```
+
+Machine readers should check `schema == "agent-extensions.extension-catalog/v1"`
+and select extension rows by `id`. `argv` contains only the command path, without
+arguments; use that command's `--help` to learn its inputs. The examples are
+curated, not an exhaustive list. A route can be registered even when a
+required local tool, mode or approved input is missing. The `requires` labels
+describe declared prerequisites, not results of probing. A `platforms` list
+names a runtime restriction, not a compatibility test; an omitted list is not
+evidence that the route works on every OS.
+
+Entries marked `explicit_opt_in` need a separate decision. Transcription
+requires pinned local executable and model files. Background file checks need
+an installed Linux virtual environment and a reviewed finite launch plan.
+The separate Linux wait route observes an existing receipt only; it does
+not launch, resume or cancel work.
+The `ae_verify_pinned` entry describes a tool available only if separately
+configured at MCP startup; it is not exposed by the default server. Use
+`doctor --extension ID` or an approved installer preview to inspect project
+skill files. The static catalog neither enables nor disables the CLI or a
+client's skills, and it grants no permission to invoke a command.
 
 ## Read the plan as JSON
 
