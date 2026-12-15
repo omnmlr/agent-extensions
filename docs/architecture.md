@@ -56,3 +56,18 @@ for the actual scope of each client test.
 5. Exercise the installed entry point, failure paths and capability listing.
    A registered command name can appear in discovery; that does not expose
    an MCP tool to run it. See [contribution checks](../CONTRIBUTING.md).
+
+## Repeat the development wheel build
+
+From a reviewed checkout with the pinned build backend installed,
+`python -I scripts/check_wheel.py --require-repeatable` builds twice without
+network index access. It stages explicit first-party inputs in separate
+directories, sets a fixed archive timestamp, and checks the complete wheel
+digest as well as every importable byte. Only then does it install the first
+wheel into a new environment for detached tests. Add `--require-media` when
+trusted FFmpeg and ffprobe binaries are available.
+
+This checks repeatability with matching source, Python, build backend and
+environment. It does not assert identical archives across operating systems,
+different Python or dependency versions, or checkout line-ending settings.
+The normalized archive timestamp is not a release or signing date.

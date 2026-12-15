@@ -87,9 +87,9 @@ jobs:
               print("FFmpeg and ffprobe found on PATH. See test results for fixture coverage.")
       - name: Check clean build staging and wheel integrity
         run: python -I -m unittest discover -s scripts -p test_check_wheel.py -v
-      - name: Test the detached installed wheel with required real-media fixtures
+      - name: Check repeatable wheel and required real-media fixtures
         if: matrix.os == 'ubuntu-24.04' && matrix.python == '3.12'
-        run: python -I scripts/check_wheel.py --require-media
+        run: python -I scripts/check_wheel.py --require-media --require-repeatable
       - name: Test the detached installed wheel with optional real-media fixtures
         if: ${{ !(matrix.os == 'ubuntu-24.04' && matrix.python == '3.12') }}
         run: python -I scripts/check_wheel.py

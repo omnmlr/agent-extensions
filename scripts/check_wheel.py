@@ -40,6 +40,8 @@ _EXAMPLES = (
 )
 
 _RUN_FILES = (*_EXAMPLES, "scripts/run_wheel_tests.py")
+# Normalized archive time for a repeatability check, not a release date.
+_REBUILD_EPOCH = "1700000000"
 
 
 def _ordinary(path: Path, directory=False) -> None:
@@ -64,14 +66,18 @@ def _copy(root: Path, destination: Path, relative: Path) -> None:
     shutil.copyfile(source, output)
 
 
-def stage(root: Path, source: Path, run: Path) -> None:
+def stage_source(root: Path, source: Path) -> None:
     _ordinary(root, directory=True)
     source.mkdir()
-    run.mkdir()
     for name in _METADATA:
         _copy(root, source, Path(name))
     for module in _SOURCES:
         _copy(root, source, "src" / module)
+
+
+def stage(root: Path, source: Path, run: Path) -> None:
+    stage_source(root, source)
+    run.mkdir()
     # Fixture subprocesses may add ../src to PYTHONPATH. Keep it absent here.
     _ordinary(root / "tests", directory=True)
     tests = {f"test_{name}.py" for name in _TESTS}
@@ -106,16 +112,29 @@ def verify_wheel(source: Path, wheel: Path) -> dict:
     }
 
 
-def check(folder: Path, *, require_media: bool = False) -> int:
+def require_same_archive(first_name: str, first: dict, next_name: str, second: dict) -> None:
+    if (first_name != next_name or first["source_index_sha256"] != second["source_index_sha256"]
+            or first["wheel_sha256"] != second["wheel_sha256"]):
+        raise RuntimeError("Independent normalized wheel builds did not produce identical archives")
+
+
+def check(folder: Path, *, require_media: bool = False, require_repeatable: bool = False) -> int:
     dist, env, run = (folder / name for name in ("dist", "venv", "fixtures"))
     source = folder / "source"
     stage(ROOT, source, run)
+    second_source = folder / "rebuild-source"
+    if require_repeatable:
+        # Capture both inputs before either backend runs. Never include build
+        # or egg-info caches in the second staging tree.
+        stage_source(source, second_source)
     binaries = env / ("Scripts" if os.name == "nt" else "bin")
     python = binaries / ("python.exe" if os.name == "nt" else "python")
     cli = binaries / ("agent-extensions.exe" if os.name == "nt" else "agent-extensions")
     child_env = dict(os.environ, PYTHONNOUSERSITE="1", PIP_DISABLE_PIP_VERSION_CHECK="1")
     for key in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV"):
         child_env.pop(key, None)
+    if require_repeatable:
+        child_env["SOURCE_DATE_EPOCH"] = _REBUILD_EPOCH
 
     def invoke(*args, capture=False):
         return subprocess.run(
@@ -125,9 +144,17 @@ def check(folder: Path, *, require_media: bool = False) -> int:
 
     pip = [sys.executable, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check"]
     offline = ["--no-cache-dir", "--no-index", "--no-deps"]
-    invoke(*pip, "wheel", *offline, "--no-build-isolation", "--wheel-dir", dist, source)
-    wheel, = dist.glob("*.whl")
-    print(json.dumps(verify_wheel(source, wheel)), flush=True)
+    def build(build_source: Path, destination: Path):
+        invoke(*pip, "wheel", *offline, "--no-build-isolation", "--wheel-dir", destination, build_source)
+        wheel, = destination.glob("*.whl")
+        return wheel, verify_wheel(build_source, wheel)
+
+    wheel, report = build(source, dist)
+    if require_repeatable:
+        second_wheel, second = build(second_source, folder / "rebuild-dist")
+        require_same_archive(wheel.name, report, second_wheel.name, second)
+        report.update(repeatable_wheel=True, rebuild_source_date_epoch=int(_REBUILD_EPOCH))
+    print(json.dumps(report), flush=True)
     invoke(sys.executable, "-I", "-m", "venv", "--without-pip", env)
     invoke(*pip, "--python", python, "install", *offline, wheel)
     invoke(
@@ -159,6 +186,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--require-media", action="store_true",
                         help="Require FFmpeg and ffprobe and reject skipped real-media fixtures.")
+    parser.add_argument("--require-repeatable", action="store_true",
+                        help="Build twice in fresh directories and require identical normalized archives.")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory() as temporary:
-        raise SystemExit(check(Path(temporary).resolve(), require_media=options.require_media))
+        raise SystemExit(check(Path(temporary).resolve(), require_media=options.require_media,
+                               require_repeatable=options.require_repeatable))
