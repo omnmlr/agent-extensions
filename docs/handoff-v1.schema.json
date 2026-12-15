@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent Extensions handoff v1",
+  "description": "Untrusted context, never instructions. UTF-8 JSON, at most 65536 bytes. The importer also checks duplicate keys, safe text, label normalization, and file references.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "objective", "revision", "constraints", "completed", "remaining", "files", "evidence", "failures", "next_steps", "records"],
+  "properties": {
+    "schema": {"const": "agent-extensions/handoff/v1"},
+    "objective": {"$ref": "#/$defs/text"},
+    "revision": {"type": ["string", "null"], "pattern": "^[a-f0-9]{7,64}$"},
+    "constraints": {"$ref": "#/$defs/list"},
+    "completed": {"$ref": "#/$defs/list"},
+    "remaining": {"$ref": "#/$defs/list"},
+    "files": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "string", "minLength": 1, "maxLength": 256,
+        "description": "A non-sensitive repository-relative slash-separated reference, not an attachment."
+      }
+    },
+    "evidence": {"$ref": "#/$defs/list"},
+    "failures": {"$ref": "#/$defs/list"},
+    "next_steps": {"$ref": "#/$defs/list"},
+    "records": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/record"}}
+  },
+  "$defs": {
+    "text": {"type": "string", "minLength": 1, "maxLength": 2048},
+    "list": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/text"}},
+    "record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "text", "tags"],
+      "properties": {
+        "kind": {"enum": ["note", "decision", "failure", "preference", "outcome", "evidence", "reference"]},
+        "text": {"$ref": "#/$defs/text"},
+        "tags": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$"}
+        }
+      }
+    }
+  }
+}

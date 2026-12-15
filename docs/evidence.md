@@ -1,0 +1,61 @@
+# Verify a claim, count a run, compare outcomes
+
+These commands only read files you select. No shell, model, provider API, account, remote pricing lookup or session search. The examples are **synthetic**, not scores or bills for any provider. Run from the checkout with `agent-extensions` installed locally.
+
+## Test an artifact, not an assertion
+
+```sh
+agent-extensions verify examples/evidence/manifest.json --root examples/evidence/output
+```
+
+Write the acceptance manifest **before** generation. Keep it outside the agent's writable output directory. In a gate, supply `--pin` with the expected lower-case SHA-256 of the **manifest bytes** from a trusted source. An unpinned check only establishes agreement with the provided manifest. Even a pinned digest cannot prove authorship or that an agent really ran a test.
+
+- [Manifest example](../examples/evidence/manifest.json): `ae.verify.v1`, 1–64 unique IDs. Each check has one flat `file` plus `sha256` for exact bytes, `at` + `equals` for JSON readback, or both. Paths use arrays of object keys or zero-based list indices; `[]` selects the root. No expressions. Scalars are type-strict: 1, 1.0, true and "1" differ.
+- Mismatched bytes, malformed target JSON, absent fields and wrong values fail. Missing, oversized, unsafe or inaccessible artifacts are unknown. A definite failure takes precedence over an unknown in the same manifest. Each file is read once per verification. No file contents are returned.
+- Use a dedicated, stable, local directory of **non-sensitive** exports. Regular files only; artifact names start with an ASCII letter or digit and contain only those, dots, hyphens and underscores. No traversal, hidden paths, artifact links, FIFOs or device names. On systems without directory-relative opens, do not let another process change the tree during verification. The manifest and checks must be trusted, not generated commands from a model. The 1 MiB manifest has an 8 MiB per-file, 1 MiB JSON and 32 MiB total artifact read limit.
+
+## Inspect one exported run
+
+```sh
+agent-extensions usage examples/evidence/codex.jsonl --format codex --token-budget 44
+agent-extensions usage examples/evidence/claude-code.jsonl --format claude-code
+agent-extensions usage examples/evidence/opencode.jsonl --format opencode --elapsed-ms 4000
+```
+
+Supply **one invocation per file**, UTF-8 JSONL, ≤16 MiB, 50,000 events, 2 MiB per line. Do not commit real logs: they can contain prompts, credentials, tool inputs and completions. The result omits that content and includes a source hash. Protect the report too: hashes can identify known inputs. Whole-file truncation or tampering cannot always be detected.
+
+| Source | Imported boundary and arithmetic |
+|---|---|
+| [Codex `exec --json`](https://developers.openai.com/codex/noninteractive/) | One `turn.completed.usage`. `input_tokens + output_tokens`. No double-counting [cached inputs](https://developers.openai.com/api/docs/guides/prompt-caching) or [reasoning outputs](https://developers.openai.com/api/docs/guides/token-counting), which are subsets. Missing subsets are null. Private session histories and cumulative snapshots aren't CLI output. |
+| [Claude Code `-p --output-format stream-json --verbose`](https://code.claude.com/docs/en/headless) | One [result](https://code.claude.com/docs/en/agent-sdk/typescript), never repeated assistant/stream snapshots. [Input](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) adds `input_tokens`, `cache_read_input_tokens` and `cache_creation_input_tokens`; output is `output_tokens`. Uses `duration_ms` and `total_cost_usd` if present. |
+| [OpenCode `run --format json`](https://opencode.ai/docs/cli/commands/) | Sum distinct [`step_finish` parts](https://github.com/anomalyco/opencode/blob/c2f410b9cf27f21ed647a9daab3e607309d79cc3/packages/cli/src/run/noninteractive.ts) for one session. [Component semantics](https://github.com/anomalyco/opencode/blob/c2f410b9cf27f21ed647a9daab3e607309d79cc3/packages/core/src/session/usage.ts): input + cache.read + cache.write; visible output + reasoning. Ignore optional total. Require distinct part IDs and one finish per message; a non-stop final reason leaves coverage incomplete. A cost is summed only when every step reports it. |
+
+Provider-specific accounting follows the distinction between deltas and snapshots also seen in [ccusage's Codex parser](https://github.com/ccusage/ccusage/blob/61271ec678b31137d112d03581962e820a2017fb/rust/adapters/codex/src/parser/usage.rs). No implementation was copied. The matching 44-token totals are an arithmetic control, **not** evidence of equivalent tokenization, output quality, context utilization, pricing or billing.
+
+`reported_cost_usd` is a decimal string if supplied, otherwise null; provider tools may estimate it. `billing_usd` is always unknown. `--elapsed-ms` overrides the result duration. Tokens/hour is an extrapolation from this single run, not model throughput. `--token-budget` flags an observed excess **afterward**, not a spending cap. Missing required fields or duplicate terminal records are rejected. Errors, unfinished activity and unknown event types suppress confident coverage; valid partial records remain visible. Missing data never becomes a zero bill.
+
+## Compare captured task outcomes
+
+The [fixture creator](../examples/evidence/make_fixture.py) writes a new directory of outputs with eight deliberate errors. No model is invoked. Use a new directory for each run. Keep real captures outside source control. Below, `ae-demo` must not already exist.
+
+```sh
+python examples/evidence/make_fixture.py ae-demo
+agent-extensions benchmark ae-demo/plan.json --root ae-demo/before --run A --recorded-at 2026-01-01T00:00:00Z > ae-demo/base.json
+agent-extensions benchmark ae-demo/plan.json --root ae-demo/after --run B --recorded-at 2026-01-02T00:00:00Z > ae-demo/current.json
+agent-extensions detect ae-demo/base.json ae-demo/current.json
+```
+
+The last two commands intentionally exit **1**. [Expected comparison](../examples/evidence/expected-detection.json): 36/36 → 28/36 passes across 12 tasks, 8 worsened, 4 tied, two-sided p = 0.0078125. File hashes depend on serialization. This tests the detector, **not** a real model regression.
+
+For a real run, prepare the `ae.benchmark.v1` plan as in the fixture, mark it `measurement` and populate it with your actual independent criteria and matching configuration. Keep the exact same plan for both runs and pin it with `--pin` when gating. Each case has one `criterion` (same operators as `verify`, no file or ID inside) and reads `CASE.1.json` through `CASE.N.json`. Use non-sensitive labels only; the report includes plan metadata, not raw outputs. Limits: 128 cases, 128 repeats, 1,024 artifacts, 1 MiB per artifact and plan, 64 MiB total. Each command records the plan hash and a digest over ordered filename, artifact hash and verdict. The supplied time is the capture time in UTC, not grading latency.
+
+`detect` accepts these benchmark results or the nested `ae.eval.v1` report alone (≤4 MiB, ≤2,048 cases and 8,192 trials). For externally graded results, set each trial's `status` to `pass`, `fail`, `unknown` or `limited` and `elapsed_ms` to a nonnegative integer or null. Timing medians require full coverage and are descriptive only. Never mark a rate limit as an incorrect answer.
+
+- Supply distinct run IDs and increasing timestamps. Match provider, agent, model and pinned version, reasoning, prompts, context, toolset, sampler (including seed policy), harness, execution environment, limits and grader. Fingerprint canonical inputs with SHA-256, not secret-bearing raw prompts in reports. Record network and load conditions when relevant. Declared fingerprints are **not** proof those conditions held.
+- Match all tasks with equal repeat counts. No dropping failed or slow cases. Missing trials or altered settings block inference. Repeated attempts belong within one independent task; identical prompt/context pairs cannot be split into extra cases.
+- Preselect a single comparison. The endpoint is paired task direction: compare passes per task, remove ties, use an [exact two-sided binomial sign test](https://www.itl.nist.gov/div898/software/dataplot/refman1/ch3/t_test.pdf#page=5) under independent fair signs. The [95% Wilson interval](https://www.itl.nist.gov/div898/handbook/prc/section2/prc241.htm) estimates the share of **changed tasks that worsened**, not the mean quality change. P-values below 1e-300 are upper-bounded, not rounded to zero.
+- Require ≥6 tasks, p < 0.05 and an overall pass-rate change of ≥5 percentage points in the same direction for an alert. No signal does not prove equivalence. This is not sequential testing: repeated looks, changing metrics or correlated task families invalidate the nominal error rate. Use preregistered held-out tasks and an independent confirmation run. Cause and provider intent remain unknown.
+
+Run `python benchmarks/evidence_calibration.py` to enumerate all sign-count probabilities for 12 independent tasks with three perfectly correlated repeats each. Under fair signs the **regression** alert rate is 1.93% vs 7.30% if repeats are wrongly treated as independent. At 75% task-loss probability the paired method alerts only 39.07% of the time: a small suite can miss real drift. This calculation assumes the stated synthetic distribution; it is not a measured production false-positive rate.
+
+Exit codes: **0** completed without an adverse signal; **1** definite failure, over-budget observation or observed regression; **2** invalid, unknown, incomparable or insufficient data. A mixed batch with any unknown uses **2** and reports separate counts. Preserve reports yourself; these commands store no history or telemetry.

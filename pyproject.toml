@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-extensions"
+dynamic = ["version"]
+description = "Local-first tools for Claude Code, Codex and OpenCode"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = []
+
+[project.scripts]
+agent-extensions = "agent_extensions.__main__:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "agent_extensions.__version__"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["agent_extensions", "agent_extensions.*"]
+namespaces = false

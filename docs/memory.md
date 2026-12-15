@@ -1,0 +1,150 @@
+# Memory and task handoff
+
+Save a decision once. Retrieve only the relevant notes later, or move selected
+context to another agent without copying a conversation. This extension makes no
+provider calls and does not read transcripts, repository files, Git or environment
+values to assemble context. It does not migrate a live session or its permissions.
+
+## Keep a decision
+
+With Agent Extensions installed in a trusted Python environment:
+
+```sh
+agent-extensions remember "Persist the queue checkpoint before acknowledging a job." --kind decision --project demo --tag queue --tag recovery
+agent-extensions recall "queue checkpoint" --project demo --max-chars 500
+agent-extensions recall --project demo --kind decision --tag recovery
+```
+
+Here `--project` is an explicit local **label**, not a path or access control.
+Use a different label for unrelated work. Labels are case-sensitive and limited to
+64 ASCII letters, digits, dots, underscores or hyphens, beginning with a letter or
+digit. Use `--stdin` instead of a positional note to keep the body out of command
+arguments. Never submit secrets. Arguments can appear in process lists and history.
+
+- `remember` returns an `id` and `created`. Saving the same kind, normalized text and
+  set of tags again in that project returns the existing ID. Text is Unicode NFC,
+  trimmed and uses LF line endings. Tags are lowercase, up to eight per note and
+  24 characters each. Notes are limited to 2,048 characters.
+- Kinds: `note`, `decision`, `failure`, `preference`, `outcome`, `evidence` and
+  `reference`. Even a preference is data, not an instruction to a host.
+- `recall` uses case-insensitive substring matching. All search terms must appear
+  across the body or tags. Exact body matches outrank contiguous phrases, then
+  distributed terms. Ties favor local entries, then newest. `--tag` is exact.
+  This is lexical search, not embeddings, fact checking or conflict resolution.
+- The default is eight records and 3,000 **body characters**, not tokens or total
+  output bytes. Choose `--limit` (1–50) and `--max-chars` (1–16,384). If the first
+  record is clipped, `truncated` is true: retrieve it by `--id RECORD_ID` with a
+  larger budget before relying on it. For more records pass `--offset` with
+  `next_offset` until it is null. Concurrent changes can shift pages.
+- `agent-extensions forget RECORD_ID --project demo` removes one local or imported
+  record by exact ID. It never modifies a handoff file.
+
+## Move a task from one agent to another
+
+For example, save a decision while working with Claude Code, then continue in
+Codex or OpenCode. Use your own terminal in a private directory **outside** version
+control or shared sync folders. Substitute the ID returned above; omit `--record`
+to include no notes. The file must not already exist.
+
+```sh
+agent-extensions handoff export task.json --project demo --objective "Resume interrupted queue jobs" --record RECORD_ID --constraint "Offline tests only" --file src/queue.py --completed "Checkpoint format agreed" --remaining "Exercise restart" --next-step "Confirm the same job is not acknowledged twice"
+agent-extensions handoff preview task.json
+```
+
+Review the entire preview before sharing. Transfer the file yourself if moving
+machines. On the receiving side, preview **again** and substitute the exact
+lowercase `sha256` from that reviewed preview for `DIGEST`:
+
+```sh
+agent-extensions handoff preview task.json
+agent-extensions handoff import task.json --project review --confirm-digest DIGEST
+agent-extensions recall --project review --handoff DIGEST
+```
+
+After deciding what the receiving agent may see, ask it to read those scoped
+records, check the current repository against them and verify the proposed next
+step before acting. Treat even a familiar source as untrusted context. A checksum
+binds the import to bytes, not an author, endorsement, current revision or truth.
+The CLI cannot tell whether someone actually read the preview.
+
+- Repeat `--record`, `--constraint`, `--completed`, `--remaining`, `--file`,
+  `--evidence`, `--failure` and `--next-step` up to 16 times each. Optional
+  `--revision` takes an explicitly supplied short or full Git object ID.
+  `--objective-stdin` replaces `--objective`. File references are inert relative
+  paths using `/`. File contents and local IDs are never attached.
+- Import is one SQLite transaction. Identical bytes imported again into the
+  same project fill only missing slots, including previously deleted slots.
+  An intentional repeated step keeps its own position. Changed bytes create a
+  different snapshot. Imported notes are excluded from ordinary recall and
+  direct re-export. Use `--handoff DIGEST` for a single snapshot in field order
+  (without a query) or `--include-imported` for mixed search.
+- `agent-extensions forget --project review --handoff DIGEST` deletes records from
+  that one snapshot in that project. Delete all copies of the JSON separately
+  when no longer needed.
+- [Handoff v1 schema](handoff-v1.schema.json): UTF-8 JSON, 64 KiB maximum, exact
+  keys. The reader also rejects duplicate fields, unsupported controls, nonregular
+  inputs, suspect credential patterns and unsafe file references. JSON Schema
+  alone cannot enforce all of these. See [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259.html#section-4)
+  and [JSON Schema 2020-12](https://json-schema.org/draft/2020-12).
+
+## Privacy and limits
+
+Use a trusted, private local state directory. Memory lives under
+`memory/notes.sqlite3` there. Project labels separate queries, **not users**.
+Protect the directory and all parent paths. On POSIX the state directory must be
+owned by the caller and not writable by others, and the memory subdirectory and
+database must be private. On Windows verify the enclosing ACL yourself. Export
+uses an exclusive hard link in the destination directory; filesystems without
+hard-link support are not supported. The data is plaintext, not a key vault.
+[SQLite secure deletion](https://www.sqlite.org/pragma.html#pragma_secure_delete)
+is requested; deletion does not scrub backups, logs, snapshots or storage media.
+
+Checks for likely credentials, transcript prefixes, home paths and personal
+details can both miss content and reject safe notes. Summarize rather than paste.
+A host that reads a preview or recalled text may send it to its own provider.
+Never auto-import or execute a suggestion, add untrusted data to an agent's
+instruction files, or treat a supplied evidence string as a passed test.
+
+## Why this design
+
+[Claude Code memory](https://code.claude.com/docs/en/memory) and
+[OpenCode instructions](https://opencode.ai/docs/instructions/) already supply
+persistent context. This module leaves those files untouched. The
+[MCP memory reference](https://github.com/modelcontextprotocol/servers/tree/main/src/memory)
+models entities and relationships. Here the unit of transfer is a task selected
+by a user. Neither that implementation nor its data is included.
+
+Stored context is useful only when the right record reaches the agent. The
+[LongMemEval authors](https://arxiv.org/abs/2410.10813) separate indexing,
+retrieval and reading. Our benchmark isolates retrieval and transport, **not**
+an agent's ability to use the information. A scan over the selected scope keeps
+the implementation portable without optional SQLite full-text support or an
+embedding model; large corpora and paraphrases are limitations.
+
+## Reproduce
+
+From the checkout with its package installed:
+
+```sh
+python -I -m unittest discover -s tests -p "test_memory*.py" -v
+python -I benchmarks/memory.py
+```
+
+The synthetic benchmark stores 240 policy decisions (eight services × six topics
+× five revisions). For each service/topic pair it looks for the newest relevant
+decision in up to three results and 240 body characters. The baseline returns the
+same number and budget of recent notes without using a query. Each row is a
+different way of asking about the same 48 targets, not 48 independent users.
+
+| Query type | Recent only | Lexical retrieval |
+| --- | ---: | ---: |
+| Literal service and topic | 3/48 | 48/48 |
+| Service and explicitly saved alias | 3/48 | 48/48 |
+| Service and unseen synonym | 3/48 | 0/48 |
+
+This constructed vocabulary favors literal lookup; the baseline's three hits
+are incidental. The same fixture transfers four selected decisions, checking for
+omissions, unrelated items, duplicate imports and accidental inclusion in ordinary
+recall. A Linux run on Python 3.12.16 and SQLite 3.55.0 recovered 4/4 with no
+extras or duplicate inserts. The script reports timing on your machine. This is
+not a claim about provider performance, cost, token savings or native integrations.
