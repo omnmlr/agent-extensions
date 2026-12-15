@@ -166,6 +166,45 @@ an event occurred, rule out an event, measure the source's frame cadence or
 guarantee detection of events longer than the gap. Decode, scaling, contrast
 thresholds, view obstruction and transient state changes can all hide evidence.
 
+## Review across the 60-second window limit
+
+For a known review interval longer than one request, use short overlapping
+windows. Adjacent **requested** ranges can miss a persistent cut at their
+join: the next window's first probe has no preceding probe to compare with.
+For an independently known 176-second interval starting at media zero:
+
+    agent-extensions perception watch recording.mkv --start 0 --seconds 60 --hz 4 --sampling-gaps
+    agent-extensions perception watch recording.mkv --start 59 --seconds 60 --hz 4 --sampling-gaps
+    agent-extensions perception watch recording.mkv --start 118 --seconds 58 --hz 4 --sampling-gaps
+
+Start with JSON only and export frames for the smaller areas you need to review.
+If you already reviewed adjacent windows, replay the join itself with samples
+on both sides; for example, `--start 59.75 --seconds 0.5 --hz 4` around 60 s.
+The example offsets are not a coverage guarantee. Missing source frames or
+a brief or subtle change can still be missed. Overlap can give two brackets
+for the same change; do not count them as two events.
+
+Use the actual normalized times in the receipts, not ideal times calculated
+from probe buckets. Inspect's `duration_s` is container-reported metadata, not
+a verified last timestamp on the media-start timeline. Do not floor a duration
+estimate to a whole number of windows and discard a partial tail, or assume a
+seek before the reported duration must yield a frame. Choose the last request
+from the interval you intend to review and keep its observed scope separate.
+
+In the synthetic control below, three contiguous requests saw 1 of 3 authored
+lasting hard cuts (704 probes). The three overlapping requests above saw 3 of 3
+(712 probes) and counted one bracket twice. Each visual-only plan used three
+FFmpeg and three ffprobe calls, excluding fixture generation and verification.
+Audio and export can add calls. Both plans missed a 62.5 ms off-grid flash. The same
+176-second packet span remuxed with a +5 s origin reported a duration of 181.0 s;
+a seek to 176.5 s returned no reliable frame despite that metadata.
+
+    PYTHONPATH=src python -BP benchmarks/perception_long_review.py
+
+This is a small, generated Linux/FFmpeg control, not an accuracy measurement on
+real recordings, a throughput comparison for long high-resolution files, or an
+automatic full-file review. The benchmark generates and removes its own media.
+
 ## Sampling and limits
 
 * `--start`: 0–86,400 seconds. `--seconds`: 0.05–60 seconds (default 20).
