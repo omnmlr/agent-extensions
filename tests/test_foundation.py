@@ -211,11 +211,11 @@ class CommandTests(unittest.TestCase):
 
     def test_only_valid_exit_codes_are_propagated(self):
         self.fake(lambda args: result)
-        for code in (0, 1, 2):
+        for code in (0, 1, 2, 130):
             result = {"exit_code": code}
             observed, out, err = self.invoke("example")
             self.assertEqual((observed, json.loads(out), err), (code, result, ""))
-        for result in (None, True, {"exit_code": 42}, {"exit_code": False}, {"exit_code": "1"}):
+        for result in (None, True, {"exit_code": 42}, {"exit_code": 131}, {"exit_code": False}, {"exit_code": "1"}):
             observed, out, err = self.invoke("example")
             self.assertEqual((observed, out, json.loads(err)["exit_code"]), (2, "", 2))
 

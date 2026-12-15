@@ -121,7 +121,9 @@ def _dispatch(argv) -> int:
         if not isinstance(result, dict):
             return _error("Invalid command result.", help_command)
         code = result.get("exit_code", 0)
-        if type(code) is not int or code not in (0, 1, 2):
+        # A handler can finish its own interruption cleanup and report it
+        # explicitly, rather than raising KeyboardInterrupt into the dispatcher.
+        if type(code) is not int or code not in (0, 1, 2, 130):
             return _error("Invalid command exit code.", help_command)
         if getattr(args, "mcp_stdio", False):
             from .mcp import serve
