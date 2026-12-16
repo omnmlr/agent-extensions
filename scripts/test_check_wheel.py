@@ -130,7 +130,9 @@ class StagingChecks(unittest.TestCase):
                         dist.mkdir()
                         with zipfile.ZipFile(dist / "test.whl", "w") as zipfile_:
                             for module in ci._SOURCES:
-                                zipfile_.writestr(module.as_posix(), (args[-1] / "src" / module).read_bytes())
+                                # This fake backend must not sample the ambient wall clock.
+                                entry = zipfile.ZipInfo(module.as_posix(), date_time=(2023, 11, 14, 22, 13, 20))
+                                zipfile_.writestr(entry, (args[-1] / "src" / module).read_bytes())
                     stdout = None
                     if "capabilities" in args:
                         stdout = json.dumps({"modules": {
