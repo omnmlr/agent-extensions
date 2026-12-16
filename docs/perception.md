@@ -191,6 +191,16 @@ with the same coded size. Without `--aligned`, `compare` still compares
 the first decoded frame. Aligned mode writes no files and cannot export
 difference masks.
 
+To compare a small control without unrelated motion elsewhere in the frame,
+add `--region 600,450,700,550` (left, top, right, bottom in thousandths
+of the oriented display). The same relative region is cropped in each clip
+before reduction, so confirm that it covers the same UI element in both.
+The visual report identifies the requested crop; any
+`approximate_region_grid_xyxy` coordinates refer to the 64 × 36 grid of
+that crop. A match only describes the samples inside the crop. Audio
+measurements still use both selected audio streams and do not describe
+or identify the sound of the selected UI element.
+
 * The visual report pairs 64 × 36 RGB samples from the same quarter-second
   bucket only when their relative decoded timestamps are at most 62.5 ms
   apart. It preserves both input times and lists every unpaired bucket.

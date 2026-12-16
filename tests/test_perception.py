@@ -105,6 +105,9 @@ class GuardTests(unittest.TestCase):
                               {"aligned": True, "offset": -1}, {"aligned": True, "offset": float("nan")},
                               {"aligned": True, "offset": 0, "seconds": 21},
                               {"aligned": True, "offset": 0, "regions": 32},
+                              {"focus": "0,0,100,100"},
+                              {"aligned": True, "offset": 0, "focus": "0,0,49,100"},
+                              {"aligned": True, "offset": 0, "focus": "0,0,1001,100"},
                               {"aligned": True, "offset": 0, "mask_output": "uncreated"}):
                 with self.subTest(overrides=overrides), self.assertRaises(p.MediaError):
                     p.inspect_media("input.mkv", **inputs, **overrides)
@@ -406,10 +409,11 @@ class RealMediaTests(unittest.TestCase):
         other = render("aligned-other.mkv", 1.75, 2.0, 0.4)
         quiet = render("aligned-no-audio.mkv", 1.0, 0, 0, audio=False)
 
-        def compare(against, offset):
+        def compare(against, offset, *extra):
             run = subprocess.run([
                 sys.executable, "-m", "agent_extensions", "perception", "compare",
                 str(reference), str(against), "--seconds", "3", "--aligned", "--offset", str(offset),
+                *extra,
             ], check=True, text=True, capture_output=True, timeout=30)
             result = json.loads(run.stdout)
             self.assertFalse(result["native_model_analysis"])
@@ -431,6 +435,10 @@ class RealMediaTests(unittest.TestCase):
         self.assertEqual(len(louder), 1)
         self.assertEqual(louder[0]["starts_s"], [1.5, 2])
         self.assertAlmostEqual(louder[0]["other_minus_reference_db"], 6.02, places=2)
+        focused = compare(other, 0.5, "--region", "575,475,775,750")
+        self.assertEqual(focused["audio"], changed["audio"])
+        self.assertEqual(focused["visual"]["difference_brackets"], changed["visual"]["difference_brackets"])
+        self.assertNotIn("score_scope", changed["visual"])
 
         control = compare(reference, 0)
         self.assertTrue(all(pair["sampled_rgb_equal"] for pair in control["visual"]["pairs"]))
@@ -448,6 +456,43 @@ class RealMediaTests(unittest.TestCase):
         self.assertEqual(no_overlap["visual"]["pairs"], [])
         self.assertEqual(no_overlap["audio"]["status"], "unpaired")
         self.assertEqual(len(no_overlap["visual"]["unpaired_buckets"]), 12)
+
+    def test_aligned_region_finds_small_control_without_unrelated_motion(self):
+        def render(name, flip, distract):
+            path = self.base / name
+            filters = f"drawbox=x=830:y=350:w=1:h=1:c=yellow:t=fill:enable='gte(t,{flip})'"
+            if distract:
+                filters += ",drawbox=x=15:y=20:w=100:h=100:c=lime:t=fill:enable='gte(t,0.75)'"
+            subprocess.run([
+                p._tool("ffmpeg"), "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                "color=blue:s=1280x720:r=20:d=2,format=yuv444p",
+                "-vf", filters, "-c:v", "ffv1", "-threads", "1", str(path),
+            ], check=True, timeout=15)
+            return path
+
+        original = render("control-original.mkv", 1.0, False)
+        revised = render("control-revised.mkv", 1.5, True)
+
+        def compare(against, *options):
+            run = subprocess.run([
+                sys.executable, "-m", "agent_extensions", "perception", "compare",
+                str(original), str(against), "--seconds", "2", "--aligned", "--offset", "0",
+                *options,
+            ], check=True, text=True, capture_output=True, timeout=30)
+            return json.loads(run.stdout)["comparison"]["visual"]
+
+        self.assertEqual(compare(revised)["difference_brackets"][0]["first_differing_times_s"], [0.75, 0.75])
+        selected = compare(revised, "--region", "600,450,700,550")
+        self.assertEqual(selected["probe_focus_per_mille"], [600, 450, 700, 550])
+        self.assertEqual(selected["score_scope"], "requested-focus-only")
+        self.assertEqual(selected["difference_brackets"], [
+            {"last_matching_times_s": [0.75, 0.75], "first_differing_times_s": [1, 1]},
+        ])
+        differences = [pair["times_s"] for pair in selected["pairs"] if not pair["sampled_rgb_equal"]]
+        self.assertEqual(differences, [[1, 1], [1.25, 1.25]])
+        unrelated = compare(revised, "--region", "0,0,100,150")
+        self.assertEqual(unrelated["difference_brackets"][0]["first_differing_times_s"], [0.75, 0.75])
+        self.assertFalse(compare(original, "--region", "600,450,700,550")["difference_brackets"])
 
     def test_reported_onset_bin_agrees_with_a_fractional_threshold(self):
         clip = self.base / "fractional-threshold.wav"
