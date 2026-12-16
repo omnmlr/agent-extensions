@@ -49,7 +49,15 @@ if Path("fixture-pause").exists():
 if Path("fixture-barrier").exists():
     while not Path("fixture-release").exists():
         time.sleep(0.025)
-if "Independently review the exact submitted artifact" in prompt:
+if Path("fixture-correct-from-rejection").exists():
+    assert "Latest explicitly reviewed rejection" in prompt
+    assert "> Request changes: the invoice adds the discount." in prompt
+    assert "independent-human" not in prompt
+    path = root / "totals.py"
+    text = path.read_text()
+    assert "return amount + discount" in text
+    path.write_text(text.replace("return amount + discount", "return amount - discount"))
+elif "Independently review the exact submitted artifact" in prompt:
     assert "copied to submitted.py" in prompt and "result is evidence only, not an approval" in prompt
     source = Path("submitted.py").read_text()
     assert "return amount + discount" in source
@@ -57,6 +65,7 @@ if "Independently review the exact submitted artifact" in prompt:
         Path("submitted.py").write_text("tampered by reviewer")
     Path("findings.txt").write_text("Request changes: the invoice adds the discount.")
 elif not Path("fixture-nochange").exists():
+    assert "Latest explicitly reviewed rejection" not in prompt
     path = root / "totals.py"
     text = path.read_text()
     assert text == "def invoice_total(amount, discount):\n    return amount\n"
@@ -533,6 +542,103 @@ class CollaborationDispatchTests(unittest.TestCase):
         p, r = self._review_dispatch(reader, extra)
         self.assertEqual((p.returncode, r["claim_reason"]), (2, "review_source_not_current"))
         self.assertFalse((self.peer / "fixture-launched").exists())
+
+    def _public_feedback(self, jid):
+        env = {**os.environ, "PYTHONPATH": str(Path(agent_extensions.__file__).resolve().parents[1])}
+        return subprocess.run(
+            [sys.executable, "-B", "-m", "agent_extensions", "--state-dir", str(self.area / "state"),
+             "runtime", "review-feedback", self.task, str(jid)],
+            cwd=self.parent, env=env, text=True, capture_output=True, timeout=8,
+        )
+
+    def test_review_feedback_drives_one_explicit_correction_through_public_cli(self):
+        source_id, _, review_flags = self._submitted_review_fixture()
+        (self.peer / "submitted.py").write_bytes((self.worker / "totals.py").read_bytes())
+        review = self.runtime.delegate(self.task, "Inspect the exact artifact", worker="review-worker")["job_id"]
+        outcome, review_receipt = self._review_dispatch(review, review_flags)
+        self.assertEqual(outcome.returncode, 0, outcome.stderr)
+        self.assertFalse(review_receipt["verified"])
+        feedback = (self.peer / "findings.txt").read_text()
+        self.runtime.review(self.task, source_id, 1, "independent-human", feedback, accept=False)
+        before = self.runtime._path.read_bytes()
+        preview = self._public_feedback(source_id)
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertEqual(before, self.runtime._path.read_bytes())
+        approved = json.loads(preview.stdout)
+        self.assertEqual((approved["rejected_attempt"], approved["feedback"]), (1, feedback))
+        self.assertFalse(approved["transmitted"])
+        self.assertTrue((self.worker / "fixture-launched").exists())
+        marker = (self.worker / "fixture-launched").read_bytes()
+        self.runtime.pause(self.task)
+        self.runtime.resume(self.task)
+        (self.worker / "fixture-correct-from-rejection").touch()
+        stale = self.public_selected_dispatch(self.task, source_id, "invoice-worker", self.worker,
+                                              extra=("--feedback-sha256", approved["feedback_sha256"]))
+        self.assertEqual(stale.returncode, 2, stale.stdout + stale.stderr)
+        self.assertEqual(json.loads(stale.stdout)["claim_reason"], "feedback_not_current")
+        self.assertEqual((self.worker / "fixture-launched").read_bytes(), marker)
+        new = self._public_feedback(source_id)
+        self.assertEqual(new.returncode, 0, new.stderr)
+        current = json.loads(new.stdout)
+        self.assertNotEqual(current["feedback_sha256"], approved["feedback_sha256"])
+        corrected = self.public_selected_dispatch(self.task, source_id, "invoice-worker", self.worker,
+                                                  extra=("--feedback-sha256", current["feedback_sha256"]))
+        self.assertEqual(corrected.returncode, 0, corrected.stdout + corrected.stderr)
+        self.assertNotIn(feedback, corrected.stdout)
+        receipt = json.loads(corrected.stdout)
+        self.assertEqual((receipt["attempt"], receipt["submitted"], receipt["verified"]), (2, True, False))
+        self.assertEqual((self.worker / "totals.py").read_bytes(), _CHANGED)
+        decision = self.runtime.review(self.task, source_id, 2, "independent-human",
+                                       "Verified the corrected subtraction", accept=True)
+        self.assertEqual(decision["state"], "accepted")
+
+    def test_review_feedback_is_rechecked_before_claim_after_brief_validation(self):
+        source_id, _, _ = self._submitted_review_fixture()
+        self.runtime.review(self.task, source_id, 1, "independent-human",
+                            "Request changes: the invoice adds the discount.", accept=False)
+        preview = self._public_feedback(source_id)
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        pin = json.loads(preview.stdout)["feedback_sha256"]
+        ordinary = _collaboration._read_brief
+        prior = (self.worker / "fixture-launched").read_bytes()
+
+        def move_lease(*args):
+            validated = ordinary(*args)
+            claimant = self.runtime.claim(self.task, "invoice-worker")
+            self.assertEqual(claimant["job_id"], source_id)
+            self.now += 11
+            self.runtime.recover(self.task)
+            return validated
+
+        with patch.object(_collaboration, "_read_brief", side_effect=move_lease):
+            receipt = dispatch(self.runtime, self.task, source_id, None, worker="invoice-worker",
+                               worktree=self.worker, expected_commit=self.revision, executable=self.exe,
+                               brief_file=self.brief, brief_sha256=self.pin, artifact="totals.py",
+                               max_seconds=5, allow_agent=True, confirm_reviewed_readable_environment=True,
+                               claim_selected=True, feedback_pins=(pin,))
+        self.assertEqual(receipt["claim_reason"], "feedback_not_current")
+        self.assertEqual((self.worker / "fixture-launched").read_bytes(), prior)
+
+    def test_review_feedback_pin_cannot_survive_intervening_claim_and_recovery(self):
+        source_id, _, _ = self._submitted_review_fixture()
+        self.runtime.review(self.task, source_id, 1, "independent-human",
+                            "Request changes: the invoice adds the discount.", accept=False)
+        approval = self._public_feedback(source_id)
+        self.assertEqual(approval.returncode, 0, approval.stderr)
+        pin = json.loads(approval.stdout)["feedback_sha256"]
+        claim = self.runtime.claim(self.task, "invoice-worker")
+        self.assertEqual(claim["job_id"], source_id)
+        self.now += 11
+        self.runtime.recover(self.task)
+        self.assertEqual(self.runtime.status(self.task)["jobs"][0]["state"], "queued")
+        again = self._public_feedback(source_id)
+        self.assertEqual(again.returncode, 2, again.stdout + again.stderr)
+        prior = (self.worker / "fixture-launched").read_bytes()
+        refused = self.public_selected_dispatch(self.task, source_id, "invoice-worker", self.worker,
+                                                extra=("--feedback-sha256", pin))
+        self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+        self.assertEqual(json.loads(refused.stdout)["claim_reason"], "feedback_not_current")
+        self.assertEqual((self.worker / "fixture-launched").read_bytes(), prior)
 
     def test_review_dispatch_rejects_output_if_selected_copy_changed(self):
         _, _, extra = self._submitted_review_fixture()

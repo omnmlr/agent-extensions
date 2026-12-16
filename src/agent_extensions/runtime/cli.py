@@ -34,6 +34,9 @@ def _handle(args):
 
 def _dispatch(args):
     action = args.runtime_action
+    if action == "review-feedback":
+        from ._collaboration import preview_feedback
+        return preview_feedback(args.state_dir, args.task_id, args.job_id)
     if action == "handoff":
         from . import _handoff
         from ..memory._handoff import StagingCleanupError
@@ -78,6 +81,7 @@ def _dispatch(args):
             confirm_reviewed_readable_environment=args.confirm_reviewed_readable_environment,
             claim_selected=args.claim_selected, review_targets=args.review_submission,
             review_inputs=args.review_input, review_epochs=args.review_epoch,
+            feedback_pins=args.feedback_sha256,
         )
         return {**receipt, "exit_code": receipt.get("exit_code", 0 if receipt["submitted"] else 1)}
     if action == "status":
@@ -239,6 +243,8 @@ def register(subparsers):
                           help="separately approved, identical copy already staged in the reviewer worktree")
     dispatch.add_argument("--review-epoch", action="append", type=int, default=[], metavar="EPOCH",
                           help="the reviewed task epoch, as shown by runtime status")
+    dispatch.add_argument("--feedback-sha256", action="append", default=[], metavar="SHA256",
+                          help="include exact explicitly reviewed rejection feedback in a selected retry")
     dispatch.add_argument("--worker", required=True, metavar="NAME")
     dispatch.add_argument("--worktree", required=True, metavar="PATH")
     dispatch.add_argument("--expect-commit", required=True, metavar="FULL_SHA")
@@ -251,6 +257,7 @@ def register(subparsers):
                           help="authorize one native turn with the reviewed brief and worktree")
     dispatch.add_argument("--confirm-reviewed-readable-environment", action="store_true", required=True,
                           help="confirm readable data is approved or OS read isolation was independently verified")
+    command("review-feedback", "preview fresh rejection feedback for a selected correction", job=True)
     review = command("review", "review a specific submission attempt", job=True)
     review.add_argument("attempt", type=int)
     review.add_argument("reviewer")

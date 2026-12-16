@@ -196,6 +196,27 @@ cannot finish. The copy is pinned before and after execution, not a
 guarantee of what a worker read. Names and worktrees are not identities
 or read sandboxes.
 
+### Carry approved rejection feedback into one correction
+
+After an operator explicitly requests changes with `runtime review`, run
+`runtime review-feedback TASK JOB` in the task's own project to preview only
+the current named assignment's fresh feedback. Review that exact text before
+using its digest with `--feedback-sha256 "$APPROVED_SHA256"` on the ordinary
+`dispatch --claim-selected` for the requeued assignment. The separately
+reviewed worker brief, worktree and readable-environment acknowledgment
+still apply. This opts into disclosing the quoted feedback to the existing
+native client. It may be retained by its provider. Ordinary dispatch without
+that flag does not attach feedback.
+
+The digest binds this rejected attempt, reviewer, task epoch and exact
+latest job event. Pausing and resuming requires a new preview; an intervening
+claim/recovery cannot replay the old rejection. The same pin cannot be used
+for a different job, an independent review launch or an already admitted
+correction. Feedback is untrusted context, not permission, and receives the
+same text screening as a portable note. If it cannot be previewed because
+it is stale or not transferable, use a separately reviewed brief instead.
+The corrected output still requires a new independent review.
+
 ### Give one reviewed Perception frame to a fresh Codex turn
 
 Inspect the chosen PNG and its exact SHA-256 first. For one explicit foreground
