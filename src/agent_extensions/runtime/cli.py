@@ -41,6 +41,7 @@ def _dispatch(args):
             return _handoff.export(
                 args.state_dir, args.task_id, args.file, checkpoint=args.include_checkpoint,
                 job_ids=args.include_job, revision=args.revision,
+                memory_project=args.memory_project, memory_record_ids=args.include_memory_record,
             )
         except StagingCleanupError as exc:
             return exc.result()
@@ -153,6 +154,9 @@ def register(subparsers):
     handoff.add_argument("--include-checkpoint", action="store_true", help="include the latest task-level note")
     handoff.add_argument("--include-job", action="append", type=int, default=[], metavar="ID",
                          help="include one assignment label and recorded state; repeat to select only needed jobs")
+    handoff.add_argument("--memory-project", metavar="LABEL", help="explicit local Memory project")
+    handoff.add_argument("--include-memory-record", action="append", default=[], metavar="ID",
+                         help="include one current local record; repeat and specify --memory-project")
     handoff.add_argument("--revision", help="explicit short or full Git object ID, not auto-read")
     command("recheck", "requeue an accepted file job and all dependent work", job=True)
     evidence = command("agent-evidence", "compare bounded redacted native turn evidence")

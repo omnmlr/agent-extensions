@@ -513,7 +513,8 @@ class Memory:
             ).rowcount
         return {"deleted_count": count}
 
-    def export_handoff(self, path: Path, *, objective: str, record_ids=(), **fields) -> dict:
+    def select_handoff_records(self, record_ids) -> list[dict]:
+        """Read exact current local records into the portable handoff format."""
         ids = [checked_id(value) for value in sequence(record_ids)]
         if len(ids) != len(set(ids)):
             raise ValueError("Do not repeat record IDs.")
@@ -528,6 +529,10 @@ class Memory:
                     if not row:
                         raise ValueError("Selected current local record unavailable in this project.")
                     records.append(note(row["text"], row["kind"], json.loads(row["tags"])))
+        return records
+
+    def export_handoff(self, path: Path, *, objective: str, record_ids=(), **fields) -> dict:
+        records = self.select_handoff_records(record_ids)
         data = _handoff.encode(objective=objective, records=records, **fields)
         return _handoff.write(path, data)
 

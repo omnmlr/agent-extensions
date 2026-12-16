@@ -81,6 +81,23 @@ files are read or attached. Use the [brief plan and recipient-specific
 startup](handoff-brief.md) to select and review the exact content for the next
 client. Nothing here launches or contacts a client.
 
+If the next client also needs a project decision, select its current local
+Memory ID explicitly when exporting the task:
+
+```sh
+rt handoff "$task" "$scratch/task-with-decision.json" \
+  --include-checkpoint --memory-project parcel-demo --include-memory-record "$decision_id"
+```
+
+Use the Memory label and IDs you reviewed with `recall --project parcel-demo`.
+Repeat `--include-memory-record` for only the required records. Superseded or
+imported records cannot be selected. The snapshot includes the selected
+records' text, kind and tags, not their local IDs or Memory project label.
+Runtime and Memory are read separately, not updated or synchronized. Preview
+the complete snapshot and select only intended fields such as `records:1`
+when preparing the [receiver's draft](handoff-brief.md). Do not share the
+plaintext snapshot merely because it passed validation.
+
 The portable format refuses text outside its size or safety limits instead of
 truncating it; use a separately reviewed manual summary if needed.
 
