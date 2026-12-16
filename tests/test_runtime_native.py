@@ -24,7 +24,8 @@ for option in ("--ignore-user-config", "--json", "--sandbox", "workspace-write",
 assert "--trust" not in args and "--last" not in args and "--ignore-rules" not in args
 assert "OPENAI_API_KEY" not in os.environ
 assert args[-1] == "-"
-assert "Implement the sum example" in sys.stdin.read()
+prompt = sys.stdin.read()
+assert "Implement the sum example" in prompt
 session = "12345678-1234-1234-1234-123456789abc"
 mode = (root / "mode").read_text() if (root / "mode").exists() else ""
 resumed = "resume" in args
@@ -33,7 +34,9 @@ if resumed:
 prior = root / "invocations"
 with prior.open("a") as log:
     log.write(("resume" if resumed else "start") + "\n")
-if mode == "before-thread":
+if mode == "structured-write-then-timeout":
+    (root / "answer.json").write_text('{"sum":12,"status":"PRIVATE_EXPECTED"}')
+if mode in {"before-thread", "structured-write-then-timeout"}:
     while True:
         time.sleep(.05)
 if mode == "quiet-exit":
@@ -49,6 +52,16 @@ if mode == "hang":
 if mode == "descendant":
     subprocess.Popen([sys.executable, "-c", "import time; from pathlib import Path; time.sleep(.8); Path('orphan-effect').touch()"],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+if mode.startswith("structured"):
+    assert "PRIVATE_EXPECTED" not in prompt and "owner-manifest.json" not in prompt
+    if resumed:
+        assert ("Rule bounded-sum: number_above_max" in prompt or
+                "Rule bounded-sum: invalid_json" in prompt)
+        assert "PRIVATE_OBSERVED" not in prompt
+    text = ('{"sum":12,"status":"PRIVATE_EXPECTED"}' if resumed else
+            '{"sum":200,"status":"PRIVATE_OBSERVED"}' if mode == "structured-range" else
+            'not JSON PRIVATE_OBSERVED')
+    (root / "answer.json").write_text(text)
 if resumed:
     (root / "solution.txt").write_text("sum = 12\n")
 else:
@@ -105,6 +118,12 @@ class NativeRuntimeTests(unittest.TestCase):
         self.assertNotIn("PRIVATE_MARKER", p.stdout + p.stderr)
         return json.loads(p.stdout)
 
+    def reject(self, *args):
+        p = self.call(*args)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertNotIn("PRIVATE_", p.stdout + p.stderr)
+        self.assertEqual(p.stdout, "")
+
     def launch(self, *, turns="2", seconds="5", consent=True):
         return ("agent-run", self.task, "--codex", str(self.exe), "--max-turns", turns,
                 "--max-seconds", seconds, "--require-check", self.gate) + (
@@ -113,6 +132,152 @@ class NativeRuntimeTests(unittest.TestCase):
 
     def trace(self):
         return (self.project / "invocations").read_text().splitlines()
+
+    def acceptance(self, *, basename="owner-manifest.json", maximum=12):
+        path = Path(self.temp.name) / basename
+        data = json.dumps({"schema": "ae.verify.v1", "checks": [
+            {"id": "bounded-sum", "file": "answer.json", "at": ["sum"],
+             "number_range": {"min": 11, "max": maximum}},
+            {"id": "accepted-status", "file": "answer.json", "at": ["status"],
+             "equals": "PRIVATE_EXPECTED"},
+        ]}).encode()
+        path.write_bytes(data)
+        return path, hashlib.sha256(data).hexdigest()
+
+    def structured_launch(self, path, pin, *, extra=(), seconds="5"):
+        return ("agent-run", self.task, "--codex", str(self.exe), "--max-turns", "1",
+                "--max-seconds", seconds, "--allow-agent", "--acceptance-manifest", str(path),
+                "--acceptance-sha256", pin, *extra)
+
+    def test_structured_pin_blocks_claim_then_recovers_exact_session(self):
+        path, pin = self.acceptance()
+        (self.project / "mode").write_text("structured-range")
+        cmd = self.structured_launch(path, pin)
+        bad = self.get(*cmd, code=1)
+        self.assertEqual(bad["turns"][0]["outcome"], "completed")
+        self.assertEqual(bad["acceptance"]["verdict"], "fail")
+        self.assertEqual(bad["acceptance"]["checks"][0]["reason"], "number_above_max")
+        self.assertNotIn("PRIVATE_", json.dumps(bad))
+        status = self.get("agent-status", self.task)
+        self.assertEqual(status["required_sha256_jobs"], [])
+        self.assertEqual(status["required_manifest_sha256"], pin)
+        self.assertNotIn(str(path), json.dumps(status))
+        alternate, same_pin = self.acceptance(basename="alternate.json")
+        self.assertEqual(pin, same_pin)
+        self.reject(*self.structured_launch(alternate, same_pin))
+        _, changed = self.acceptance(maximum=200)
+        self.reject(*cmd)
+        self.reject(*self.structured_launch(path, changed))
+        self.reject(*self.launch(turns="1"))
+        self.assertEqual(self.trace(), ["start"])
+        self.acceptance()
+        good = self.get(*cmd)
+        self.assertTrue(good["verified"])
+        self.assertTrue(good["acceptance"]["manifest_pinned"])
+        self.assertEqual(good["acceptance"]["phase"], "after_completed_turn")
+        self.assertEqual(good["acceptance"]["completed_turns_at_snapshot"], 1)
+        self.assertEqual(self.trace(), ["start", "resume"])
+        evidence = self.get("agent-evidence", self.task)["cohorts"][0]["observations"]
+        self.assertEqual([item["artifact_gate"] for item in evidence], ["unmet_at_run", "verified_at_run"])
+        self.assertTrue(evidence[1]["resumed_saved_session"])
+        self.assertNotIn(pin, json.dumps(evidence))
+
+    def test_structured_timeout_records_both_views_without_retry_or_background(self):
+        path, pin = self.acceptance()
+        (self.project / "mode").write_text("structured-write-then-timeout")
+        cmd = self.structured_launch(path, pin, seconds="1", extra=("--require-check", self.gate))
+        first = self.get(*cmd, code=1)
+        self.assertEqual(first["outcome"], "timeout")
+        self.assertFalse(first["verified"])
+        self.assertEqual(first["acceptance"]["verdict"], "unknown")
+        self.assertEqual(first["acceptance"]["checks"][0]["reason"], "missing_artifact")
+        self.assertEqual(first["acceptance"]["scope"], "historical_artifact_snapshot")
+        self.assertEqual(first["acceptance"]["phase"], "before_turn")
+        self.assertEqual(first["acceptance"]["completed_turns_at_snapshot"], 0)
+        self.assertEqual(json.loads((self.project / "answer.json").read_text())["sum"], 12)
+        status = self.get("agent-status", self.task)
+        self.assertEqual(status["last_native_receipt"]["acceptance"], first["acceptance"])
+        self.assertTrue(status["native_fresh_start_blocked"])
+        self.assertEqual(status["last_native_admission_phase"], "launched_result_observed")
+        self.assertEqual(status["required_manifest_sha256"], pin)
+        evidence = self.get("agent-evidence", self.task)["cohorts"][0]["observations"]
+        self.assertEqual(len(evidence), 1)
+        self.assertEqual(evidence[0]["outcome"], "timeout")
+        self.assertIsNotNone(evidence[0]["result_saved_at_unix"])
+        self.assertEqual(evidence[0]["artifact_gate"], "not_observed")
+        self.assertEqual(self.get(*cmd, code=2)["outcome"], "recovery_required")
+        self.assertEqual(self.get("agent-status", self.task), status)
+        self.assertEqual(self.get("agent-evidence", self.task)["cohorts"][0]["observations"], evidence)
+        # Operator-provided artifacts can be verified without fabricating a turn.
+        (self.project / "solution.txt").write_text("sum = 12\n")
+        later = self.get(*cmd)
+        self.assertTrue(later["verified"])
+        self.assertEqual(later["acceptance"]["verdict"], "pass")
+        self.assertEqual(later["acceptance"]["phase"], "before_turn")
+        self.assertEqual(later["turns"], [])
+        self.assertEqual(self.trace(), ["start"])
+        self.assertEqual(self.get("agent-evidence", self.task)["cohorts"][0]["observations"], evidence)
+
+    def test_interrupted_post_turn_acceptance_keeps_prior_observation(self):
+        path, pin = self.acceptance()
+        (self.project / "mode").write_text("structured-range")
+        cmd = self.argv(*self.structured_launch(path, pin, extra=("--require-check", self.gate)))
+        cmd[2] = cmd[2].replace(
+            "from agent_extensions.__main__ import main;",
+            "from agent_extensions.runtime import _native; real=_native.verify_prepared; "
+            "calls=iter((False,True)); "
+            "fault=lambda: (_ for _ in ()).throw(_native.LostLease('fixture interruption')); "
+            "_native.verify_prepared=lambda *a,**k: (real(*a,**k), fault() if next(calls) else None)[0]; "
+            "from agent_extensions.__main__ import main;",
+        )
+        p = subprocess.run(cmd, cwd=self.project, env=self.env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        result = json.loads(p.stdout)
+        self.assertEqual(result["outcome"], "interrupted")
+        self.assertEqual(result["turns"][0]["outcome"], "completed")
+        self.assertFalse(result["verified"])
+        self.assertEqual(result["acceptance"]["phase"], "before_turn")
+        self.assertEqual(result["acceptance"]["checks"][0]["reason"], "missing_artifact")
+        self.assertEqual(json.loads((self.project / "answer.json").read_text())["sum"], 200)
+        self.assertEqual(self.get("agent-status", self.task)["last_native_receipt"], result)
+        self.assertEqual(self.trace(), ["start"])
+
+    def test_structured_manifest_and_existing_sha_are_both_required(self):
+        path, pin = self.acceptance()
+        (self.project / "solution.txt").write_text("sum = 12\n")
+        (self.project / "mode").write_text("structured-malformed")
+        cmd = self.structured_launch(path, pin, extra=("--require-check", self.gate))
+        bad = self.get(*cmd, code=1)
+        self.assertFalse(bad["verified"])
+        self.assertEqual(bad["acceptance"]["checks"][0]["reason"], "invalid_json")
+        self.assertTrue(self.get(*cmd)["verified"])
+        # Admission cannot silently drop the structured part of a hybrid scope.
+        plan = self.get("agent-background", "plan", self.task, "--receipt-id", "a" * 32,
+                        "--codex", str(self.exe), "--require-check", self.gate,
+                        "--max-turns", "1", "--max-seconds", "5", code=2)
+        self.assertNotIn("plan", plan)
+        self.assertIn("pinned native executable, profile and gates", plan["error"])
+        self.assertEqual(self.trace(), ["start", "resume"])
+
+    def test_structured_policy_refuses_bad_paths_and_reports_missing_artifact(self):
+        path, pin = self.acceptance()
+        alias = self.project / path.name
+        alias.symlink_to(path)
+        self.reject(*self.structured_launch(alias, pin))
+        outside_alias = path.with_name("alias.json")
+        outside_alias.symlink_to(path)
+        self.reject(*self.structured_launch(outside_alias, pin))
+        outside_alias.unlink()
+        outside_alias.hardlink_to(path)
+        self.reject(*self.structured_launch(path, pin))
+        outside_alias.unlink()
+        self.reject(*self.structured_launch(path, "0" * 64))
+        self.assertFalse((self.project / "invocations").exists())
+        r = self.get(*self.structured_launch(path, pin), code=1)
+        self.assertEqual(r["outcome"], "turn_limit")
+        self.assertEqual(r["acceptance"]["verdict"], "unknown")
+        self.assertEqual(r["acceptance"]["checks"][0]["reason"], "missing_artifact")
+        self.assertEqual(self.trace(), ["start"])
 
     def test_requires_opt_in(self):
         self.assertEqual(self.call(*self.launch(consent=False)).returncode, 2)
