@@ -41,6 +41,36 @@ def _row(db, tid):
     return db.execute("SELECT * FROM native_runs WHERE task_id=?", (tid,)).fetchone()
 
 
+_PHASES = {
+    "native_turn_admitted": "admitted_unobserved",
+    "native_turn_started": "launched_unobserved",
+    "native_admission_no_launch": "proven_not_launched",
+    "native_admission_result_observed": "launched_result_observed",
+    "native_admission_launch_unknown": "launch_unresolved",
+}
+_RECOVERY_GUIDANCE = (
+    "Previous native work may have started without a saved session. Inspect agent-status "
+    "and preserve the worktree and task history. After a manual checkpoint and review, "
+    "start a separate task only if you intend a new native session."
+)
+
+
+def _admission_phase(db, tid, native):
+    if native is None or native["turns_admitted"] == 0:
+        return "none"
+    placeholders = ",".join("?" for _ in _PHASES)
+    event = db.execute(
+        f"SELECT event FROM events WHERE task_id=? AND event IN ({placeholders}) "
+        "ORDER BY event_id DESC LIMIT 1", (tid, *_PHASES),
+    ).fetchone()
+    return _PHASES[event["event"]] if event is not None else "legacy_unresolved"
+
+
+def _fresh_start_blocked(db, tid, native):
+    return (native is not None and not native["session_id"]
+            and _admission_phase(db, tid, native) not in {"none", "proven_not_launched"})
+
+
 def status(runtime, tid):
     with transaction(runtime._path, write=False) as db:
         task_row = task(db, tid)
@@ -51,6 +81,8 @@ def status(runtime, tid):
             "native_turns_admitted": native["turns_admitted"] if native is not None else 0,
             "native_turns_started": native["turns_started"] if native is not None else 0,
             "native_session_saved": bool(native and native["session_id"]),
+            "last_native_admission_phase": _admission_phase(db, tid, native),
+            "native_fresh_start_blocked": _fresh_start_blocked(db, tid, native),
             "required_sha256_jobs": json.loads(native["gate_jobs"]) if native else [],
             "last_native_receipt": json.loads(native["receipt"]) if native and native["receipt"] else None,
         }
@@ -142,10 +174,15 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, 
             if launched is not None:
                 launched(db)
 
-    def save_receipt(receipt, *, turn_finished=False):
+    def save_receipt(receipt, *, turn=None):
         with transaction(runtime._path) as db:
-            if turn_finished:
+            if turn is not None:
                 db.execute("UPDATE native_runs SET min_next_turn=? WHERE task_id=?", (runtime._clock(), tid))
+                phase_event = {
+                    "not_started": "native_admission_no_launch",
+                    "started": "native_admission_result_observed",
+                }.get(turn.launch_observation, "native_admission_launch_unknown")
+                record(db, tid, runtime._clock(), phase_event)
             db.execute("UPDATE native_runs SET receipt=? WHERE task_id=?", (json.dumps(receipt), tid))
             record(db, tid, runtime._clock(), "native_" + receipt["outcome"])
 
@@ -202,6 +239,13 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, 
                 if active["profile"] != current["profile"] or active["due"] != current["due"]:
                     # A concurrent admission-policy update must not admit one extra turn.
                     raise LostLease("native admission policy changed")
+                # This is inside the original worktree lock and the same write transaction
+                # as admission; a stale status read cannot authorize a fresh session.
+                native = _row(db, tid)
+                if _fresh_start_blocked(db, tid, native):
+                    # Leave the prior receipt untouched, including when it was absent.
+                    return {**result, "outcome": "recovery_required",
+                            "recovery": _RECOVERY_GUIDANCE, "exit_code": 2}
                 db.execute("UPDATE native_runs SET turns_admitted=turns_admitted+1 WHERE task_id=?", (tid,))
                 record(db, tid, runtime._clock(), "native_turn_admitted", detail=active["profile"])
             turn = run_turn(
@@ -216,7 +260,7 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, 
                 "usage": turn.usage,
             })
             result["outcome"] = turn.outcome if turn.outcome != "completed" else "turn_finished"
-            save_receipt(result, turn_finished=True)
+            save_receipt(result, turn=turn)
             if turn.outcome != "completed":
                 return finish(turn.outcome)
             result["gates"] = verify()

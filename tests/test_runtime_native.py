@@ -33,6 +33,12 @@ if resumed:
 prior = root / "invocations"
 with prior.open("a") as log:
     log.write(("resume" if resumed else "start") + "\n")
+if mode == "before-thread":
+    while True:
+        time.sleep(.05)
+if mode == "quiet-exit":
+    time.sleep(.15)
+    sys.exit(0)
 if mode == "malformed":
     print("not-JSON", flush=True)
     sys.exit(0)
@@ -133,6 +139,76 @@ class NativeRuntimeTests(unittest.TestCase):
         self.assertEqual(status["native_turns_started"], 1)
         self.assertTrue(self.get(*self.launch())["verified"])
         self.assertEqual(self.trace(), ["start", "resume"])
+
+    def test_launched_without_a_session_fences_fresh_runs_and_background_plan(self):
+        (self.project / "mode").write_text("before-thread")
+        first = self.get(*self.launch(turns="1", seconds="1"), code=1)
+        self.assertEqual(first["outcome"], "timeout")
+        before = self.get("agent-status", self.task)
+        self.assertEqual(before["last_native_admission_phase"], "launched_result_observed")
+        self.assertTrue(before["native_fresh_start_blocked"])
+        self.assertFalse(before["native_session_saved"])
+        later = self.get(*self.launch(turns="1"), code=2)
+        self.assertEqual(later["outcome"], "recovery_required")
+        self.assertEqual(later["turns"], [])
+        self.assertEqual(self.get("agent-status", self.task), before)
+        plan = self.get("agent-background", "plan", self.task, "--receipt-id", "a" * 32,
+                        "--codex", str(self.exe), "--require-check", self.gate,
+                        "--max-turns", "1", "--max-seconds", "5", code=2)
+        self.assertNotIn("plan", plan)
+        self.assertIn("without a saved session", plan["error"])
+        self.assertEqual(self.trace(), ["start"])
+        # Independent bytes can still be verified with no replacement session.
+        (self.project / "solution.txt").write_text("sum = 12\n")
+        verified = self.get(*self.launch(turns="1"))
+        self.assertTrue(verified["verified"])
+        self.assertEqual(verified["turns"], [])
+        self.assertEqual(self.trace(), ["start"])
+
+    def test_process_loss_after_popen_before_started_event_fences_rerun(self):
+        (self.project / "mode").write_text("quiet-exit")
+        cmd = self.argv(*self.launch(turns="1"))
+        cmd[2] = cmd[2].replace(
+            "from agent_extensions.__main__ import main;",
+            "import os; from agent_extensions.runtime import _native; real = _native.run_turn; "
+            "_native.run_turn = lambda **kw: real(**{**kw, 'on_launch': lambda: os._exit(89)}); "
+            "from agent_extensions.__main__ import main;",
+        )
+        p = subprocess.run(cmd, cwd=self.project, env=self.env, capture_output=True, timeout=5)
+        self.assertEqual(p.returncode, 89)
+        before = self.get("agent-status", self.task)
+        self.assertEqual(before["native_turns_admitted"], 1)
+        self.assertEqual(before["native_turns_started"], 0)
+        self.assertIsNone(before["last_native_receipt"])
+        self.assertEqual(before["last_native_admission_phase"], "admitted_unobserved")
+        end = time.monotonic() + 3
+        while True:
+            later = self.call(*self.launch(turns="1"))
+            if later.stdout and json.loads(later.stdout).get("outcome") == "recovery_required":
+                break  # child has exited and inherited lock is now released
+            if time.monotonic() >= end:
+                self.fail(later.stdout + later.stderr)
+            time.sleep(.02)
+        self.assertEqual(self.trace(), ["start"])
+        self.assertEqual(self.get("agent-status", self.task), before)
+
+    def test_explicit_pre_popen_nonlaunch_allows_later_requested_fresh_start(self):
+        cmd = self.argv(*self.launch(turns="1"))
+        cmd[2] = cmd[2].replace(
+            "from agent_extensions.__main__ import main;",
+            "from agent_extensions.runtime import _native; real = _native.run_turn; "
+            "_native.run_turn = lambda **kw: real(**{**kw, 'should_stop': lambda: True}); "
+            "from agent_extensions.__main__ import main;",
+        )
+        p = subprocess.run(cmd, cwd=self.project, env=self.env, capture_output=True, timeout=5)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual(json.loads(p.stdout)["outcome"], "interrupted")
+        before = self.get("agent-status", self.task)
+        self.assertEqual(before["last_native_admission_phase"], "proven_not_launched")
+        self.assertFalse(before["native_fresh_start_blocked"])
+        self.assertFalse((self.project / "invocations").exists())
+        self.get(*self.launch(turns="1"), code=1)
+        self.assertEqual(self.trace(), ["start"])
 
     def test_deadline_kills_fixture_and_preserves_session_for_resume(self):
         (self.project / "mode").write_text("hang")

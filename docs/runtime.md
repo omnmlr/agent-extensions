@@ -462,8 +462,19 @@ saved and refuses a different normalized Codex home. It never picks the most
 recent session. The trusted executable path and Codex home are stable operator
 boundaries, not authenticated binary or login-content hashes. The profile
 path alone does not prove provider account identity. Check local files before
-retrying a failed or interrupted turn, especially if no session ID was
-saved. Native processes can stop without undoing earlier workspace writes.
+retrying a failed or interrupted turn. A saved ID permits only an explicitly
+requested resume of that same session; it does not prove the prior remote
+turn ended or that work happened exactly once. If an earlier admission may
+have run without a saved ID, foreground execution reports
+`recovery_required` without starting a new session, and detached planning
+refuses before launch. `agent-status` distinguishes a proven pre-launch
+stop from an unobserved admission or a locally observed launched result.
+Old no-ID attempts without affirmative nonlaunch evidence are treated
+conservatively. Preserve the state and worktree, inspect and checkpoint
+manually, and open a separate task only if you intentionally want a new
+session. Passing the already-pinned artifact gates can still produce a
+zero-turn verification; it is not evidence of native work or completion of
+the prior session. Native processes can stop without undoing earlier workspace writes.
 Do not rely on the foreground command to supervise an escaped process or
 resume automatically after its supervisor is killed. The worktree uses one
 advisory writer lock even when native tasks use different state directories;
