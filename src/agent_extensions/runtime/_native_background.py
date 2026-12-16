@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import hmac
 import json
+import math
 import os
 from pathlib import Path
 import secrets
@@ -24,6 +25,10 @@ from ._store import RuntimeProblem, StorageContention, job, task, transaction
 
 
 _STARTUP_SECONDS = 20
+_DEFER_SECONDS = 120
+_DUE_GRACE = 5
+_CLOCK_TOLERANCE = 0.5
+_DEFERRED_SCHEMA = "ae.native-background.v3"
 _TABLE = "native_background_requests"
 
 
@@ -89,9 +94,20 @@ def _context(runtime, executable):
     }, env
 
 
-def _scope(db, runtime, request_id, tid, context, ids, max_turns, max_seconds, manifest=None):
+def _defer_revision(db, tid):
+    return db.execute(
+        "SELECT MAX(event_id) FROM events WHERE task_id=? AND event IN ('scheduled','profile')", (tid,),
+    ).fetchone()[0]
+
+
+def _scope(db, runtime, request_id, tid, context, ids, max_turns, max_seconds, manifest=None,
+           *, defer=False, early=False):
     t = task(db, tid, active=True)
-    if t["due"] > runtime._clock():
+    remaining = t["due"] - runtime._clock()
+    if defer and early:
+        if not 0 < remaining <= _DEFER_SECONDS:
+            raise RuntimeProblem("deferred start needs a task due within the next 120 seconds")
+    elif remaining > 0:
         raise RuntimeProblem("task is scheduled for later; no native run was admitted")
     gates = []
     for jid in ids:
@@ -121,6 +137,9 @@ def _scope(db, runtime, request_id, tid, context, ids, max_turns, max_seconds, m
     }
     if manifest is not None:
         value["structured_acceptance"] = manifest
+    if defer:
+        value["schema"] = _DEFERRED_SCHEMA
+        value["schedule_revision"] = _defer_revision(db, tid)
     return value
 
 
@@ -128,13 +147,17 @@ def _checked(runtime, args, *, confirmed=None):
     turns = int(_number(args.max_turns, 1, 16))
     seconds = _number(args.max_seconds, 1, 86400)
     rid = _request_id(args.receipt_id)
+    defer = getattr(args, "defer_until_due", False)
     context, env = _context(runtime, args.codex)
     ids, manifest, _ = _native._prepare_gates(
         runtime.project, args.require_check, getattr(args, "acceptance_manifest", None),
         getattr(args, "acceptance_sha256", None),
     )
     with transaction(runtime._path, write=confirmed is not None) as db:
-        scope = _scope(db, runtime, rid, args.task_id, context, ids, turns, seconds, manifest)
+        scope = _scope(db, runtime, rid, args.task_id, context, ids, turns, seconds, manifest,
+                       defer=defer, early=defer)
+        if defer:
+            wall, steady, _ = _defer_clocks(runtime)
         if db.execute(f"SELECT 1 FROM {_TABLE} WHERE request_id=?", (rid,)).fetchone():
             raise RuntimeProblem("receipt ID already used; inspect it before approving a new plan")
         pin = _digest(scope)
@@ -147,7 +170,8 @@ def _checked(runtime, args, *, confirmed=None):
                    (request_id,task_id,plan_hash,scope,proof_hash,issued,expires_steady)
                    VALUES(?,?,?,?,?,?,?)""",
                    (rid, args.task_id, pin, _encode(scope), hashlib.sha256(proof).digest(),
-                    runtime._clock(), time.monotonic() + _STARTUP_SECONDS))
+                    wall if defer else runtime._clock(),
+                    (steady if defer else time.monotonic()) + _STARTUP_SECONDS))
     return rid, proof, env
 
 
@@ -174,6 +198,55 @@ def _process_identity(pid):
         return "unknown", None
 
 
+def _defer_clocks(runtime):
+    if not hasattr(time, "CLOCK_BOOTTIME"):
+        raise RuntimeProblem("deferred starts require Linux boot-time clock support")
+    values = runtime._clock(), time.clock_gettime(time.CLOCK_BOOTTIME), time.monotonic()
+    if not all(math.isfinite(value) for value in values):
+        raise RuntimeProblem("deferred start could not validate local clocks")
+    return values
+
+
+def _defer_remaining(row, due, clocks, armed=None, *, enforce_due=True):
+    """Check wall/boot alignment and refuse a late or interrupted wake."""
+    wall, boot, monotonic = clocks
+    issued = row["issued"]
+    elapsed = boot - (row["expires_steady"] - _STARTUP_SECONDS)
+    delta = due - issued
+    if (not 0 < delta <= _DEFER_SECONDS or elapsed < 0
+            or abs(wall - issued - elapsed) > _CLOCK_TOLERANCE
+            or (armed is not None
+                and abs((boot - armed[1]) - (monotonic - armed[2])) > _CLOCK_TOLERANCE)):
+        raise RuntimeProblem("deferred start clocks changed; review a fresh plan")
+    remaining = due - wall, delta - elapsed
+    if enforce_due and min(remaining) < -_DUE_GRACE:
+        raise RuntimeProblem("deferred start missed the approved due window")
+    return max(remaining)
+
+
+def _waiter_current(row, pid, ticks, proof_hash):
+    return (row["phase"] == "issued" and row["supervisor_spawned"]
+            and row["supervisor_pid"] == pid and row["supervisor_start_ticks"] == ticks
+            and hmac.compare_digest(row["proof_hash"], proof_hash))
+
+
+def _wait_for_due(runtime, rid, scope, proof_hash, owner, armed):
+    while True:
+        with transaction(runtime._path, write=False) as db:
+            latest = _load(db, rid)
+            item = task(db, scope["task_id"], active=True)
+            if (not _waiter_current(latest, *owner, proof_hash)
+                    or not hmac.compare_digest(latest["plan_hash"], _digest(scope))
+                    or any(item[key] != scope[key] for key in ("epoch", "profile", "due"))
+                    or scope["schedule_revision"] != _defer_revision(db, scope["task_id"])
+                    or scope["boot_fingerprint"] != _boot_id()):
+                raise RuntimeProblem("deferred background scope changed; review a fresh plan")
+            remaining = _defer_remaining(latest, scope["due"], _defer_clocks(runtime), armed)
+        if remaining <= 0:
+            return
+        time.sleep(min(remaining, 0.25))
+
+
 def receipt(runtime, rid):
     with transaction(runtime._path, write=False) as db:
         row = _load(db, rid)
@@ -182,8 +255,26 @@ def receipt(runtime, rid):
         approved_scope = json.loads(row["scope"])
         same_boot = approved_scope["boot_fingerprint"] == _boot_id()
         observed = "not_checked"
-        if recorded == "issued" and (not same_boot or time.monotonic() >= row["expires_steady"]):
-            phase = "startup_expired"
+        deferred = approved_scope.get("schema") == _DEFERRED_SCHEMA
+        if recorded == "issued":
+            if deferred:
+                if not same_boot:
+                    phase, observed = "startup_expired", "boot_changed"
+                elif row["supervisor_pid"] is None:
+                    if _defer_clocks(runtime)[1] >= row["expires_steady"]:
+                        phase = "startup_expired"
+                else:
+                    observed, ticks = _process_identity(row["supervisor_pid"])
+                    if observed == "present" and ticks != row["supervisor_start_ticks"]:
+                        observed = "reused_pid"
+                    phase = "waiting" if observed == "present" else "waiting_unobserved"
+                    if phase == "waiting":
+                        try:
+                            _defer_remaining(row, approved_scope["due"], _defer_clocks(runtime))
+                        except (OSError, RuntimeProblem):
+                            phase = "waiting_unobserved"
+            elif not same_boot or time.monotonic() >= row["expires_steady"]:
+                phase = "startup_expired"
         if recorded == "admitted":
             if not same_boot:
                 observed = "boot_changed"
@@ -207,6 +298,10 @@ def receipt(runtime, rid):
         }
         if "structured_acceptance" in approved_scope:
             result["acceptance_manifest_sha256"] = approved_scope["structured_acceptance"]["manifest_sha256"]
+        if deferred:
+            result["approved_due_s"] = approved_scope["due"]
+            if row["supervisor_pid"] is not None:
+                result["proof_state"] = "not_reusable"
         return result
 
 
@@ -293,49 +388,104 @@ def supervise(runtime, rid, proof):
         if row["phase"] != "issued" or not hmac.compare_digest(row["proof_hash"], proof_hash):
             return 2
         scope = json.loads(row["scope"])
+    deferred = scope.get("schema") == _DEFERRED_SCHEMA
+    owner = armed = timing_row = None
+    first_launch_observed = False
     try:
         context, _ = _context(runtime, scope["executable"])
         ids = [gate["id"] for gate in scope["gates"]]
         manifest = scope.get("structured_acceptance")
-        if scope.get("schema") == "ae.native-background.v2":
+        if (scope.get("schema") == "ae.native-background.v2"
+                or (deferred and "structured_acceptance" in scope)):
             if (not isinstance(manifest, dict) or manifest.keys() != {"manifest_path", "manifest_sha256"}
                     or not isinstance(manifest["manifest_path"], str)
                     or not isinstance(manifest["manifest_sha256"], str)):
                 raise RuntimeProblem("invalid reviewed structured acceptance scope")
-        elif scope.get("schema") != "ae.native-background.v1" or "structured_acceptance" in scope:
+        elif not deferred and (scope.get("schema") != "ae.native-background.v1"
+                               or "structured_acceptance" in scope):
             raise RuntimeProblem("unsupported reviewed native background scope")
+
+        if deferred:
+            pid = os.getpid()
+            process_state, start_ticks = _process_identity(pid)
+            if process_state != "present":
+                raise RuntimeProblem("cannot establish an observable Linux supervisor identity")
+            with transaction(runtime._path) as db:
+                latest = _load(db, rid)
+                # A duplicate must not deny or consume an already claimed receipt.
+                if not _waiter_current(latest, None, None, proof_hash):
+                    return 2
+                armed = _defer_clocks(runtime)
+                fresh = _scope(db, runtime, rid, scope["task_id"], context, ids,
+                               scope["max_turns"], scope["max_seconds"], manifest,
+                               defer=True, early=True)
+                if (armed[1] >= latest["expires_steady"] or armed[0] >= scope["due"]
+                        or _defer_remaining(latest, scope["due"], armed) <= 0
+                        or not hmac.compare_digest(latest["plan_hash"], _digest(fresh))):
+                    raise RuntimeProblem("deferred background scope changed before waiting")
+                cursor = db.execute(f"""UPDATE {_TABLE} SET supervisor_pid=?,supervisor_start_ticks=?
+                                     WHERE request_id=? AND phase='issued' AND supervisor_spawned=1
+                                     AND supervisor_pid IS NULL AND proof_hash=?""",
+                                    (pid, start_ticks, rid, proof_hash))
+                if cursor.rowcount != 1:
+                    return 2
+            owner = pid, start_ticks
+            timing_row = latest
+            _wait_for_due(runtime, rid, scope, proof_hash, owner, armed)
+            context, _ = _context(runtime, scope["executable"])
 
         def scope_current():
             try:
+                if deferred and (_defer_remaining(timing_row, scope["due"], _defer_clocks(runtime), armed,
+                                                 enforce_due=not first_launch_observed) > 0):
+                    return False
                 return (
                     _identity(runtime.project) == scope["project_identity"]
                     and _identity(runtime._path) == scope["state_identity"]
                     and _file_stamp(Path(scope["executable"]).stat()) == scope["binary"]["identity"]
                 )
-            except OSError:
+            except (OSError, RuntimeProblem):
                 return False
 
         def admit(db):
             latest = _load(db, rid)
-            if (latest["phase"] != "issued" or not latest["supervisor_spawned"]
-                    or time.monotonic() >= latest["expires_steady"]
-                    or not hmac.compare_digest(latest["proof_hash"], proof_hash)):
+            if deferred:
+                ready = (_waiter_current(latest, *owner, proof_hash)
+                         and _process_identity(owner[0]) == ("present", owner[1])
+                         and _defer_remaining(latest, scope["due"], _defer_clocks(runtime), armed) <= 0)
+            else:
+                ready = (latest["phase"] == "issued" and latest["supervisor_spawned"]
+                         and time.monotonic() < latest["expires_steady"]
+                         and hmac.compare_digest(latest["proof_hash"], proof_hash))
+            if not ready:
                 raise RuntimeProblem("native supervisor has no valid one-time admission")
             fresh = _scope(db, runtime, rid, scope["task_id"], context, ids,
-                           scope["max_turns"], scope["max_seconds"], manifest)
+                           scope["max_turns"], scope["max_seconds"], manifest, defer=deferred)
             if not scope_current() or not hmac.compare_digest(latest["plan_hash"], _digest(fresh)):
                 raise RuntimeProblem("native background scope changed before admission")
             pid = os.getpid()
             process_state, start_ticks = _process_identity(pid)
             if process_state != "present":
                 raise RuntimeProblem("cannot establish an observable Linux supervisor identity")
-            db.execute(f"""UPDATE {_TABLE}
-                       SET phase='admitted',supervisor_pid=?,supervisor_start_ticks=?
-                       WHERE request_id=?""", (pid, start_ticks, rid))
+            if deferred:
+                if _defer_remaining(latest, scope["due"], _defer_clocks(runtime), armed) > 0:
+                    raise RuntimeProblem("native supervisor checked its due window too early")
+                cursor = db.execute(f"""UPDATE {_TABLE} SET phase='admitted'
+                                     WHERE request_id=? AND phase='issued' AND proof_hash=?
+                                     AND supervisor_pid=? AND supervisor_start_ticks=?""",
+                                    (rid, proof_hash, pid, start_ticks))
+            else:
+                cursor = db.execute(f"""UPDATE {_TABLE}
+                                         SET phase='admitted',supervisor_pid=?,supervisor_start_ticks=?
+                                         WHERE request_id=?""", (pid, start_ticks, rid))
+            if cursor.rowcount != 1:
+                raise RuntimeProblem("native supervisor admission was not accepted")
 
         def launched(db):
+            nonlocal first_launch_observed
             db.execute(f"UPDATE {_TABLE} SET native_children_started=native_children_started+1 "
                        "WHERE request_id=? AND phase='admitted'", (rid,))
+            first_launch_observed = True
 
         result = _native.execute(
             runtime, scope["task_id"], executable=scope["executable"], gate_jobs=ids,
@@ -345,10 +495,23 @@ def supervise(runtime, rid, proof):
             manifest_sha256=manifest["manifest_sha256"] if manifest is not None else None,
         )
     except (ValueError, OSError, KeyboardInterrupt):
-        _deny(runtime, rid, "scope_refused_or_supervision_failed")
         with transaction(runtime._path) as db:
-            db.execute(f"UPDATE {_TABLE} SET phase='finished',outcome='supervision_failed' "
-                       "WHERE request_id=? AND phase='admitted'", (rid,))
+            if deferred:
+                # Only the current waiter can settle its receipt. An unclaimed
+                # receipt can fail closed, without touching a concurrent claim.
+                pid, ticks = owner or (None, None)
+                db.execute(f"UPDATE {_TABLE} SET phase='denied',outcome='deferred_start_refused' "
+                           "WHERE request_id=? AND phase='issued' AND supervisor_pid IS ? "
+                           "AND supervisor_start_ticks IS ? AND proof_hash=?", (rid, pid, ticks, proof_hash))
+                if owner is not None:
+                    db.execute(f"UPDATE {_TABLE} SET phase='finished',outcome='supervision_failed' "
+                               "WHERE request_id=? AND phase='admitted' AND supervisor_pid=? "
+                               "AND supervisor_start_ticks=?", (rid, pid, ticks))
+            else:
+                db.execute(f"UPDATE {_TABLE} SET phase='denied',outcome='scope_refused_or_supervision_failed' "
+                           "WHERE request_id=? AND phase='issued'", (rid,))
+                db.execute(f"UPDATE {_TABLE} SET phase='finished',outcome='supervision_failed' "
+                           "WHERE request_id=? AND phase='admitted'", (rid,))
         return 2
     with transaction(runtime._path) as db:
         db.execute(f"UPDATE {_TABLE} SET phase='finished',outcome=? "
@@ -394,6 +557,8 @@ def register(actions):
         p.add_argument("--acceptance-sha256", metavar="DIGEST")
         p.add_argument("--max-turns", type=int, required=True)
         p.add_argument("--max-seconds", type=float, required=True)
+        p.add_argument("--defer-until-due", action="store_true",
+                       help="Wait once for a reviewed task due within the next 120 seconds.")
         if name == "start":
             p.add_argument("--confirm-plan", required=True)
 
