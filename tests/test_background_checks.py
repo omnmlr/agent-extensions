@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import sys
@@ -23,6 +24,83 @@ class BackgroundAvailabilityTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeProblem, "only.*Linux"):
                     _background.BackgroundRuntime(absent, project=folder, create=True)
             self.assertFalse(absent.exists())
+
+    @unittest.skipUnless(sys.platform in ("linux", "darwin", "win32"), "requires Linux, macOS or Windows")
+    def test_public_cli_background_plans_on_linux_or_refuses_on_native_non_linux(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve(strict=True)
+            project, home, state = (root / name for name in ("project", "home", "background-state"))
+            project.mkdir()
+            home.mkdir()
+            artifact = project / "fixture.json"
+            original = b'{"fixture":true}\n'
+            artifact.write_bytes(original)
+            env = {
+                "HOME": str(home), "USERPROFILE": str(home), "PATH": str(home),
+                "PYTHONNOUSERSITE": "1",
+                # Detached wheel CI has no checkout source and loads the installed copy.
+                "PYTHONPATH": str(Path(_background.__file__).resolve().parents[2]),
+            }
+            if os.name == "nt" and (system_root := os.environ.get("SystemRoot")):
+                env["SystemRoot"] = system_root
+            command = (sys.executable, "-P", "-B", "-m", "agent_extensions", "--state-dir",
+                       str(state), "runtime", "background", "--project", str(project))
+            def invoke(*args, expected=0):
+                result = subprocess.run(
+                    [*command, *args], cwd=project, env=env, stdin=subprocess.DEVNULL,
+                    capture_output=True, encoding="utf-8", timeout=15,
+                )
+                self.assertEqual(result.returncode, expected, (result.stdout, result.stderr))
+                self.assertEqual(result.stderr, "")
+                return json.loads(result.stdout)
+
+            if sys.platform == "linux":
+                tid = invoke("create", "Synthetic background plan fixture")["task_id"]
+                selected = invoke("check", tid, artifact.name, "--valid-json")["job_id"]
+                other = project / "unselected.json"
+                other.write_bytes(b'{"fixture":false}\n')
+                invoke("check", tid, other.name, "--valid-json")
+
+                def snapshot():
+                    return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+                before = snapshot()
+                database, = state.rglob("*.sqlite3")
+                self.assertTrue(database.is_relative_to(state / "background-checks-v4"))
+                self.assertEqual(set(before), {
+                    artifact.relative_to(root), other.relative_to(root), database.relative_to(root),
+                })
+                plan = invoke("plan", tid, "--job", str(selected), "--max-seconds", "5")
+                self.assertEqual(plan["plan_status"], "qualified_for_confirmation")
+                self.assertEqual(plan["mode"], "read_only_plan")
+                self.assertEqual(plan["requested_checks"], [{
+                    "job_id": selected, "relative_file": artifact.name, "check": "json",
+                    "expected_sha256": None, "disposition": "would_check",
+                }])
+                self.assertIs(plan["launch_authorized"], False)
+                self.assertIs(plan["artifact_contents_read"], False)
+                self.assertRegex(plan["confirm_plan_sha256"], r"^[0-9a-f]{64}$")
+                self.assertEqual(invoke("receipts", tid)["receipts"], [])
+                self.assertEqual(snapshot(), before)
+                return
+
+            synthetic_id = "0" * 32
+            for args in (
+                ("create", "Synthetic refused background check"),
+                ("start", synthetic_id, "--job", "1", "--max-seconds", "5",
+                 "--confirm-plan", "0" * 64, "--receipt-id", synthetic_id),
+                ("wait", synthetic_id, "--max-seconds", "1"),
+            ):
+                with self.subTest(verb=args[0]):
+                    self.assertFalse(state.exists())
+                    self.assertEqual(invoke(*args, expected=2), {
+                        "error": "background file checks are qualified only on supported Linux installations",
+                        "exit_code": 2,
+                    })
+                    self.assertEqual({p.name for p in root.iterdir()}, {"home", "project"})
+                    self.assertFalse(list(home.iterdir()))
+                    self.assertEqual(list(project.iterdir()), [artifact])
+                    self.assertEqual(artifact.read_bytes(), original)
 
 
 @unittest.skipUnless(sys.platform == "linux", "background state/control feature is Linux-only")

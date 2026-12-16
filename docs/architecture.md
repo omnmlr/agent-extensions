@@ -29,7 +29,9 @@ State defaults to `~/.agent-extensions`. Select a private root with
 `AGENT_EXTENSIONS_STATE_DIR` or an overriding global `--state-dir` option.
 Use separate OS accounts for independent users. Keep recovered notes,
 exports and queue state out of version control. There is no shared cloud
-database, implicit model session or background worker in this design.
+database, implicit model session or automatically started background worker.
+The [Linux background checker](background-checks.md) accepts a separately
+reviewed, finite file-check plan. It does not launch a provider.
 
 The adapter templates request explicit invocation. Client versions matter:
 OpenCode v2 discovery respected explicit selection in the tested build.

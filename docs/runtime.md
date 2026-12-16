@@ -38,29 +38,79 @@ source is trustworthy.
 
 ## Complete a handoff
 
-Only after job 1 passes can the assigned worker take job 2. The submission is
-not an approval. A separate reviewer must inspect the actual work before
-accepting the specific attempt. Do not use the reviewer example without doing so.
+Only after job 1 passes can the assigned worker take job 2. In your private
+operator terminal, inspect the intended job and recheck file prerequisites
+before claiming. Do not rely on the status command's exit alone; resolve any
+stale evidence. Use status to read task notes and accepted context locally,
+not as a shareable assignment.
 
 ```sh
-# In the analyst's trusted session; disable shell tracing.
-rt status "$task" --verify-files  # Resolve stale prerequisites before claiming.
-claim=$(rt claim "$task" analyst)
-# Check the claimed flag and read the assignment locally. Do not post this JSON.
-printf '%s' "$claim" | python -c 'import json,sys; c=json.load(sys.stdin); c.pop("lease",None); print(c)'
-printf '%s' "$claim" | rt checkpoint "$task" "Compared required fields" --job 2
-printf '%s' "$claim" | rt submit "$task" 2 "All twelve required fields are present"
-unset claim
-
-# In a separate review session. Inspect job, result and attempt, then reproduce.
-rt status "$task"
-rt review "$task" 2 1 reviewer "Independently checked twelve field names" --accept
-# To request corrections instead: rt review "$task" 2 1 reviewer "Missing field X" --reject
-rt close "$task" "Both the parser and the checklist were verified"
+job=2
+rt status "$task" --verify-files
 ```
 
-Use your real findings in place of the example text. The runtime never sees a
-provider account. Worker names are cooperative local labels, not authenticated
+For a separate agent, review and copy only the necessary assignment/context,
+or use a [reviewed handoff brief](handoff-brief.md) if an attachment is useful.
+Approve the recipient and exact contents before transferring it. Preparing or
+verifying a brief does not authorize sharing it.
+Do not share the full status, a claim, or a claim with just its lease removed:
+objectives, notes and prerequisite results may still be private. The transfer
+does not claim the job or give the recipient any local authority.
+
+If you are the operator submitting a result, claim from a dedicated **Bash**
+terminal, not a client tool conversation or logged session. Keep tracing off
+until the claim is cleared. The check below shows only the two selected fields
+locally, and keeps no claim variable on a failed or unexpected claim.
+
+```bash
+set +x
+set +a
+unset claim
+if claim=$(rt claim "$task" analyst); then
+    builtin printf '%s' "$claim" | python3 -I -c '
+import json, sys
+row = json.load(sys.stdin)
+if row.get("claimed") is not True or row.get("job_id") != int(sys.argv[1]):
+    raise SystemExit("Expected job was not claimed. Inspect private runtime status.")
+print(json.dumps({"job_id": row["job_id"], "label": row["label"]}))
+' "$job" || unset claim
+else
+    unset claim
+fi
+```
+
+If you did not claim the expected job, stop and inspect private status. A
+different job may have been claimed and its lease may need to expire; do not
+pause the whole task just to clear one lease while others are working.
+The raw claim stays in this shell and in private stdin, never in a command
+argument, exported variable, file or shared terminal output.
+
+After doing the work, inspect the actual evidence yourself. Only then enter
+your own reviewed result in the same terminal; a blank input skips submission.
+Do not include credentials or private context: that summary is passed as a
+command argument and stored in the local task.
+If you abandon the attempt, clear the claim with `unset claim`.
+
+```bash
+if [[ -n ${claim-} ]] &&
+   read -r -p "Reviewed result summary (blank to skip): " reviewed_result &&
+   [[ -n "$reviewed_result" ]]; then
+    if builtin printf '%s' "$claim" | rt submit "$task" "$job" "$reviewed_result"; then
+        unset claim
+    fi
+fi
+unset reviewed_result
+```
+
+After pause, stop or expiry, don't reuse the old claim. An earlier brief may
+still verify as the same bytes even after the lease is revoked. Inspect current
+status, recover or resume only if appropriate, and claim again before
+submitting. In a separate trusted review session use
+`rt review TASK JOB ATTEMPT REVIEWER FINDINGS --accept` after inspecting the
+actual result and attempt, or `--reject` to request correction. A submission is
+not approval; close the task only after explicit sign-off.
+
+Worker names are cooperative local labels, not authenticated
 people, models or authorization boundaries. It rejects self-review by the same
 case-insensitive label and rejects stale attempts. It cannot prove the reviewer
 is independent or the review is accurate. A rejected assignment returns to the
@@ -109,6 +159,23 @@ that the task is complete. Check `job_counts`, `exit_reason`, `ready_to_close`
 and `status`. Exit 1 indicates stale evidence, a blocked job or interruption; 2 indicates
 invalid input or a runtime error. A task may have no eligible file checks while
 waiting for a human, agent, review, scheduled start or another runner.
+
+### Diagnose more than one waiting condition
+
+A task can be scheduled, have a blocked file check, and await a manual review
+at the same time. `run.exit_reason` describes that dispatch call, and a worker's
+receipt describes its selected jobs. Neither identifies every task blocker.
+
+1. Read `runtime status TASK` locally. Check task and worker states, then
+   review jobs marked `submitted` or `blocked` and the prerequisite IDs under
+   `depends_on`. A queued job with accepted prerequisites is not necessarily
+   dispatchable while scheduling, capacity or worker selection still gates it.
+2. Use `runtime events TASK` if you need the order of changes. An expired lease
+   is not proof the original process exited. Check for earlier effects before
+   retrying or explicitly resuming work.
+3. Before relying on an accepted file or closing the task, use
+   `runtime status TASK --verify-files` and inspect `ready_to_close`. An
+   ordinary status read does not inspect the current file bytes.
 
 ### What Ctrl+C interrupts
 
