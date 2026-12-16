@@ -36,8 +36,7 @@ Built for the agent you already use.
 </tr>
 </table>
 
-> **Public beta:** Available to try from source. Automated checks passed on Linux,
-> macOS and Windows; live agent integrations need community testing. Behavior varies by client. [Compatibility](docs/adapters.md#flagship-routes-by-client) · [Report a problem](https://github.com/omnmlr/agent-extensions/issues/new)
+> **Public beta:** Available from source. Live integrations need community testing. [Compatibility](docs/adapters.md#flagship-routes-by-client) · [Feedback](https://github.com/omnmlr/agent-extensions/issues/new)
 
 ## Get started
 
