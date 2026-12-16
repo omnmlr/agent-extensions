@@ -42,6 +42,22 @@ does not contain a lease. A separate local grade checks the submitted artifact
 digest and read-only SQL behavior before a different reviewer label approves
 the exact attempt. Self-approval is refused.
 
+To see how profiles affect two explicitly selected jobs, run the focused
+source qualification from the repository root on Linux:
+
+```sh
+PYTHONPATH=src python -m unittest discover -s tests \
+  -p test_runtime_collaboration.py -k observed_worker_overlap
+```
+
+The test holds the first fixture until the second can make a claim. On
+`normal` (after the spacing interval) and `faster`, both fixture processes
+start before the first exits. On `slower`, the simultaneous request is
+refused for capacity and leaves the second job queued. A fresh explicit
+request after the first exits and spacing has elapsed runs the second job.
+The test checks process timestamps, submitted bytes, and separate review;
+it does not measure provider speed or throughput.
+
 Both walkthroughs use a local synthetic child, not a live agent. These
 results do not qualify provider/model behavior, billing, cross-provider
 dispatch, background execution, or OS read isolation. Use the documented
