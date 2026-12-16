@@ -5,6 +5,7 @@ import json
 import os
 import time
 
+from . import _native_evidence
 from ._checks import inspect_file
 from ._native_turn import review_workspace, run_turn
 from ._queue import _number
@@ -170,26 +171,30 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, 
     def save_launch():
         with transaction(runtime._path) as db:
             db.execute("UPDATE native_runs SET turns_started=turns_started+1 WHERE task_id=?", (tid,))
-            record(db, tid, runtime._clock(), "native_turn_started")
+            now = runtime._clock()
+            record(db, tid, now, "native_turn_started")
+            _native_evidence.launched(db, tid, now, ordinal)
             if launched is not None:
                 launched(db)
 
-    def save_receipt(receipt, *, turn=None):
+    def save_receipt(receipt, *, finished_turn=None):
         with transaction(runtime._path) as db:
-            if turn is not None:
-                db.execute("UPDATE native_runs SET min_next_turn=? WHERE task_id=?", (runtime._clock(), tid))
+            if finished_turn is not None:
+                now = runtime._clock()
+                db.execute("UPDATE native_runs SET min_next_turn=? WHERE task_id=?", (now, tid))
+                _native_evidence.ended(db, tid, now, ordinal, finished_turn)
                 phase_event = {
                     "not_started": "native_admission_no_launch",
                     "started": "native_admission_result_observed",
-                }.get(turn.launch_observation, "native_admission_launch_unknown")
-                record(db, tid, runtime._clock(), phase_event)
+                }.get(finished_turn.launch_observation, "native_admission_launch_unknown")
+                record(db, tid, now, phase_event)
             db.execute("UPDATE native_runs SET receipt=? WHERE task_id=?", (json.dumps(receipt), tid))
             record(db, tid, runtime._clock(), "native_" + receipt["outcome"])
 
     result = {"task_id": tid, "provider": "codex", "turns": [], "gates": [],
               "verified": False, "exit_code": 1}
 
-    def finish(outcome):
+    def finish(outcome, *, after_turn=False):
         if outcome == "verified":
             # Final control fence precedes acceptance publication.
             with transaction(runtime._path) as db:
@@ -199,7 +204,10 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, 
                 result.update(outcome=outcome, verified=outcome == "verified",
                               exit_code=0 if outcome == "verified" else 1)
                 db.execute("UPDATE native_runs SET receipt=? WHERE task_id=?", (json.dumps(result), tid))
-                record(db, tid, runtime._clock(), "native_" + outcome)
+                now = runtime._clock()
+                record(db, tid, now, "native_" + outcome)
+                if outcome == "verified" and after_turn:
+                    _native_evidence.gated(db, tid, now, ordinal, True)
                 return result
         result.update(outcome=outcome)
         save_receipt(result)
@@ -210,7 +218,7 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, 
         result["gates"] = verify()
         if all(g["passed"] for g in result["gates"]):
             return finish("verified")
-        for _ in range(max_turns):
+        for index in range(max_turns):
             while True:
                 current, native = view()
                 if stopped():
@@ -247,7 +255,11 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, 
                     return {**result, "outcome": "recovery_required",
                             "recovery": _RECOVERY_GUIDANCE, "exit_code": 2}
                 db.execute("UPDATE native_runs SET turns_admitted=turns_admitted+1 WHERE task_id=?", (tid,))
-                record(db, tid, runtime._clock(), "native_turn_admitted", detail=active["profile"])
+                ordinal = _row(db, tid)["turns_admitted"]
+                now = runtime._clock()
+                record(db, tid, now, "native_turn_admitted", detail=active["profile"])
+                _native_evidence.admitted(db, tid, now, ordinal, active["profile"], index == 0,
+                                          native["session_id"] is not None)
             turn = run_turn(
                 executable=executable, cwd=runtime.project, prompt=work,
                 session_id=native["session_id"], deadline=deadline,
@@ -260,12 +272,14 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, 
                 "usage": turn.usage,
             })
             result["outcome"] = turn.outcome if turn.outcome != "completed" else "turn_finished"
-            save_receipt(result, turn=turn)
+            save_receipt(result, finished_turn=turn)
             if turn.outcome != "completed":
                 return finish(turn.outcome)
             result["gates"] = verify()
             if all(g["passed"] for g in result["gates"]):
-                return finish("verified")
+                return finish("verified", after_turn=True)
+            with transaction(runtime._path) as db:
+                _native_evidence.gated(db, tid, runtime._clock(), ordinal, False)
         return finish("turn_limit")
     except LostLease:
         return finish("timeout" if time.monotonic() >= deadline and not stopped() else "interrupted")
