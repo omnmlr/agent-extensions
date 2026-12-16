@@ -38,6 +38,15 @@ def _dispatch(args):
     if action == "persist":
         return runtime.persist(args.objective, profile=args.profile)
     tid = args.task_id
+    if action in {"agent-run", "agent-status"}:
+        from . import _native
+        if action == "agent-status":
+            return _native.status(runtime, tid)
+        return _native.execute(
+            runtime, tid, executable=args.codex, gate_jobs=args.require_check,
+            max_turns=args.max_turns, max_seconds=args.max_seconds,
+            allow_agent=args.allow_agent,
+        )
     if action == "status":
         return runtime.status(tid, before=args.before, verify_files=args.verify_files)
     if action == "recheck":
@@ -107,6 +116,15 @@ def register(subparsers):
     status.add_argument("--before", metavar="TASK", help="list older tasks after next_before")
     status.add_argument("--verify-files", action="store_true", help="re-read accepted file digests")
     command("recheck", "requeue an accepted file job and all dependent work", job=True)
+    command("agent-status", "inspect saved Codex run evidence without launching an agent")
+    native = command("agent-run", "explicitly launch or continue a bounded foreground Codex run")
+    native.add_argument("--codex", metavar="ABSOLUTE_EXECUTABLE", required=True)
+    native.add_argument("--allow-agent", action="store_true",
+                        help="authorize native CLI execution in this reviewed workspace")
+    native.add_argument("--require-check", type=int, action="append", required=True, metavar="JOB")
+    native.add_argument("--max-turns", type=int, default=3, help="provider turns per invocation (1..16)")
+    native.add_argument("--max-seconds", type=float, required=True,
+                        help="foreground wall-clock budget (1..86400)")
     command("pause", "fence all leases and preserve pending work")
     command("resume", "return a paused task to eligibility")
     command("recover", "requeue expired leases or block repeatedly interrupted work")

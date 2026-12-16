@@ -31,7 +31,10 @@ Use separate OS accounts for independent users. Keep recovered notes,
 exports and queue state out of version control. There is no shared cloud
 database, implicit model session or automatically started background worker.
 The [Linux background checker](background-checks.md) accepts a separately
-reviewed, finite file-check plan. It does not launch a provider.
+reviewed, finite file-check plan. It does not launch a provider. A separate
+[explicit Linux foreground command](runtime.md#continue-an-objective-with-codex)
+can start or resume native Codex with bounded turns and pinned artifact checks;
+it is not enabled by installation or ordinary queue dispatch.
 
 The adapter templates request explicit invocation. Client versions matter:
 OpenCode v2 discovery respected explicit selection in the tested build.
