@@ -1,0 +1,8 @@
+diff --git a/quote_form.py b/quote_form.py
+--- a/quote_form.py
++++ b/quote_form.py
+@@ -20,3 +20,3 @@ class QuoteForm:
+     def submit(self) -> None:
+-        quoted_service = "Ground"  # Deliberate fixture defect: stale default.
++        quoted_service = self.service
+         self.result = quoted_service, quote(quoted_service, self.kilos)
