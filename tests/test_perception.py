@@ -35,7 +35,7 @@ class GuardTests(unittest.TestCase):
                        {"audio_stream": 0}, {"audio_streams": True},
                        {"mode": "listen", "timeline": True}, {"timeline": "yes"},
                        {"timeline": True, "review_pack": True},
-                       {"review_pack": True, "output": "not-created"},
+                       {"mode": "listen", "review_pack": True, "output": "not-created"},
                        {"review_pack": "yes"},
                        {"focus": "0,0,100,100"},
                        {"timeline": True, "focus": "0,0,100,100;invalid"},
@@ -54,7 +54,7 @@ class GuardTests(unittest.TestCase):
             with patch.object(p, "pinned_outputs_supported", return_value=False), patch.object(
                 p.subprocess, "Popen", side_effect=AssertionError
             ), self.assertRaisesRegex(p.MediaError, "checked directory descriptors"):
-                p.inspect_media("unknown.mp4", timeline=True, review_pack=True, output=target)
+                p.inspect_media("unknown.mp4", review_pack=True, output=target)
             self.assertFalse(target.exists())
 
     @unittest.skipUnless(out.pinned_outputs_supported(), "checked directory descriptors required")
@@ -632,7 +632,11 @@ class RealMediaTests(unittest.TestCase):
         if not out.pinned_outputs_supported():
             return
         pack = self.base / "button-pack"
-        packed = watch("--timeline", "--output", str(pack), "--review-pack")
+        packed = watch("--output", str(pack), "--review-pack")
+        explicit_target = self.base / "button-pack-explicit-timeline"
+        explicit = watch("--timeline", "--output", str(explicit_target), "--review-pack")
+        self.assertEqual(packed["review_pack"], explicit["review_pack"])
+        self.assertEqual((pack / "review.json").read_bytes(), (explicit_target / "review.json").read_bytes())
         index_file = (pack / "review.json").read_bytes()
         self.assertEqual(packed["review_pack"],
                          {"file": "review.json", "sha256": hashlib.sha256(index_file).hexdigest()})

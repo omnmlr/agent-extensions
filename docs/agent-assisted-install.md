@@ -50,10 +50,11 @@ clip beginning at zero with no known event time:
 ```sh
 "$AE_PY" -I -m agent_extensions perception inspect recording.mp4
 "$AE_PY" -I -m agent_extensions perception watch recording.mp4 \
-  --start 0 --seconds 12 --frames 12 --timeline --review-pack --output NEW_PRIVATE_REVIEW
+  --start 0 --seconds 12 --frames 12 --review-pack --output NEW_PRIVATE_REVIEW
 ```
 
-Inspect the selected frames and their actual times in the review pack.
+A review pack includes the timeline automatically. Inspect the selected frames
+and their actual times in the review pack.
 The source can end before the requested window, and saved samples are
 not continuous coverage. Choose a tighter window to refine a bracket.
 Zero reported candidates is not a verdict that nothing happened. For a longer clip that needs broad coverage,
