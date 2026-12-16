@@ -2,7 +2,104 @@
 
 This is a development checkpoint, not a release record. Start with [architecture](architecture.md), [contribution checks](../CONTRIBUTING.md), and [development acceptance](development-acceptance.md). The CLI and project skills build on the existing Python and SQLite foundation. Success means a developer can complete the workflow below, not merely install a skill or produce a green check.
 
-## Current checkpoint: after PR #76
+## Consolidated V1 handoff (development candidate)
+
+Main `08ae177314487bce9732bd852a5c45af7e8efd83`, tree `fcbbf1e5814c8c642ae46eda2b3e67b4e79a0136`.
+[Hosted verification](https://github.com/omnmlr/agent-extensions/actions/runs/49762987094)
+and installed Linux verification cover the same feature tree: 531 of 532
+installed tests passed, including 29 real decoder and 12 recognition
+fixture-process cases, with one expected managed-native skip. This is a
+software qualification checkpoint, not approval to release.
+
+Start at [the agent-assisted workflow](agent-assisted-install.md#ask-for-the-outcome).
+Persistence and Perception are the flagship paths. Do not make an
+ordinary user select an adapter, inspect SQLite, or construct a native
+command just to start. Use the installed CLI where the current agent can
+run approved local tools, keep native invocation opt-in, and state the
+limits of the actual host. The five supporting skills keep their existing
+content and workflows.
+
+### Persistence acceptance
+
+- The installed CLI kept the saved objective and checkpoint intact through
+  pause and resume. Resume returned the task to eligibility; it did not
+  launch a model. Read-only hosts now report a precise local-state failure
+  instead of pretending the plan implies writable persistence. Reuse the
+  same approved state when it is available; do not silently move state.
+- The [structured fixture](../examples/live_qualification/STRUCTURED-FIXTURE.md)
+  rejects a false completion against two pinned rules, continues the exact
+  saved subprocess session, then passes a separate read-only SQL grade.
+  [Selective review and pinned corrective feedback](runtime.md#start-an-independent-review-of-an-exact-submitted-artifact)
+  additionally keep a reviewer submission and human acceptance distinct.
+- A controlled pacing comparison repeated the same SQL replay twice per
+  profile, inserting pause and resume between its two existing foreground
+  invocations. To repeat it, copy the fixture and its sibling kit into
+  scratch, set `persist --profile` for each case, allow 18 seconds per
+  invocation, and time the second `agent-run` call with a monotonic clock.
+  On one Linux host, slower calls took about **10.20 s**, normal **2.16–2.20 s**,
+  and faster **0.23 s**. Both independent grades passed in each profile.
+  Times include dispatcher spacing and synthetic child execution; they
+  measure neither model speed nor tokens or billing.
+- The reviewed finite background path still requires a separate plan and
+  does not establish deployment, indefinite operation, or automatic quota
+  recovery. See [runtime controls](runtime.md#control-and-recovery).
+
+### Perception acceptance
+
+- Two independent offline reviewers used the installed CLI and actual local
+  frames to find the wrong parcel quote: Express is selected but Ground
+  at $8 appears at 2.25 s. A tighter sample brackets it between 2.15 and
+  2.25 s. The independent behavior check fails before and passes after the
+  [one-line fix](../examples/perception-parcel/README.md).
+- A [same-clock audio and video walkthrough](perception.md#answer-a-question-about-sequence)
+  places the first measured onset before the visible mismatch and a second
+  onset after it. The measured intervals show order, not whether the
+  sound is an alert or caused the UI defect. An aligned broken-versus-fixed
+  replay differs in nine sampled pairs after the mismatch; fixed versus
+  fixed has no sampled differences. The host or human still needs to
+  inspect the approved pixels and interpret the evidence.
+- [The current visual pilot](../examples/live_qualification/current-visual.md)
+  stages one exact approved PNG and independently pinned facts. Preparation
+  ran offline; no live native session, media upload or model judgment was
+  exercised. A one-frame pilot cannot qualify temporal or semantic
+  audiovisual reasoning.
+
+A later cold test used the exact installed wheel with no virtual
+environment on PATH. For both flagship skills, approved previews, pinned
+apply, repeated no-op plans and selected removal worked for Claude Code,
+Codex and OpenCode in separate synthetic projects. Unmanaged files stayed
+unchanged. Antigravity's CLI-only plan opened installed help and created
+no client files. This is installer behavior, not proof each native client
+loaded the skill or sent it to a model.
+
+### Compatibility and decisions still needed
+
+| Client | Current usable route | Not qualified by this checkpoint |
+| --- | --- | --- |
+| Claude Code | Installed CLI and explicit project skills when discovered; verified local skill-file validation and MCP registration. Use its own reviewed native goal flow where available. | Toolkit-managed Claude launcher, real model correction, cloud state recovery and privileged tool enforcement. |
+| Google Antigravity | Explicit `setup-plan --agent antigravity` returns the installed CLI route without probing or writing client files. Native goals/remote agents are separate documented host features. | Native skill discovery, MCP integration, hooks, launcher, or equivalence between local and remote execution. |
+| OpenCode | Verified v2 catalog/stdio and ordinary installed CLI. Isolated real-binary research verifies reviewed handoff and read-only policy controls with a scripted loopback backend. | Production OpenCode launch, live inference, broader config provenance or Console deployment. |
+| Codex | Reviewed eligible Linux foreground/detached implementations and controlled subprocess evidence. Desktop/Cloud can use available CLI and evidence paths without implying nested execution. | Live provider-backed correction and upload, managed-host launcher, or a guarantee of persistence on ephemeral Cloud storage. |
+
+**Live gate:** A separately authorized, isolated and writable Linux host
+with the official Codex CLI and eligible included usage is needed for the
+first bounded real run. The current managed profile is refused **before**
+sign-in. Do not remove its policies, ask for credentials, or use paid
+fallback. Preserve the frozen [SQL kit](../examples/live_qualification/README.md).
+Next demonstrate one real coding correction with an independent gate,
+then one approved visual pilot. Qualify a temporal/audio interpretation
+separately on a host that can actually interpret approved evidence.
+No credentials or private raw receipts belong in the repository. A local
+stdio MCP connection does not make workstation files available to a cloud
+agent, and capability discovery does not deliver images to a model. Reuse
+the approved CLI-generated pack in the current client before qualifying
+an additional MCP transport.
+
+This tree is ready for independent development review. It is not an
+official release, a four-platform native launcher, or a demonstrated
+replacement for a model's native audio/video understanding.
+
+## Historical checkpoint: after PR #76
 
 Main `dc41b72f607ef35ba2ecd089648e809746d85eb4` (tree `fdf8a0916fecf522d9b8f2c6297f07eab19c5da9`)
 reflects the following changes. Earlier sections preserve historical
@@ -74,10 +171,10 @@ Main `38d06703919efcf6e659da0ede543d7ba60fe6de` includes the bounded handoff sho
 
 The [benchmark](https://github.com/omnmlr/agent-extensions/pull/44) is now based on main and will need exact-tree checks again. It was independently tested with controlled native-shaped subprocesses; comparisons are scoped to the small task suite and reviewed settings. Do not equate declared model labels or observed timings with verified provider attribution.
 
-## Current workstream snapshot: after PR #68 observed token ceiling
+## Historical snapshot: after PR #68 observed token ceiling
 
-Use this section for current capability status. The earlier sections preserve
-baseline evidence; their in-progress labels describe the state when written.
+This section preserves earlier capability and baseline evidence. Its status
+describes the state when written.
 
 Main `3f0456eb9b1e7fc220d34763e5ae081273d681ba`
 (tree `c1bf044b359b090b0c1596db90324d3ae64cb7f1`) includes bounded

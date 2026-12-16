@@ -414,6 +414,39 @@ This is a small, generated Linux/FFmpeg control, not an accuracy measurement on
 real recordings, a throughput comparison for long high-resolution files, or an
 automatic full-file review. The benchmark generates and removes its own media.
 
+### Answer a question about sequence
+
+Ask: “What goes wrong on screen, and does the first measured sound start
+before or after it?” Use the [existing public parcel replay](../examples/perception-parcel/README.md)
+as a controlled visual input. To add two known synthetic audio cues
+without changing its video stream, use the already trusted FFmpeg:
+
+```sh
+ffmpeg -nostdin -v error -i BROKEN_REPLAY.mkv -f lavfi \
+  -i 'aevalsrc=if(between(t\,1.9\,2.01)\,0.4*sin(2*PI*660*t)\,if(between(t\,2.9\,3.03)\,0.4*sin(2*PI*440*t)\,0)):d=4.5:s=16000' \
+  -map 0:v:0 -map 1:a:0 -c:v copy -c:a pcm_s16le -shortest example.mkv
+agent-extensions perception watch example.mkv --timeline --start 1 --seconds 3 \
+  --hz 8 --frames 12 --review-pack --output NEW_PRIVATE_REVIEW
+agent-extensions perception listen example.mkv --start 1.5 --seconds 2 \
+  --onset-threshold-dbfs=-30
+```
+
+In an independent local review, Express stayed selected. At 2.15 s the
+panel still said “No quote yet”; at 2.25 s it showed Ground / $8. The first
+measured at-or-above-threshold bin is [1.90, 1.91) s, before the visual
+change; a second is [2.90, 2.91) s, after it. The broad [2.00, 2.50) s audio
+measurement alone cannot locate either onset. Reviewers inspected the
+chosen frames and the bin receipts. They did not identify the sound by
+listening, infer causation, or invoke a provider. This operator acceptance
+test does not qualify automatic audiovisual meaning or whole-video coverage.
+
+For a separate comparison, align the original **silent** broken and fixed
+replays at offset zero. Their sampled RGB matches through 2.00 s, then
+differs in nine of 18 pairs from 2.25 to 4.25 s. Fixed versus fixed is a
+no-difference control over all 18 pairs. Audio is unpaired in both cases.
+This verifies that the revision changes the sampled visual result, not
+that the decoder can judge quality or synchronize unrelated clips.
+
 ### Build and resume a navigation shortlist
 
 When you know the review interval but not the useful timestamps,
