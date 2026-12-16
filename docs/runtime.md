@@ -548,6 +548,63 @@ artifact bytes; a saved `verified` outcome describes the historical check.
 Inspect the receipt and worktree before resuming if an outcome is unavailable. This prototype does not claim
 actual provider inference from executable fixtures.
 
+### Compare native execution profiles with local evidence
+
+```sh
+rt agent-evidence "$task" --limit 120
+rt agent-evidence "$faster_task" --against "$slower_task" --limit 120
+```
+
+This reads recent sanitized observations for one task, or two tasks in the
+same project. The output omits objectives, project paths, task identifiers,
+session IDs, provider text and process IDs. The observation window states
+how many admissions were included or excluded; old runs without recorded
+observations are not reconstructed. It distinguishes a task admission, a
+confirmed local CLI process launch, the CLI's reported terminal outcome and
+historical artifact verification. Missing evidence is unknown, not failure,
+success, or zero usage. Present artifact contents are not checked by this
+report.
+
+Compare observed end-to-next-launch gaps separately within an invocation and
+across invocations. Only adjacent confirmed launches of the same profile
+with a usable monotonic clock on the same Linux boot supply a gap sample.
+Cross-invocation samples additionally require a matching, validated Linux
+time namespace and monotonic offset. If that domain cannot be validated or
+was omitted by an older journal record, the report omits the cross-invocation
+gap rather than comparing potentially different clock offsets. Such gaps can
+include operator downtime. Duration samples are local turn wall time, including CLI startup and cleanup, not provider
+inference latency. Workload, model, host and time of day can all confound a
+profile comparison.
+
+Codex documents [usage in `turn.completed`](https://developers.openai.com/codex/noninteractive/#make-output-machine-readable).
+Its [JSONL implementation](https://github.com/openai/codex/blob/47deeeb15bb134bf1394be4a2964a23a5581622f/codex-rs/exec/src/event_processor_with_jsonl_output.rs#L691-L708)
+derives reported usage from cumulative internal counter deltas. Without an
+independently verified baseline for a resumed session on the selected build,
+the report retains resumed counters but excludes them from sums and rates.
+Fresh-session reported tokens are input plus output; cached input and
+reasoning output are breakdowns, not extra tokens. Rates divide those
+reported tokens by measured active wall time for fresh-session turns with
+usable usage and timing. No missing values are extrapolated and no cost or
+provider performance estimate is produced.
+
+Run the synthetic process fixture at the actual profile delays without an
+account:
+
+```sh
+PYTHONPATH=src AE_PRINT_FIXTURE_PROFILE_RESULTS=1 \
+  python -m unittest discover -s tests -p test_runtime_native_evidence.py -k two_profiles
+PYTHONPATH=src AE_PRINT_FIXTURE_PROFILE_RESULTS=1 AE_FIXTURE_SLOWER=1 \
+  python -m unittest discover -s tests -p test_runtime_native_evidence.py -k two_profiles
+```
+
+The executable fixture does two deterministic turns per profile with the
+same required artifact. [Two recorded single-pair runs](../benchmarks/results/native-profiles-linux-fixture/observed.json)
+show the measured profile gaps and exact reported fixture counts. This tests
+real local process pacing, not model tokens or quality. Repeated live trials require a clean compatible Linux
+installation, authorized access and matched objectives, model/build,
+reasoning, tools and evaluation criteria. Preserve the resume-metering
+uncertainty unless the particular client version is independently qualified.
+
 ## Why a local queue, not another prompt loop?
 
 [snarktank/ralph](https://github.com/snarktank/ralph/blob/main/ralph.sh) (MIT)
