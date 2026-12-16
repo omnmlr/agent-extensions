@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
+import shlex
 from pathlib import Path, PureWindowsPath
 import stat
 import subprocess
@@ -13,6 +15,7 @@ import tempfile
 import tomllib
 from types import SimpleNamespace
 import unittest
+from contextlib import redirect_stdout
 from unittest import mock
 
 from agent_extensions import _paths, installer
@@ -156,11 +159,105 @@ class InstallerTests(unittest.TestCase):
         result = subprocess.run(cmd, cwd=self.project, env=self.env, capture_output=True,
                                 text=True, timeout=15, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("agent-extensions enable memory --agent codex --show-content --plan-digest "
-                      "--opencode-major 2", result.stdout)
+        interpreter = os.path.abspath(sys.executable)
+        if os.name == "nt":
+            expected = ("& '" + interpreter.replace("'", "''") + "' '-I' '-m' 'agent_extensions' "
+                        "'enable' 'memory' '--agent' 'codex' '--show-content' '--plan-digest' "
+                        "'--opencode-major' '2'")
+        else:
+            expected = (shlex.quote(interpreter) + " -I -m agent_extensions enable memory --agent codex "
+                        "--show-content --plan-digest --opencode-major 2")
+        self.assertIn("From the selected project root: " + expected, result.stdout.splitlines())
         self.assertIn("Plan SHA-256:", result.stdout)
         self.assertIn("name: ae-memory", result.stdout)
         self.assertFalse(list(self.project.iterdir()))
+
+    def test_setup_plan_windows_text_withholds_typographic_quotes_but_preserves_argv(self):
+        for value in range(0x2018, 0x2020):
+            binary = rf"C:\private\path{chr(value)}fragment\python.exe"
+            installed = [binary, "-I", "-m", "agent_extensions"]
+            receipt = {
+                "message": "Synthetic receipt", "notice": "Preview only", "agents_on_path": {},
+                "cli_argv": ["agent-extensions", "remember", "--help"],
+                "installed_cli_argv": [*installed, "remember", "--help"],
+                "skill_preview": {
+                    "argv": ["agent-extensions", "enable", "memory"],
+                    "installed_argv": [*installed, "enable", "memory"],
+                    "plan_sha256": "0" * 64, "files": [], "templates": {},
+                },
+            }
+            with self.subTest(quote=value), mock.patch.object(installer.os, "name", "nt"):
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    installer._emit_setup_plan(SimpleNamespace(format="text"), receipt, 0)
+                self.assertIn("Use skill_preview.installed_argv", output.getvalue())
+                self.assertIn("Use installed_cli_argv", output.getvalue())
+                self.assertNotIn(binary, output.getvalue())
+                self.assertNotIn("From the selected project root:", output.getvalue())
+                with redirect_stdout(output := io.StringIO()):
+                    installer._emit_setup_plan(SimpleNamespace(format="json"), receipt, 0)
+                self.assertEqual(json.loads(output.getvalue()), receipt)
+        with mock.patch.object(installer.os, "name", "nt"):
+            self.assertEqual(installer._setup_shell(["C:\\Bob's files\\python.exe", "-I"]),
+                             "& 'C:\\Bob''s files\\python.exe' '-I'")
+
+    def test_installed_setup_preview_copy_pastes_without_venv_on_path(self):
+        interpreter = str(Path(sys.executable).absolute())
+        env = {k: v for k, v in self.env.items() if k not in ("PYTHONPATH", "VIRTUAL_ENV")}
+        if os.name == "nt":
+            env["APPDATA"] = str(self.home / "AppData" / "Roaming")
+            env["LOCALAPPDATA"] = str(self.home / "AppData" / "Local")
+        probe = subprocess.run([interpreter, "-I", "-m", "agent_extensions", "--version"],
+                               cwd=self.project, env=env, capture_output=True, timeout=10)
+        if not probe.returncode and b"agent-extensions" not in probe.stdout:
+            self.fail("Isolated CLI returned an unexpected version")
+        if probe.returncode:
+            if b"No module named agent_extensions" in probe.stderr:
+                self.skipTest("Requires a detached installed wheel")
+            self.fail(probe.stderr.decode(errors="replace"))
+        self.setup_host("codex")
+        args = [interpreter, "-I", "-m", "agent_extensions", "setup-plan", "memory",
+                "--agent", "codex", "--readers", "none"]
+
+        def run(argv):
+            p = subprocess.run(argv, cwd=self.project, env=env, capture_output=True,
+                               text=True, timeout=10, check=True)
+            return p.stdout
+
+        plan = json.loads(run(args))
+        self.assertEqual(plan["installed_cli_argv"][:4],
+                         [interpreter, "-I", "-m", "agent_extensions"])
+        self.assertIn("remember", run(plan["installed_cli_argv"]))
+        text = run([*args, "--format", "text"])
+        command = next(line.split(": ", 1)[1] for line in text.splitlines()
+                       if line.startswith("From the selected project root: "))
+        # Without the shell, the toolkit installer preview touched neither location.
+        self.assertFalse(list(self.home.iterdir()))
+        self.assertFalse(list(self.project.iterdir()))
+
+        def snapshot():
+            return {
+                path.relative_to(self.root): None if path.is_dir() else path.read_bytes()
+                for path in self.root.rglob("*")
+            }
+
+        if os.name == "nt":
+            # Use the Windows system executable, not the disposable project/PATH.
+            powershell = Path(os.environ["SystemRoot"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+            shell = [str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]
+            # Warm a pristine disposable profile with PowerShell alone. Its ordinary
+            # AppData initialization is distinct from writes by the pasted preview.
+            self.assertEqual(run([*shell, "$null"]), "")
+            self.assertFalse(list(self.project.iterdir()))
+        else:
+            self.assertEqual(shlex.split(command), plan["skill_preview"]["installed_argv"])
+            shell = ["/bin/sh", "-c"]
+        shell_only = snapshot()
+        actual = json.loads(run([*shell, command]))
+        self.assertEqual(actual["plan_sha256"], plan["skill_preview"]["plan_sha256"])
+        self.assertEqual(actual["templates"], plan["skill_preview"]["templates"])
+        self.assertFalse(actual["applied"])
+        self.assertEqual(snapshot(), shell_only)
 
     def test_full_round_trip_preserves_host_configs_and_foreign_files(self):
         for rel in (".claude/settings.json", ".mcp.json", ".codex/config.toml",
