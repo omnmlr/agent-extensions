@@ -1,19 +1,21 @@
 # <img src="assets/mark.svg" width="36" height="36" alt=""> Agent Extensions
 
-Keep work moving when you switch between **Claude Code, Codex and OpenCode**.
-Save a decision, hand off just the context you choose, and check the resulting
-files against criteria you set in advance.
+**Extend what your coding agent can do.** Give Claude Code, Codex and OpenCode
+a local toolkit for resuming work, passing context between agents, inspecting
+recordings and checking results against your own criteria.
 
-A local Python CLI does the work. Project skills help agents use it. No hosted
-service, account, API key or background telemetry is required.
+Keep the agent you already use. A Python CLI implements the tools; optional
+project skills help your agent discover them. The toolkit needs no hosted
+service, Agent Extensions account or remote telemetry. Native model execution,
+where enabled, uses your existing authorized client setup.
 
-**Development build.** Install from a trusted checkout. There is no official
-package release yet.
+> **Development build.** Install from a trusted checkout. There is no official
+> package release yet.
 
-## Try a failed check and recovery
+## Get started
 
-Use Python 3.11 or newer with SQLite. If your Python 3 command is `python3` or
-`py -3`, use it to create the environment. From a trusted directory:
+Ask your coding agent to [guide you through installation](docs/agent-assisted-install.md),
+or start in your terminal with Python 3.11+ and SQLite:
 
 ```sh
 git clone https://github.com/omnmlr/agent-extensions.git
@@ -21,136 +23,132 @@ cd agent-extensions
 python -m venv .venv
 ```
 
-Activate the environment with `. .venv/bin/activate` on macOS/Linux or
-`.\.venv\Scripts\Activate.ps1` in Windows PowerShell. Then:
-
-On Windows the capability report does not search PATH: `null` means
-presence is unknown, not absent. On macOS and Linux use trusted local PATH
-entries, or skip the report and run the offline example directly.
+Activate with `. .venv/bin/activate` on Linux or macOS, or
+`.\.venv\Scripts\Activate.ps1` in Windows PowerShell. If needed, use
+`python3` or `py -3` to create the environment.
 
 ```sh
 python -m pip install .
-agent-extensions capabilities
+agent-extensions capabilities --extensions
 python -I examples/resume.py
 ```
 
-[The example](examples/resume.py) queues two checks in a temporary directory.
-The manifest is valid, but the report has the wrong checksum. It saves the
-failure, pauses, repairs the report and retries **only the failed check**.
-Every command runs in a fresh process.
+The [offline example](examples/resume.py) queues two checks, accepts the first,
+records the second as blocked, pauses and retries **only the failed check**
+after repair. Each command runs in a fresh process. No model or login is needed.
 
 ```json
 {"first_pass": ["accepted", "blocked"], "checkpoint_restored": true, "attempts": [1, 2], "state": "completed"}
 ```
 
-With FFmpeg and ffprobe installed, try the [two-role screenshot review](examples/review_screenshot.md).
-It shows how to hand off only the selected context, verify a report against a
-separate pin, and refuse sign-off after the receipt changes. No model runs.
+There are no third-party runtime dependencies. Pip may fetch the build
+backend. With setuptools 77+ already installed,
+`python -m pip install --no-index --no-build-isolation --no-deps .` builds
+offline.
 
-The CLI has no third-party runtime dependencies. Pip may fetch the build
-backend. With setuptools 77+ already installed, use
-`python -m pip install --no-index --no-build-isolation --no-deps .` to build offline.
+## Seven extensions, seven developer outcomes
 
-## Optional: add shortcuts inside your agent
+| Extension | Use it to |
+| --- | --- |
+| [Persistence](docs/runtime.md) | Save an objective, checkpoint progress and recover unfinished work. Run bounded Codex turns against independent completion checks on the native Linux path. |
+| [Perception](docs/perception.md) | Find moments worth inspecting in a local recording, compare screenshots or clips, and ground observations in timestamps. |
+| [Memory](docs/memory.md) | Recall a previous decision without carrying the whole conversation forward. Export selected notes and constraints for a different client. |
+| [Collaboration](docs/runtime.md#complete-a-handoff) | Assign scoped work, record submissions and keep approval with a separate reviewer. This queue coordinates participating workers; it does not automatically launch a cross-provider team. |
+| [Verification](docs/evidence.md) | Check an artifact against a manifest you own instead of accepting an agent's completion message. |
+| [Observability](docs/evidence.md) | Read usage from supplied client logs and compare matched evaluation records with uncertainty. An observed regression does not establish why a model changed. |
+| [Interoperability](docs/adapters.md) | Preview, install or repair selected project skills, inspect a skill header before installation and discover local MCP tools. |
 
-[Let your coding agent help with setup](docs/agent-assisted-install.md).
+### Run bounded native work
 
-The CLI already works without installing anything into an agent. Install
-project skills only if you want native shortcuts and know which clients will
-read the checkout. From a trusted local project, preview first:
+In a dedicated, reviewed Linux worktree, use an already authorized Codex CLI
+and an independent expected checksum for the output. Keep the state directory
+and the chosen Codex executable outside the worktree. Replace the example path
+and obtain the expected digest from a trusted source, not from the agent that
+will produce the artifact.
+
+```sh
+rt() { agent-extensions --state-dir "$HOME/.ae-state" runtime "$@"; }
+rt persist "Implement the normalization script and produce generated/result.json" --profile normal
+task=PASTE_TASK_ID_HERE
+rt check "$task" generated/result.json --sha256 "$TRUSTED_EXPECTED_DIGEST"
+rt agent-run "$task" --codex /absolute/path/to/codex --allow-agent \
+  --require-check 1 --max-turns 3 --max-seconds 900
+rt agent-status "$task"
+```
+
+The foreground runner rechecks the artifact after a completed turn, feeds
+mismatches into the next turn, and can resume the saved native session.
+`slower`, `normal` and `faster` change the delay between native turns, not the
+model's reasoning effort or subscription limit. Native execution is opt-in and
+may use your provider allowance. Linux process and recovery tests use
+executable fixtures; live inference and native agent background execution are
+not qualified here. The [native runner guide](docs/runtime.md#continue-an-objective-with-codex)
+covers policy prerequisites, interruption and exact verification boundaries.
+Workspace write restrictions are not filesystem read isolation. Do not run the
+agent where it can read data you have not approved for the selected provider.
+
+The [Linux background checker](docs/background-checks.md) is a separate
+workflow for specifically approved finite **file checks**; it never starts a
+model.
+
+### Carry context and verify results
+
+```sh
+agent-extensions remember "Write the checkpoint before acknowledging a job." --kind decision --project demo
+agent-extensions recall "checkpoint" --project demo --max-chars 500
+agent-extensions verify examples/evidence/manifest.json --root examples/evidence/output
+agent-extensions usage examples/evidence/codex.jsonl --format codex
+```
+
+[Prepare a reviewed handoff brief](docs/handoff-brief.md) when the next agent
+needs only a subset of the task. Use `handoff-brief suggest` to shortlist relevant
+fields before reviewing the exact export. With FFmpeg and ffprobe, the
+[two-role screenshot review](examples/review_screenshot.md) pairs media
+evidence with a separately pinned report and refuses sign-off after it changes.
+For your own screen recording, [timeline mode](docs/perception.md) selects
+before/after frames for localized changes and points to overlapping audio
+measurements. Perception builds timestamped evidence, not continuous video
+understanding;
+[optional local transcription](docs/perception-asr.md) needs an explicitly
+pinned recognizer and weights.
+
+## Optional project shortcuts
+
+The CLI works without installing anything into your client. To add a project
+skill, preview its paths and content from a trusted local project:
 
 ```sh
 agent-extensions doctor
 agent-extensions enable memory --agent codex --show-content --plan-digest
 ```
 
-[Choose the reader case for this project](docs/adapters.md#check-the-opencode-version-before-installing-skills)
-before applying, even for a Claude Code or Codex skill. On Windows, use
-`--no-opencode-readers` for a verified Codex- or Claude-only project, or
-`--opencode-major 2` for verified v2 readers. A PATH result or a clean preview
-cannot tell you whether another client will read it. With v1 or unknown
-OpenCode readers, use the CLI or manual read-only MCP instead.
+[Identify the project's skill readers](docs/adapters.md#check-the-opencode-version-before-installing-skills)
+before applying, even for a Codex or Claude Code skill. On Windows use
+`--no-opencode-readers` only for verified projects without OpenCode readers, or
+`--opencode-major 2` for verified v2 readers. With v1 or unknown OpenCode
+readers, use the CLI or manual read-only MCP instead. A Windows PATH status of
+`null` means unknown, not absent.
 
-Review the paths and templates. Choose `claude-code`, `codex` or `opencode`
-and [bind apply to the reviewed preview](docs/adapters.md#require-the-same-preview-before-writing).
-Preview all skills for one host with
-`agent-extensions init --agent opencode`, or removal with
-`agent-extensions uninstall --agent codex --extension memory`.
+Choose `claude-code`, `codex` or `opencode` and
+[bind apply to the reviewed preview](docs/adapters.md#require-the-same-preview-before-writing).
+Preview all skills with `agent-extensions init --agent opencode`, or preview
+removal with `agent-extensions uninstall --agent codex --extension memory`.
+Skills do not grant permissions or sign in. `agent-extensions connect --agent
+claude-code` prints a preview; [local MCP](docs/mcp.md) exposes read-only
+discovery, not a shell.
 
-Skills are instructions, not permissions. Installing them neither signs in
-to an agent nor enables MCP. `agent-extensions connect --agent claude-code`
-prints a configuration **preview**. The [local MCP server](docs/mcp.md)
-exposes read-only discovery, not a shell. It reports the same PATH status
-as the CLI.
+## State, evidence and contributing
 
-## What you can do
+- **Private by default.** State is plaintext, local and configurable with
+  `--state-dir PATH` before the command, then `AGENT_EXTENSIONS_STATE_DIR`,
+  falling back to `~/.agent-extensions`. Keep it out of version control, never
+  store credentials in it, and review exports before sharing.
+- **Recover deliberately.** A stopped process does not imply rollback or pause.
+  [Inspect the task and files before retrying](docs/runtime.md#what-ctrlc-interrupts).
+- **Check the evidence.** The [qualification matrix](docs/qualification.md)
+  separates installed CLI, native host, media fixtures and model evidence.
+  See [reproducible benchmarks](benchmarks/) and
+  [research comparisons](docs/research/comparison.md) for methods and limits.
 
-| Extension | Try it | Limit |
-| --- | --- | --- |
-| [Persistence](docs/runtime.md) | `runtime persist`, `checkpoint`, `pause`, `resume`, `run`, `worker` | Finite local worker for selected checks, not an always-on background service or model runner. |
-| [Memory](docs/memory.md) | `remember`, `recall`, `forget`, `handoff`, `handoff-brief` | Selected notes, JSON snapshots and [reviewed file attachments](docs/handoff-brief.md), not a live session transfer. |
-| [Collaboration](docs/runtime.md) | `runtime delegate`, `claim`, `submit`, `review` | Workers must participate. A label is not proof of identity. |
-| [Verification](docs/evidence.md) | `verify` a file digest, typed JSON value or array length against a manifest | Agreement with supplied criteria does not establish their correctness. |
-| [Observability](docs/evidence.md) | `usage`, `benchmark`, `detect` on supplied records; `detect-plan` for offline scenarios | A measured difference does not reveal why a model changed. |
-| [Interoperability](docs/adapters.md) | `capabilities`, `doctor`, `enable`, `repair`, `connect`, `inspect-skill` | Local inspection is not native host qualification. |
-| [Perception](docs/perception.md) | `perception inspect`, `watch`, `listen`, `compare` on local media | Requires FFmpeg and ffprobe. Timestamped samples and levels are not transcription or continuous video understanding. |
-
-Use `agent-extensions capabilities --extensions` for a [static JSON catalog](docs/agent-assisted-install.md#discover-extension-options-before-choosing-skills).
-Use `agent-extensions --help` for the full command list.
-Prefix queue actions with `agent-extensions runtime`. The slower, normal and
-faster profiles control dispatch timing and concurrency, not model reasoning
-or subscription limits.
-
-The [foreground worker](docs/runtime.md) can resume selected local checks without
-repeating accepted dispatches. The separate [Linux background checker](docs/background-checks.md)
-can continue a specifically approved finite file-check plan after terminal
-closure in the qualified setup. Neither starts automatically or invokes agents.
-Optional [local speech transcription](docs/perception-asr.md) requires your own
-explicitly pinned recognizer and weights. A [local compatibility check](docs/transcription-reproduction.md)
-matched a native tool on one speech clip; the recognizer can invent text on
-speech-free audio.
-
-### Check an artifact against its manifest
-
-Run these against the included synthetic fixtures from the checkout:
-
-```sh
-agent-extensions verify examples/evidence/manifest.json --root examples/evidence/output
-agent-extensions usage examples/evidence/codex.jsonl --format codex
-```
-
-Try changing a **copy** of the verified output. The first command should fail
-when pointed at that copy. For real work, keep the acceptance manifest outside
-the producing agent's writable output and pin its digest from a trusted source.
-
-### State and privacy
-
-A foreground interruption (Ctrl+C) during command dispatch exits with 130.
-If an output pipe closes, the CLI can exit with 1 before reporting a result.
-Neither exit code alone establishes rollback or pause. Check [which operations
-Ctrl+C affects](docs/runtime.md#what-ctrlc-interrupts), then inspect files and task
-status before retrying.
-
-State location, in order: `--state-dir PATH` before the command,
-`AGENT_EXTENSIONS_STATE_DIR`, then `~/.agent-extensions`. Use a private local
-directory outside version control. Explicit network-share and device paths are
-rejected. On Windows, use a trusted local directory without junctions; the
-path checks do not detect all types of mounted or mapped storage. Notes and
-task history are plaintext.
-Never put credentials in them. Review exports before sharing. Removing skills
-does not remove the package, handoff files or local state.
-
-## Development
-
-Run `python -I -m unittest discover -s tests -v` after installation. See
-[CI](.github/workflows/ci.yml) for target platforms. Configured jobs are not
-evidence of passing runs. See [benchmarks](benchmarks/) for reproducible
-experiments and [source comparisons](docs/research/comparison.md) for design
-trade-offs.
-
-The [qualification matrix](docs/qualification.md) separates native-client,
-operating-system, real-media and model evidence.
-
-[MIT license](LICENSE)
-
-[Architecture](docs/architecture.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+[Architecture](docs/architecture.md) · [Engineering handoff](docs/engineering-handoff.md) · [Contributing](CONTRIBUTING.md) ·
+[Security](SECURITY.md) · [CI](.github/workflows/ci.yml) · [MIT License](LICENSE)
