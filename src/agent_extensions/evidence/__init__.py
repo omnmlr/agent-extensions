@@ -117,8 +117,10 @@ def register(subparsers):
     history.add_argument("--history", required=True, type=_path_argument)
     history.add_argument("--baseline", help="Stored baseline run name; requires --candidate")
     history.add_argument("--candidate", help="Stored candidate run name; requires --baseline")
+    history.add_argument("--for-run", metavar="ID",
+                         help="Find comparable older baselines for this run and explain blockers")
     history.set_defaults(handler=lambda args: _native_cli(
-        benchmark_history, args.history, args.baseline, args.candidate
+        benchmark_history, args.history, args.baseline, args.candidate, for_run=args.for_run
     ))
 
     compare = subparsers.add_parser("detect", help="Compare strictly matched task outcomes")
