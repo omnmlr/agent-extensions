@@ -1,9 +1,17 @@
 # Working on Agent Extensions
 
-Agent Extensions is a local Python CLI and optional stdio MCP integration for
-Claude Code, Codex and OpenCode. Start with [the architecture](docs/architecture.md)
-and [contribution checks](CONTRIBUTING.md). The CLI implements capabilities;
-skills explain their use and do not grant permissions.
+For a user's **Persistence** or **Perception** request, follow the
+[agent-assisted starting workflow](docs/agent-assisted-install.md#ask-for-the-outcome)
+for their actual client. Use the reviewed installed CLI before changing
+host configuration. Only hand data to a model or launch another session
+with separate authorization; static discovery is not execution support.
+
+Agent Extensions is a local Python CLI with optional project skills and
+stdio MCP. The common CLI can be used by approved agent environments;
+the current installer handles Claude Code, Codex and OpenCode, not Antigravity
+settings. Start with [the architecture](docs/architecture.md) and
+[contribution checks](CONTRIBUTING.md). Skills explain capabilities and
+do not grant permissions.
 
 - Work in a reviewed checkout. Before adding a host integration, separate
   file discovery, actual tool connection, model use and permission approval.

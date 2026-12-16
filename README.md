@@ -210,10 +210,14 @@ before applying, even for a Codex or Claude Code skill. On Windows use
 readers, use the CLI or manual read-only MCP instead. A Windows PATH status of
 `null` means unknown, not absent.
 
-Choose `claude-code`, `codex` or `opencode` and
+Choose an installed host and
 [bind apply to the reviewed preview](docs/adapters.md#require-the-same-preview-before-writing).
-Preview all skills with `agent-extensions init --agent opencode`, or preview
-removal with `agent-extensions uninstall --agent codex --extension memory`.
+For verified OpenCode v2 readers, start with
+`agent-extensions setup-plan perception --agent opencode --readers v2 --format text`.
+With v1 or unknown readers, use the direct CLI. Antigravity can use the
+same [agent-assisted CLI-first route](docs/agent-assisted-install.md#choose-the-route-for-your-client);
+the installer does not yet manage its native skills or client settings.
+Default MCP exposes capability discovery, not flagship execution.
 Skills do not grant permissions or sign in. `agent-extensions connect --agent
 claude-code` prints a preview; [local MCP](docs/mcp.md) exposes read-only
 discovery, not a shell.

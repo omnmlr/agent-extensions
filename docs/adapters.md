@@ -206,9 +206,10 @@ agent-extensions uninstall --agent codex --extension memory
   with the package qualify for managed updates. A uniform CRLF checkout of an
   exact LF template is accepted in both cases; edited or mixed-ending files
   are not. Upgrade writes the current template, and rollback restores the
-  original bytes. The initial version contains no trusted historical hashes.
-  Earlier development snapshots require removal using the matching old build
-  or a manual backup and review before reinstalling. No repository marker can
+  original bytes. The pristine preceding Persistence and Perception
+  templates are recognized at their exact existing installer paths. Other
+  unrecognized snapshots require removal using the matching old build or
+  a manual backup and review before reinstalling. No repository marker can
   authorize a rewrite.
 - `uninstall` removes managed project files only. Re-run the removal
   preview with `--apply` once reviewed; it does not reinstall a skill. Omit `--extension` for
@@ -439,6 +440,24 @@ listener. System-wide host policies can still apply; prefer a disposable
 machine with outbound networking disabled and loopback available. This
 check is not a network sandbox. Other OSes return a skip (exit 77).
 
+## Flagship routes by client
+
+Use the [same two starting requests](agent-assisted-install.md#ask-for-the-outcome)
+across clients. The common engine is the installed CLI and its local
+evidence. Native goal scheduling, media interpretation and shell lifetime
+come from the current client; they do not travel with a checkout.
+
+| Client | Useful now | Qualification boundary |
+| --- | --- | --- |
+| Claude Code terminal, Desktop, web/cloud | Use the installed flagship skill when discovered, or CLI from the session. In an eligible approved client, [native goals](https://code.claude.com/docs/en/goal) can continue a task while Agent Extensions verifies the artifact and preserves a handoff. | Repo validated project skill files and an explicitly registered disposable local MCP connection, not interactive skill invocation or live execution. Goal evaluation can consume usage; a time clause is not a hard cap. [Cloud sessions](https://code.claude.com/docs/en/claude-code-on-the-web) and [Desktop scheduling](https://code.claude.com/docs/en/desktop-scheduled-tasks) have different lifetimes. Do not disable hooks or change account permissions. |
+| Google Antigravity App, IDE, CLI and Remote Agents | Start with the shared CLI and a natural request. [Native goals](https://antigravity.google/docs/commands/goal/) or [approved automations](https://antigravity.google/docs/commands/automation/) can handle execution; use the toolkit for local evidence and checkpoints. | Google documents [workspace skills](https://antigravity.google/docs/skills/) and committed skills in [Remote Agents](https://antigravity.google/docs/remote-agents/), but this toolkit has not verified discovery or native launch. No repurposed Codex installer, headless auto-approval, or SDK credential fallback. A new remote environment needs its own available inputs/state and prerequisites. |
+| OpenCode v2 CLI or IDE terminal, Desktop/web paired with server | Existing reviewed native skill preview or CLI. Hand only the approved review pack frames to a vision-capable current model; use the [reviewed handoff](handoff-brief.md) to continue in an existing client. | [Web, CLI and Desktop can share a server](https://opencode.ai/docs/cli/web/); files and processes belong to its host. Repo verified isolated v2.5.1 discovery and scripted handoff, not live reasoning, native toolkit launch, or Console support. The [IDE extension documentation](https://opencode.ai/docs/ide/) currently describes v1; use verified local v2 CLI rather than inferring v2 extension support. |
+| Codex CLI, Desktop and Cloud | Local CLI and reviewed optional skill. On an eligible Linux host there is an explicit bounded toolkit-native foreground path. [Codex Cloud](https://learn.chatgpt.com/docs/cloud) can run public repository/local CLI workflows if its dependencies and data are available. | A cloud coding session is not proof a nested native launch is eligible. Managed profiles are refused by this toolkit's current gate. Use native attachments or approved exact reviewed PNG only where authorized; Windows installer results do not qualify Linux-native execution. |
+
+Default MCP provides discovery; installing or discovering it does not run
+Persistence or Perception. Choose the local engine when uncertain and
+report which part the current agent actually performed.
+
 ## Try one cross-agent review without linking accounts
 
 This manual workflow coordinates the local queue without launching clients.
@@ -480,7 +499,7 @@ The [offline walkthrough](../examples/review_screenshot.md) validates the
 coordination and review gates, not model use or the provider-backed part
 of this walkthrough.
 
-## Why there is no automatic provider invocation
+## Why installation never starts a provider
 
 [Claude Code print mode](https://code.claude.com/docs/en/cli-reference),
 [Codex exec](https://developers.openai.com/codex/noninteractive/) and
