@@ -28,7 +28,7 @@ class BriefTests(unittest.TestCase):
         memory.export_handoff(
             self.source, objective="Repair the replay queue\nCheck the current revision",
             constraints=["Retain transaction ordering"], completed=["Settled protocol"],
-            remaining=["Make duplicate runs idempotent", "Not chosen for client"],
+            remaining=["Make duplicate runs idempotent", "Not chosen for client", "Déjà vu in the runner"],
             files=["src/queue.py"], evidence=["Offline test left an inspectable receipt"],
             record_ids=[note["id"]],
         )
@@ -255,7 +255,24 @@ class BriefTests(unittest.TestCase):
             self.assertFalse(got.stdout and got.stderr)
             return json.loads(got.stdout or got.stderr)
 
+        suggestions = invoke("suggest", str(self.source), "--project", "demo",
+                             "--recipient", "opencode", "--query", "duplicate runs", "--limit", "1")
+        self.assertEqual(suggestions["suggested"], ["remaining:1"])
+        self.assertEqual(suggestions["match_count"], 2)
+        self.assertNotIn("Make duplicate", json.dumps(suggestions))
+        self.assertNotIn("brief_sha256", suggestions)
+        self.assertFalse(list(self.scratch.iterdir()))
+        empty = invoke("suggest", str(self.source), "--project", "demo", "--recipient", "opencode",
+                       "--query", "internal-label")
+        self.assertEqual(empty["suggested"], [])
+        for spelling in ("Déjà", "De\u0301ja\u0300"):
+            matched = invoke("suggest", str(self.source), "--project", "demo",
+                             "--recipient", "opencode", "--query", spelling)
+            self.assertEqual(matched["suggested"], ["remaining:3"])
+        invoke("suggest", str(self.source), "--project", "demo", "--recipient", "opencode",
+               "--query", "!!!", expect=2)
         draft = invoke("plan", *selected)
+        self.assertEqual(suggestions["source_sha256"], draft["source_sha256"])
         selected.extend(["--source-sha256", draft["source_sha256"]])
         (self.root / ".git").touch()  # No marker content needed, even in a detached fixture.
         denied = invoke("prepare", *selected, "--work-dir", str(self.scratch),
