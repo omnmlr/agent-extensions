@@ -17,7 +17,7 @@ agent-extensions verify examples/evidence/manifest.json --root examples/evidence
 
 Write the acceptance manifest **before** generation. Keep it outside the agent's writable output directory. In a gate, supply `--pin` with the expected lower-case SHA-256 of the **manifest bytes** from a trusted source. An unpinned check only establishes agreement with the provided manifest. Even a pinned digest cannot prove authorship or that an agent really ran a test.
 
-- [Manifest example](../examples/evidence/manifest.json): `ae.verify.v1`, 1–64 unique IDs. Each check has one flat `file` plus `sha256` for exact bytes, one JSON assertion, or both. A JSON assertion is `at` with exactly one of `equals` (scalar) or `array_length` (number of array elements). Paths use arrays of object keys or zero-based list indices; `[]` selects the root. No expressions. Scalars are type-strict: 1, 1.0, true and "1" differ.
+- [Manifest example](../examples/evidence/manifest.json): `ae.verify.v1`, 1–64 unique IDs. Each check has one flat `file` plus `sha256` for exact bytes, one JSON assertion, or both. A JSON assertion is `at` with exactly one of `equals` (scalar), `array_length` (number of array elements), or `number_range` (inclusive numeric bounds). Paths use arrays of object keys or zero-based list indices; `[]` selects the root. No expressions. Scalar equality is type-strict: 1, 1.0, true and "1" differ.
 - Mismatched bytes, malformed target JSON, absent fields and wrong values fail. Missing, oversized, unsafe or inaccessible artifacts are unknown. A definite failure takes precedence over an unknown in the same manifest. Each file is read once per verification. No file contents are returned.
 - Use a dedicated, stable, local directory of **non-sensitive** exports. Regular files only; artifact names start with an ASCII letter or digit and contain only those, dots, hyphens and underscores. No traversal, hidden paths, artifact links, FIFOs or device names. On systems without directory-relative opens, do not let another process change the tree during verification. The manifest and checks must be trusted, not generated commands from a model. The 1 MiB manifest has an 8 MiB per-file, 1 MiB JSON and 32 MiB total artifact read limit.
 - On Windows, file identity and comparable metadata are checked before reading, then both change snapshots are taken from the same open file descriptor. Cross-API `st_ctime_ns` is not a stable equality check ([CPython #157671](https://github.com/python/cpython/issues/157671)). These checks detect observable changes; they are not filesystem locking.
@@ -108,6 +108,50 @@ checks for each required value and for any nested arrays. This is not a full
 schema validator. The same predicate is available as a single `benchmark`
 criterion, not a list of criteria. The v1 document envelopes are unchanged;
 older readers reject the new operator instead of skipping it.
+
+### Gate a measured result against an acceptance budget
+
+A completion statement cannot override a failed measurement. Capture results
+from a trusted process outside the producer's control, and keep the acceptance
+manifest and expected digest outside the producer's write scope. For example,
+save this as `acceptance.json`:
+
+```json
+{"schema":"ae.verify.v1","checks":[
+  {"id":"state","file":"metrics.json","at":["claimed_complete"],"equals":true},
+  {"id":"failure-budget","file":"metrics.json","at":["metrics","failure_rate"],
+   "number_range":{"min":0,"max":0.05}}
+]}
+```
+
+Run this demonstration from a fresh directory, with the package installed.
+The two reports below are synthetic fixtures, not independent measurements:
+
+```sh
+mkdir artifacts
+pin=$(python -c 'from hashlib import sha256; from pathlib import Path; print(sha256(Path("acceptance.json").read_bytes()).hexdigest())')
+
+printf '%s\n' '{"claimed_complete":true,"metrics":{"failure_rate":0.08}}' > artifacts/metrics.json
+agent-extensions verify acceptance.json --root artifacts --pin "$pin"
+# Exit 1; failure-budget: number_above_max
+
+printf '%s\n' '{"claimed_complete":true,"metrics":{"failure_rate":0.05}}' > artifacts/metrics.json
+agent-extensions verify acceptance.json --root artifacts --pin "$pin"
+# Exit 0; both criteria matched under the original pin
+```
+
+`number_range` accepts one or both of `min` and `max`; bounds are inclusive,
+and the minimum cannot be greater than the maximum. Integer and decimal JSON
+numbers are compared exactly, regardless of representation, without treating
+booleans, strings or objects as numbers. A value of the wrong type fails with
+`not_number`. Reports return check IDs and reason codes without echoing values
+or lookup paths. The same predicate is available to the captured-output
+benchmark grader. Older readers that do not know the operator reject it.
+
+A matching numeric assertion proves only that the selected artifact contains a
+value in range. It does not prove that the measurement itself is valid or that
+an agent performed an independent test. Missing evidence does not pass, and
+this command does not run candidate code.
 
 ### Reproduce the acceptance study
 
