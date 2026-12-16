@@ -43,3 +43,34 @@ Main `38d06703919efcf6e659da0ede543d7ba60fe6de` includes the bounded handoff sho
 [PR #42](https://github.com/omnmlr/agent-extensions/pull/42) is now on main at `f3d9afc206a9ff8d5ced0b5a2524ac881549fefe`. The final tree `e16bb7d1b59b4f540236c43d31e6ceb7b77ff92c` matches the independently qualified integration exactly: 394 installed Linux tests, 22 required actual-media fixtures, 12 required ASR fixture-process tests, no skips, repeatable wheels. The [hosted PR run](https://github.com/omnmlr/agent-extensions/actions/runs/49705574444) also passed. This adds actual opt-in process orchestration and verified recovery with a synthetic native executable, not proof of a live model session, quota recovery, provider performance or autonomous background work.
 
 The [benchmark](https://github.com/omnmlr/agent-extensions/pull/44) is now based on main and will need exact-tree checks again. It was independently tested with controlled native-shaped subprocesses; comparisons are scoped to the small task suite and reviewed settings. Do not equate declared model labels or observed timings with verified provider attribution.
+
+## Current workstream snapshot: after PR #61 fresh-shell setup
+
+Use this section for current capability status. The earlier sections preserve
+baseline evidence; their in-progress labels describe the state when written.
+
+Main `1f10ecb6308713d03bdda76f6e1c2d5bca22677a`
+(tree `fc684f4efbe17196dcaa259fa2fd62dd4bc46f60`) includes bounded
+recovery (#54), profile receipts (#51), structured foreground acceptance (#56),
+explicit job dispatch (#60), aligned clips and measured cues (#53/#62), and
+fresh-shell setup (#61). [Nine hosted checks](https://github.com/omnmlr/agent-extensions/actions/runs/49720232996)
+passed, as did 476 strict installed-wheel tests (26 real media and 12 fixture
+recognizer subprocess cases). The sole local skip requires an unmanaged
+launcher. Hosted Windows verified the copied setup command on 3.11 and 3.15.
+These checks do not qualify a live provider.
+
+| Extension | Integrated | Next acceptance evidence |
+| --- | --- | --- |
+| Persistence | Bounded foreground turns and exact saved-session resume (#42); finite reviewed Linux background runs (#45); uncertain admissions fail closed (#54), with separately counted pacing and reported usage (#51). | Run an eligible real coding pilot with pause, repair and restart controls. Fixture spacing is not a measure of model speed, quality or cost. |
+| Perception | Localized timeline (#40), selected-region replay (#43), indexed contact sheet (#52) and explicitly aligned clips and measured cue candidates (#53/#62). | The separately reviewed parcel example (#55) goes from visible defect to source and a reproducible repair using synthetic app replay. |
+| Memory | Bounded handoff shortlist (#39); local decision revision plus explicit history (#50). | Carry the approved current context into another compatible session without silently sending private or superseded notes. |
+| Collaboration | Opt-in Codex dispatch to a scoped linked worktree, separate review (#47), and one-command selected claims (#60). Same-user reads are not isolated by a worktree. | Qualify a real receiving worker under authorized conditions; integrate other provider adapters only behind proven controls. |
+| Verification | Independent numeric predicates (#41), pinned native output gates (#42), and structured native corrective criteria (#56); independently reproduced SQL fixture correction (#64). | Reproduce exact-session correction with an eligible native client, separately review the generated artifact, and leave detached Manifest qualification pending. |
+| Observability | Opt-in benchmark execution and local history (#44); fixed SQL, config and API task families (#48). | Repeat with known policy and model revision on an eligible host. Bundled suites remain descriptive; no live benchmark or provider cost is claimed. |
+| Interoperability | Read-only agent-assisted installation planning (#49) and installed interpreter commands that work in fresh shells (#61). | OpenCode session and permission evidence is synthetic and unmerged; Claude Code native execution is not qualified. Neither requires default provider invocation to install the toolkit. |
+
+Live qualification still needs an authorized, isolated Linux environment with an
+eligible supported native client, or a qualified local stack with pre-staged,
+verified runtime and model. A managed policy refusal is not a provider outage.
+Do not alter host protections or search for unrelated credentials. Continue
+with declared fixture evidence until the required access exists.
