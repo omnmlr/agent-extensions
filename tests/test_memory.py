@@ -92,6 +92,88 @@ class MemoryTests(unittest.TestCase):
                 self.a.remember("Do not save this fixture.")
         self.assertEqual(self.a.path.read_bytes(), before)
 
+    def test_conflicting_decision_does_not_migrate_old_store(self):
+        first = self.a.remember("Use direct delivery.", "decision", ["queue"])["id"]
+        self.a.remember("Use a durable queue.", "decision", ["queue"])
+        before = self.a.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "active decision already"):
+            self.a.revise_decision(first, "Use a durable queue.")
+        self.assertEqual(self.a.path.read_bytes(), before)
+        with closing(sqlite3.connect(self.a.path)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='decision_revisions'"
+            ).fetchone())
+        self.assertEqual(len(self.a.recall()["records"]), 2)
+
+    def test_one_concurrent_revision_wins_and_archived_note_does_not_revive(self):
+        first = self.a.remember("Use direct delivery.", "decision", ["queue"])["id"]
+
+        def revise(text):
+            try:
+                return self.a.revise_decision(first, text)
+            except ValueError as exc:
+                self.assertIn("current local decision ID", str(exc))
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            chosen = [r for r in workers.map(revise, ("Use a durable queue.", "Keep retry state.")) if r]
+        self.assertEqual(len(chosen), 1)
+        active = chosen[0]["id"]
+        self.assertEqual([row["id"] for row in self.a.recall()["records"]], [active])
+        self.assertEqual([row["current"] for row in self.a.decision_history(first)["records"]], [True, False])
+        with self.assertRaisesRegex(ValueError, "exact decision is archived"):
+            self.a.remember("Use direct delivery.", "decision", ["queue"])
+        self.assertEqual(self.a.forget(active), {"deleted": True})
+        self.assertEqual(self.a.recall()["records"], [])
+        history, = self.a.decision_history(first)["records"]
+        self.assertFalse(history["current"])
+        self.assertEqual(self.a.forget_decision_history(first), {"deleted_count": 1})
+        with closing(sqlite3.connect(self.a.path)) as db:
+            self.assertEqual(db.execute("SELECT * FROM decision_revisions").fetchall(), [])
+            self.assertEqual(db.execute("SELECT * FROM notes").fetchall(), [])
+
+    def test_explicit_revert_creates_new_version_and_exact_deletion_leaves_no_reference(self):
+        original = "Use direct delivery."
+        first = self.a.remember(original, "decision", ["queue"])["id"]
+        second = self.a.revise_decision(first, "Use a durable queue.")["id"]
+        third = self.a.revise_decision(second, original)
+        self.assertEqual(third["revision"], 3)
+        self.assertNotEqual(third["id"], first)
+        self.assertEqual(self.a.remember(original, "decision", ["queue"]),
+                         {"id": third["id"], "created": False})
+        self.assertTrue(self.a.forget(second)["deleted"])
+        self.assertFalse(self.a.decision_history(second)["records"])
+        history = self.a.decision_history(third["id"], max_chars=8, limit=1)
+        self.assertEqual(history["next_offset"], 1)
+        self.assertEqual(history["records"][0]["revision"], 3)
+        self.assertEqual(history["records"][0]["text"], original[:8])
+        self.assertTrue(history["records"][0]["truncated"])
+        self.assertEqual([r["revision"] for r in self.a.decision_history(first, offset=1)["records"]], [1])
+        with closing(sqlite3.connect(self.a.path)) as db:
+            self.assertIsNone(db.execute(
+                "SELECT note_id FROM decision_revisions WHERE note_id=?", (second,),
+            ).fetchone())
+        self.assertEqual(self.a.forget_decision_history(first), {"deleted_count": 2})
+
+    def test_nondecision_missing_foreign_and_credential_inputs_do_not_create_revision_state(self):
+        missing = "a" * 16
+        self.assertEqual(self.a.decision_history(missing)["records"], [])
+        with self.assertRaises(ValueError):
+            self.a.revise_decision(missing, "A new decision")
+        self.assertFalse(self.a.path.exists())
+        ordinary = self.a.remember("An ordinary note")["id"]
+        foreign = self.b.remember("A different project decision", "decision")["id"]
+        local = self.a.remember("A local decision", "decision")["id"]
+        for unavailable in (ordinary, foreign):
+            self.assertEqual(self.a.decision_history(unavailable)["records"], [])
+            with self.assertRaises(ValueError):
+                self.a.revise_decision(unavailable, "Another decision")
+        with self.assertRaisesRegex(ValueError, "Possible credential"):
+            self.a.revise_decision(local, "token: abcxyznotforsharing")
+        with closing(sqlite3.connect(self.a.path)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
+
     def test_typed_retrieval_lexical_rank_exact_tags_no_wildcards(self):
         exact = self.a.remember("Queue replay", "decision", ["db", "worker"])
         partial = self.a.remember("Check queue replay before publish", tags=["db2"])

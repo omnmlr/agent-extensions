@@ -3,11 +3,12 @@
 import io
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -35,6 +36,68 @@ class MemoryCliTests(unittest.TestCase):
             return json.loads(run.stdout)
         self.assertNotIn("Traceback", run.stderr)
         return run.stderr + run.stdout
+
+    def test_cli_revises_v1_decision_preserves_local_history_and_respects_deletion(self):
+        first = self.cli("remember", "Deliver directly", "--project", "dev", "--kind", "decision",
+                         "--tag", "routing")["id"]
+        self.cli("remember", "Keep the test fixture", "--project", "dev")
+        database = self.state_dir / "memory" / "notes.sqlite3"
+        # This is the exact v1 schema with the earlier development app-id value.
+        with closing(sqlite3.connect(database)) as db, db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
+            db.execute("PRAGMA application_id=0")
+        before = database.read_bytes()
+        single = self.cli("decision-history", first, "--project", "dev")["records"]
+        self.assertEqual([(x["revision"], x["current"]) for x in single], [(1, True)])
+        self.assertEqual(before, database.read_bytes())
+
+        revised = self.cli("revise-decision", first, "--project", "dev", "--stdin",
+                           stdin="Deliver through a durable queue\n")
+        current = revised["id"]
+        self.assertEqual((revised["superseded_id"], revised["revision"]), (first, 2))
+        self.assertNotEqual(first, current)
+        rows = self.cli("recall", "--project", "dev", "--kind", "decision")["records"]
+        self.assertEqual([(x["id"], x["tags"]) for x in rows], [(current, ["routing"])])
+        self.assertFalse(self.cli("recall", "Deliver directly", "--project", "dev")["records"])
+        self.assertFalse(self.cli("recall", "--id", first, "--project", "dev")["records"])
+        self.assertFalse(self.cli("decision-history", current, "--project", "elsewhere")["records"])
+        stale = self.cli("revise-decision", first, "Incorrect second change", "--project", "dev",
+                         expect_success=False)
+        self.assertNotIn("Incorrect second change", stale)
+        history = self.cli("decision-history", first, "--project", "dev")["records"]
+        self.assertEqual([(x["id"], x["revision"], x["current"]) for x in history],
+                         [(current, 2, True), (first, 1, False)])
+
+        self.cli("handoff", "export", "stale.json", "--record", first, "--objective", "Current work",
+                 "--project", "dev", expect_success=False)
+        self.assertFalse((self.cwd / "stale.json").exists())
+        self.cli("handoff", "export", "current.json", "--record", current, "--objective", "Current work",
+                 "--project", "dev")
+        data = (self.cwd / "current.json").read_text()
+        self.assertIn("Deliver through a durable queue", data)
+        self.assertNotIn("Deliver directly", data)
+        self.assertNotIn(first, data)
+        digest = self.cli("handoff", "preview", "current.json")["sha256"]
+        self.cli("handoff", "import", "current.json", "--confirm-digest", digest, "--project", "dev")
+        imported, = self.cli("recall", "--kind", "decision", "--handoff", digest, "--project", "dev")["records"]
+        self.assertEqual(imported["origin"], "imported")
+        self.cli("revise-decision", imported["id"], "No inherited trust", "--project", "dev",
+                 expect_success=False)
+
+        self.assertTrue(self.cli("forget", current, "--project", "dev")["deleted"])
+        self.assertFalse(self.cli("recall", "--kind", "decision", "--project", "dev")["records"])
+        self.assertFalse(self.cli("decision-history", current, "--project", "dev")["records"])
+        archived, = self.cli("decision-history", first, "--project", "dev")["records"]
+        self.assertEqual((archived["id"], archived["current"]), (first, False))
+        self.assertEqual(self.cli("forget", "--decision-history", first, "--project", "dev"),
+                         {"deleted_count": 1})
+        self.assertFalse(self.cli("decision-history", first, "--project", "dev")["records"])
+        self.assertTrue((self.cwd / "current.json").exists())
+        with closing(sqlite3.connect(database)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT * FROM decision_revisions").fetchall(), [])
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+            self.assertEqual(db.execute("SELECT count(*) FROM notes WHERE source='local'").fetchone()[0], 1)
 
     def test_portable_context_and_delete(self):
         first = self.cli("remember", "--project", "dev", "--kind", "decision", "--tag", "db",
