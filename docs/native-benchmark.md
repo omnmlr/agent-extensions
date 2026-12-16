@@ -74,6 +74,21 @@ deltas only, without a significance verdict. Previously stored reports remain
 readable and trial records are not rewritten. An observed difference does not
 establish that a provider changed a model.
 
+## Preview before using your allowance
+
+```sh
+agent-extensions benchmark-run --preview --plan lightweight
+agent-extensions benchmark-run --preview --plan sql --repetitions 3 --turn-seconds 60
+```
+
+Preview lists the exact bundled tasks and fresh sessions per family, with the
+per-turn limit and the total scheduled turn time if every session runs up to
+its limit. Setup and cleanup can make wall time longer; early stopping can
+make it shorter. The number is not a token or billing cap. This command can
+run on any supported CLI platform and does not launch Git or Codex, check
+credentials or model identity, or create history. Use a separate
+`benchmark-run --allow-native` command to execute on an eligible host.
+
 ## Task-family plans
 
 Use `--plan lightweight` for three fresh sessions (one task per family,
