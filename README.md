@@ -146,9 +146,10 @@ receives only what you select in the reviewed draft.
 
 With FFmpeg and ffprobe, the [two-role screenshot review](examples/review_screenshot.md) pairs media
 evidence with a separately pinned report and refuses sign-off after it changes.
-When a recording has no useful timestamp, build a [resumable navigation
-shortlist](docs/perception.md#build-and-resume-a-navigation-shortlist) first.
-It preserves the measured, pending and failed windows. If you already have
+Start with [one short review window](docs/agent-assisted-install.md#first-look-at-an-approved-recording).
+For a long recording without a useful timestamp, build a [resumable navigation
+shortlist](docs/perception.md#build-and-resume-a-navigation-shortlist) once
+you have an end boundary. It preserves the measured, pending and failed windows. If you already have
 a reviewed SRT, [caption-guided review](docs/perception.md#choose-visual-review-windows-using-existing-captions)
 can locate short windows by phrase and an explicit offset.
 Once you have a candidate,

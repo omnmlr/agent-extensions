@@ -41,6 +41,26 @@ background execution, or a media upload. [Client routes and their current
 limits](adapters.md#flagship-routes-by-client) distinguish installation,
 host-native continuation, and toolkit native orchestration.
 
+### First look at an approved recording
+
+If the CLI is already set up, inspect the recording and start with one
+short visual review window rather than indexing the whole file. For a
+clip beginning at zero with no known event time:
+
+```sh
+"$AE_PY" -I -m agent_extensions perception inspect recording.mp4
+"$AE_PY" -I -m agent_extensions perception watch recording.mp4 \
+  --start 0 --seconds 12 --frames 12 --timeline --review-pack --output NEW_PRIVATE_REVIEW
+```
+
+Inspect the selected frames and their actual times in the review pack.
+The source can end before the requested window, and saved samples are
+not continuous coverage. Choose a tighter window to refine a bracket.
+Zero reported candidates is not a verdict that nothing happened. For a longer clip that needs broad coverage,
+use the [resumable navigation shortlist](perception.md#build-and-resume-a-navigation-shortlist)
+once you know an appropriate end time. If duration is unavailable, use
+known times or work with short windows rather than guessing the clip end.
+
 ## Choose the route for your client
 
 - **Claude Code:** Preview `persistence` or `perception` for
