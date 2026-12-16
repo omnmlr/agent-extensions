@@ -89,7 +89,7 @@ def register(subparsers):
         args.plan, args.root, args.run, args.recorded_at, args.pin
     ))
 
-    native = subparsers.add_parser("benchmark-run", help="Run opt-in native Codex SQL coding trials")
+    native = subparsers.add_parser("benchmark-run", help="Run opt-in native Codex developer trials")
     native.add_argument("--git-exec", type=_path_argument, help="Absolute path to a trusted Git executable")
     native.add_argument("--codex-exec", type=_path_argument, help="Absolute path to a trusted official Codex CLI")
     native.add_argument("--profile-sha256", help="Reviewed effective native profile digest; required for matching")
@@ -99,8 +99,10 @@ def register(subparsers):
     native.add_argument("--model-version", required=True, help="Known revision, or unknown if not exposed")
     native.add_argument("--reasoning", required=True,
                         choices=("minimal", "low", "medium", "high", "xhigh"))
-    native.add_argument("--repetitions", type=int, default=1, help="1–3 fresh sessions per task")
-    native.add_argument("--turn-seconds", type=int, default=30, help="5–120 seconds per session")
+    native.add_argument("--plan", choices=("sql", "lightweight", "standard"), default="sql",
+                        help="Bundled task plan (default: original SQL suite)")
+    native.add_argument("--repetitions", type=int, help="SQL plan only: 1–3 fresh sessions per task")
+    native.add_argument("--turn-seconds", type=int, help="SQL plan only: 5–120 seconds per session")
     native.add_argument("--allow-native", action="store_true",
                         help="Authorize native CLI use of signed-in provider allowance")
     native.set_defaults(handler=lambda args: _native_cli(
@@ -108,6 +110,7 @@ def register(subparsers):
         args.history, args.run, args.model, args.model_version, args.reasoning,
         args.repetitions, args.turn_seconds, allow_native=args.allow_native,
         executable=args.codex_exec, git_exec=args.git_exec, profile_sha256=args.profile_sha256,
+        plan_name=args.plan,
     ))
 
     history = subparsers.add_parser("benchmark-history", help="List or compare local native benchmark records")

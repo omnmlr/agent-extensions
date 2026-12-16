@@ -259,3 +259,125 @@ print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 100, "ou
             self.assertEqual(r["counts"], {"unknown": 6})
             self.assertEqual(len(r["trials"]), 1)
             self.assertEqual(r["exit_code"], 2)
+
+
+class PlanTests(unittest.TestCase):
+    def test_plans_pin_order_families_rules_and_limits(self):
+        from dataclasses import replace
+        from agent_extensions.evidence import _benchmark_plans as plans
+        quick, standard = plans.PLANS["lightweight"], plans.PLANS["standard"]
+        self.assertEqual((quick.repetitions, quick.turn_seconds, len(quick.tasks)), (1, 30, 3))
+        self.assertEqual((standard.repetitions, standard.turn_seconds, len(standard.tasks)), (2, 60, 6))
+        self.assertEqual({t.family for t in quick.tasks}, {"sql", "configuration", "contract"})
+        self.assertEqual(len({plan.identity for plan in plans.PLANS.values()}), 3)
+        self.assertNotEqual(quick.identity, replace(quick, tasks=quick.tasks[::-1]).identity)
+        changed = (replace(quick.tasks[0], rule="new-rule"), *quick.tasks[1:])
+        self.assertNotEqual(quick.identity, replace(quick, tasks=changed).identity)
+        self.assertNotEqual(quick.identity, replace(quick, turn_seconds=31).identity)
+
+    def test_structured_contract_preserves_boolean_types_and_does_not_execute(self):
+        from agent_extensions.evidence import _benchmark_plans as plans
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            case = next(t for t in plans.PLANS["standard"].tasks if t.name == "lease-fence")
+            answer = json.loads(case.target)
+            (path / "answer.json").write_text(json.dumps(answer), encoding="utf-8")
+            self.assertEqual(case.grade(path), ("pass", "matches_reviewed_contract"))
+            answer["accepted"][0] = 0  # Python considers False == 0; JSON contract does not.
+            (path / "answer.json").write_text(json.dumps(answer), encoding="utf-8")
+            self.assertEqual(case.grade(path), ("fail", "contract_mismatch"))
+            (path / "answer.json").write_text("raise SystemExit(0)", encoding="utf-8")
+            self.assertEqual(case.grade(path), ("fail", "missing_or_invalid_answer"))
+
+    def test_named_plan_rejects_selective_limits_before_state_or_launch(self):
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp) / "history"
+            args = ["benchmark-run", "--allow-native", "--history", str(target), "--run", "new",
+                    "--model", "model-a", "--model-version", "version-a", "--reasoning", "low",
+                    "--plan", "standard", "--repetitions", "1"]
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                self.assertEqual(main(args), 2)
+            self.assertIn("fixed limits", json.loads(stdout.getvalue())["error"])
+            self.assertFalse(target.exists())
+
+
+@unittest.skipUnless(sys.platform == "linux" and shutil.which("git") and
+                     importlib.util.find_spec("agent_extensions.runtime._native_turn"),
+                     "requires Linux, Git and the native Codex adapter")
+class FamilyProcessTests(unittest.TestCase):
+    def test_real_fixture_launches_show_descriptive_family_deltas_and_plan_mismatch(self):
+        from agent_extensions.evidence import _benchmark_plans as plans
+        from agent_extensions.runtime._native_turn import run_turn
+
+        with TemporaryDirectory() as tmp:
+            history = Path(tmp) / "history"
+            fake = Path(tmp) / "codex-fixture"
+            rows = {}
+            for plan in [plans.PLANS["lightweight"], plans.PLANS["standard"]]:
+                rows.update({t.prompt: (t.family, t.input_name, t.input_text,
+                                        json.dumps({"query": t.target}) if t.family == "sql" else t.target)
+                             for t in plan.tasks})
+            fake.write_text(f"""#!{sys.executable}
+import json
+import sys
+from pathlib import Path
+assert sys.argv[-1] == "-" and "resume" not in sys.argv
+family, name, contents, answer = {rows!r}[sys.stdin.read()]
+assert Path(name).read_text() == contents
+assert "--ignore-user-config" in sys.argv
+bad_family = Path("fixture-mode").read_text()
+if family == bad_family:
+    answer = "{{}}"
+Path("answer.json").write_text(answer)
+print(json.dumps({{"type": "thread.started", "thread_id": "01234567-0123-0123-0123-0123456789ab"}}))
+print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 100, "output_tokens": 7}}}}))
+""", encoding="utf-8")
+            fake.chmod(0o700)
+            def invoke(tag, plan, hour, bad_family=""):
+                def fixture_turn(**kw):
+                    (kw["cwd"] / "fixture-mode").write_text(bad_family, encoding="utf-8")
+                    return run_turn(**{**kw, "executable": fake})
+                clock = SimpleNamespace(now=lambda _: SimpleNamespace(
+                    strftime=lambda __: f"2040-01-01T{hour:02d}:00:00Z"))
+                argv = ["benchmark-run", "--allow-native", "--git-exec",
+                        str(Path(shutil.which("git")).resolve()), "--history", str(history), "--run", tag,
+                        "--model", "fixture-model", "--model-version", "fixture-1", "--reasoning", "low",
+                        "--plan", plan, "--profile-sha256", "a" * 64]
+                stdout = StringIO()
+                with patch("agent_extensions.evidence.run_benchmark", partial(run_benchmark, turn=fixture_turn)), \
+                        patch("agent_extensions.evidence.native_benchmark.datetime", clock), \
+                        patch("agent_extensions.runtime._native_turn._SYSTEM_CODEX_ROOT",
+                              Path(tmp) / "fixture-system-config"), \
+                        patch.dict(os.environ, {"CODEX_HOME": str(Path(tmp) / "fixture-home")}), \
+                        redirect_stdout(stdout):
+                    status = main(argv)
+                output = json.loads(stdout.getvalue())
+                self.assertEqual(status, 1 if bad_family else 0, output)
+                self.assertEqual(output["report"]["kind"], "fixture")
+                return output
+
+            baseline = invoke("baseline", "lightweight", 0)
+            candidate = invoke("candidate", "lightweight", 1, "configuration")
+            standard = invoke("standard", "standard", 2)
+            self.assertEqual(baseline["counts"], {"pass": 3})
+            self.assertEqual(candidate["counts"], {"pass": 2, "fail": 1})
+            self.assertEqual(len(standard["trials"]), 12)
+            self.assertEqual(standard["counts"], {"pass": 12})
+            self.assertNotIn("comparison", standard)
+            compare_result = candidate["comparison"]
+            self.assertEqual(compare_result["baseline_run"], "baseline")
+            self.assertEqual(compare_result["verdict"], "matched_descriptive")
+            self.assertEqual(compare_result["families"]["configuration"]["pass_count_delta"], -1)
+            self.assertEqual(compare_result["families"]["contract"]["pass_count_delta"], 0)
+            self.assertNotIn("p_two_sided", compare_result)
+
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                self.assertEqual(main(["detect", baseline["report_path"], candidate["report_path"]]), 0)
+            self.assertEqual(json.loads(stdout.getvalue())["verdict"], "matched_descriptive")
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                self.assertEqual(main(["benchmark-history", "--history", str(history),
+                                       "--baseline", "baseline", "--candidate", "standard"]), 2)
+            self.assertIn("suite_sha256", json.loads(stdout.getvalue())["mismatches"])
