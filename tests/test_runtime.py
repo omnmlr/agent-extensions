@@ -51,6 +51,34 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT value FROM local_probe").fetchone()[0], 17)
         self.assertEqual(sorted(p.name for p in self.root.iterdir()), [self.state.name, path.name])
 
+    def test_readonly_runtime_setup_reports_safe_cli_outcome(self):
+        from agent_extensions.__main__ import main
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        fresh = self.root / "unavailable"
+        output = StringIO()
+        with patch.object(_store, "_directory", side_effect=PermissionError("private diagnostic path")), \
+                redirect_stdout(output):
+            code = main(["--state-dir", str(fresh), "runtime", "persist", "Repair fixture"])
+        self.assertEqual(code, 2)
+        view = json.loads(output.getvalue())
+        self.assertEqual(view["status"], "state_read_only")
+        self.assertIn("authorized writable local state", view["error"])
+        self.assertNotIn("private diagnostic path", output.getvalue())
+        self.assertFalse(fresh.exists())
+
+    def test_sqlite_readonly_write_is_distinguished_from_lock_or_missing_storage(self):
+        refused = sqlite3.OperationalError("private sqlite diagnostic")
+        refused.sqlite_errorcode = sqlite3.SQLITE_READONLY
+        with patch.object(sqlite3, "connect", side_effect=refused):
+            with self.assertRaisesRegex(_store.RuntimeStateReadOnly, "not writable"):
+                with transaction(self.r._path):
+                    self.fail("unexpected writable transaction")
+            with self.assertRaisesRegex(RuntimeProblem, "storage unavailable"):
+                with transaction(self.r._path, write=False):
+                    self.fail("unexpected readable transaction")
+
     def test_project_isolation_with_a_shared_state_directory(self):
         other = self.root / "second"
         other.mkdir()

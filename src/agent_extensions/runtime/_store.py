@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import sqlite3
@@ -53,6 +54,14 @@ _SCHEMA_V1 = (
 
 class RuntimeProblem(ValueError):
     """The requested operation is invalid in the current queue state."""
+
+
+class RuntimeStateReadOnly(RuntimeProblem):
+    """An explicit local write restriction, not a reason to choose another path silently."""
+
+    def __init__(self):
+        super().__init__("Runtime state is not writable in this environment. "
+                         "Use an authorized writable local state directory.")
 
 
 class LostLease(RuntimeProblem):
@@ -135,15 +144,20 @@ def _store_path(state_dir: Path, project: Path, *, create: bool) -> Path:
 
 def initialize(state_dir: Path, project: Path) -> Path:
     """Require a trusted local parent; never chmod or repair another user's files."""
-    path = _store_path(state_dir, project, create=True)
     try:
-        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-    except FileExistsError:
-        pass
-    _private(path.lstat(), folder=False)
-    with transaction(path) as db:
-        _initialize_schema(db, project)
-    return path
+        path = _store_path(state_dir, project, create=True)
+        try:
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except FileExistsError:
+            pass
+        _private(path.lstat(), folder=False)
+        with transaction(path) as db:
+            _initialize_schema(db, project)
+        return path
+    except OSError as exc:
+        if isinstance(exc, PermissionError) or exc.errno == errno.EROFS:
+            raise RuntimeStateReadOnly() from None
+        raise
 
 
 @contextmanager
@@ -265,6 +279,8 @@ def transaction(path: Path, *, write: bool = True, readonly: bool = False):
         if type(code) is int and (code & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             elapsed = failure_elapsed if failure_elapsed is not None else monotonic_ns() - started
             raise StorageContention(phase, code, elapsed, rolled_back) from exc
+        if write and type(code) is int and (code & 0xff) in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_PERM):
+            raise RuntimeStateReadOnly() from None
         raise RuntimeProblem("runtime storage unavailable; check locks and disk space") from exc
 
 
