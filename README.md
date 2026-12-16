@@ -3,12 +3,13 @@
 **Give your agents new powers.**
 
 An open-source toolkit bringing Astra 6.3-inspired persistent execution and
-audiovisual perception to the AI agents you already use.
+audiovisual perception to the AI agents you already use. Agent Extensions is independent and is not an
+official OpenAI or other agent-provider product.
 
 Let your agent keep working. Let it see and hear beyond text.
-Stay with the agent you love.
+Built for the agent you already use.
 
-**Free · Open source · Local-first**
+**Public beta · Free · Open source · MIT · Local-first**
 
 [Get started](#get-started) · [Supported agents](#supported-agents) · [Documentation](#documentation-and-contributing)
 
@@ -29,9 +30,9 @@ Stay with the agent you love.
 </tr>
 </table>
 
-> **Pre-release:** Agent Extensions is in development. The flagship workflows
-> below combine tested local tools with existing host capabilities. Live continuation
-> and model interpretation are not yet independently qualified. See the [current client matrix](docs/adapters.md#flagship-routes-by-client).
+> **Public beta:** Available to try from source. Automated checks passed on Linux,
+> macOS and Windows; live agent integrations are still being validated by the
+> community. Behavior varies by client. [Compatibility](docs/adapters.md#flagship-routes-by-client) · [Report a problem](https://github.com/omnmlr/agent-extensions/issues/new)
 
 ## Get started
 
@@ -47,7 +48,8 @@ Stay with the agent you love.
 
 Your agent can choose the available workflow in its environment, review the
 installation and request any necessary approvals. Start with the shared CLI
-or use the optional project skills on compatible clients.
+or use the optional project skills on compatible clients. The beta is installed
+from a reviewed source checkout; it is not published to a package registry.
 
 [Agent-assisted installation →](docs/agent-assisted-install.md)
 
@@ -118,8 +120,8 @@ or token generation speed, and neither guarantees higher quality or lower usage.
 
 > /slower Take your time, review each change and verify the result.
 
-These are natural-language command shorthands for the intended workflow, not
-universally registered slash commands. You can ask for the same actions in
+These are natural-language command shorthands, not universally registered
+slash commands. You can ask for the same actions in
 ordinary language; your agent uses the available skills and runtime controls.
 
 In Claude Code and Antigravity, use the host’s own goal mode for continued
@@ -194,5 +196,10 @@ The toolkit stores state locally by default and needs no Agent Extensions
 account, hosted service or remote telemetry. Use approved client access for
 any remote execution or media transfer.
 
-[Contributions](CONTRIBUTING.md) are welcome. Start with a focused use case or
-a reproducible issue. [MIT license](LICENSE).
+**Help shape the beta.** Try an extension in your preferred agent and share
+what worked or what didn't in [GitHub Issues](https://github.com/omnmlr/agent-extensions/issues).
+Include your client and version, operating system, requested workflow and a
+minimal reproduction with sensitive data removed. For vulnerabilities, use
+our [private reporting guidance](SECURITY.md).
+
+[Contributions](CONTRIBUTING.md) are welcome. [MIT license](LICENSE).
