@@ -115,3 +115,24 @@ No significance or general regression claim is made for these public,
 related cases. Previous SQL reports remain readable, but a changed harness
 hash blocks cross-version matches. A small observed difference is a prompt
 to investigate, not evidence of provider intent or a representative model score.
+
+Before spending allowance on a historical repeat, preview the intended run
+against a named baseline:
+
+```sh
+agent-extensions benchmark-run --preview --history ./local-evals \
+  --baseline baseline --run later --plan lightweight --model YOUR_MODEL_ID \
+  --model-version PINNED_REVISION --reasoning low --profile-sha256 REVIEWED_DIGEST
+```
+
+Use the same plan and limits as the baseline. Historical preview requires
+Linux, like execution; the basic workload preview remains portable. It reads
+the saved report without writing state or starting Git or Codex. It reports
+known blockers (for example, different plan limits, changed local environment
+fingerprint, incomplete baseline, or an unpinned revision). A result of
+`no_checked_mismatch` is not a promise of comparability: executable identity,
+effective native policy, provider revision and eventual trial coverage are
+not tested. After reviewing the preview, use a separate invocation without
+`--baseline` or `--preview`, and explicitly supply `--allow-native` and the
+trusted executables if you intend to use provider allowance. Earlier releases
+may have different harness fingerprints and require a fresh baseline.

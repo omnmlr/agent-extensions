@@ -9,7 +9,7 @@ from ._benchmark_plans import PLANS
 from ._input import InputError, require
 from .benchmark import benchmark
 from .detection import detect
-from .native_benchmark import benchmark_history, run_benchmark
+from .native_benchmark import benchmark_history, benchmark_preflight, run_benchmark
 from .planning import plan_detection
 from .usage import FORMATS, usage
 from .verification import verify
@@ -92,7 +92,23 @@ def _preview_benchmark(plan_name, repetitions, turn_seconds):
 
 def _run_native_benchmark_cli(args):
     if args.preview:
-        return _native_cli(_preview_benchmark, args.plan, args.repetitions, args.turn_seconds)
+        result = _native_cli(_preview_benchmark, args.plan, args.repetitions, args.turn_seconds)
+        if args.baseline is None or result["exit_code"] != 0:
+            return result
+        if None in (args.history, args.run, args.model, args.model_version, args.reasoning):
+            return {"error": "baseline preview requires --history, --run, --model, --model-version and --reasoning",
+                    "exit_code": 2}
+        preflight = _native_cli(
+            benchmark_preflight, args.history, args.baseline, args.run, args.model, args.model_version,
+            args.reasoning, args.repetitions, args.turn_seconds, profile_sha256=args.profile_sha256,
+            plan_name=args.plan,
+        )
+        if "error" in preflight:
+            return preflight
+        return {**result, "historical_preflight": preflight,
+                "exit_code": 2 if preflight["blocked_by"] else 0}
+    if args.baseline is not None:
+        return {"error": "--baseline requires --preview", "exit_code": 2}
     # argparse permits run-only arguments to be omitted for the offline preview.
     # Native execution must still require every explicit identity and destination.
     missing = [flag for flag, value in (
@@ -146,7 +162,8 @@ def register(subparsers):
     native.add_argument("--git-exec", type=_path_argument, help="Absolute path to a trusted Git executable")
     native.add_argument("--codex-exec", type=_path_argument, help="Absolute path to a trusted official Codex CLI")
     native.add_argument("--profile-sha256", help="Reviewed effective native profile digest; required for matching")
-    native.add_argument("--history", type=_path_argument, help="Private local results directory (execution only)")
+    native.add_argument("--history", type=_path_argument, help="Private local results directory")
+    native.add_argument("--baseline", help="Inspect comparability with a stored run during preview")
     native.add_argument("--run", help="New lowercase run name (required for execution)")
     native.add_argument("--model", help="Codex model to request explicitly (required for execution)")
     native.add_argument("--model-version", help="Known revision or unknown (required for execution)")

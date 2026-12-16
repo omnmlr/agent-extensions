@@ -552,3 +552,78 @@ print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 100, "ou
                 self.assertEqual(main(["benchmark-history", "--history", str(history),
                                        "--baseline", "baseline", "--candidate", "standard"]), 2)
             self.assertIn("suite_sha256", json.loads(stdout.getvalue())["mismatches"])
+
+
+class HistoricalPreviewHostTests(unittest.TestCase):
+    def test_unsupported_host_refuses_without_history_or_host_probe(self):
+        import agent_extensions.evidence.native_benchmark as native
+
+        # Do not patch sys.platform globally; unrelated argparse/platform code
+        # must still see the actual runner and its supported filesystem.
+        stdout = StringIO()
+        with patch.object(native, "sys", SimpleNamespace(platform="win32")), \
+                patch.object(native, "_root", side_effect=AssertionError), \
+                patch.object(native, "_new_report", side_effect=AssertionError), \
+                patch("subprocess.Popen", side_effect=AssertionError), redirect_stdout(stdout):
+            self.assertEqual(main(["benchmark-run", "--preview", "--history", "not-read",
+                                   "--baseline", "baseline", "--run", "later", "--model", "model-a",
+                                   "--model-version", "revision-a", "--reasoning", "low"]), 2)
+        refusal = json.loads(stdout.getvalue())
+        self.assertIn("historical benchmark preflight is Linux-only", refusal["error"])
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "native benchmark execution is Linux-only")
+class HistoricalPreviewTests(unittest.TestCase):
+    def test_proposed_configuration_checks_saved_report_without_execution(self):
+        from agent_extensions.evidence import native_benchmark as native
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            baseline = root / "baseline"
+            baseline.mkdir(mode=0o700)
+            profile = "a" * 64
+            plan = native.plans.PLANS["lightweight"]
+            report = native._new_report(root, "baseline", "model-a", "revision-a", "low", plan,
+                                        1, 30, profile, "measurement", "1" * 64)
+            report["recorded_at"] = "2000-01-01T00:00:00Z"
+            for case in report["cases"]:
+                case["trials"][0] = {"status": "pass", "elapsed_ms": 100}
+            record = baseline / "report.json"
+            record.write_text(json.dumps(report), encoding="utf-8")
+            original = record.read_bytes()
+            args = ["benchmark-run", "--preview", "--history", str(root), "--baseline", "baseline",
+                    "--run", "next", "--model", "model-a", "--model-version", "revision-a",
+                    "--reasoning", "low", "--plan", "lightweight", "--profile-sha256", profile]
+
+            def check(argv, expected=None):
+                stdout = StringIO()
+                with patch("agent_extensions.evidence.run_benchmark", side_effect=AssertionError), \
+                        patch("subprocess.Popen", side_effect=AssertionError), redirect_stdout(stdout):
+                    self.assertEqual(main(argv), 0 if expected is None else 2, stdout.getvalue())
+                result = json.loads(stdout.getvalue())["historical_preflight"]
+                self.assertIn("tools_sha256", result["not_checked"])
+                self.assertNotIn("tools_sha256", result["blocked_by"])
+                if expected is None:
+                    self.assertEqual(result["status"], "no_checked_mismatch")
+                    self.assertEqual(result["blocked_by"], [])
+                else:
+                    self.assertEqual(result["status"], "blocked")
+                    self.assertIn(expected, result["blocked_by"])
+                self.assertFalse((root / "next").exists())
+
+            check(args)
+            check(args[:-2], "missing_profile_sha256")
+            check(args[:-1] + ["b" * 64], "environment_sha256")
+            for flag, value, expected in (
+                ("--model-version", "unknown", "unpinned_model_version"),
+                ("--plan", "standard", "suite_sha256"),
+                ("--reasoning", "high", "reasoning"),
+                ("--run", "baseline", "run_destination_exists"),
+            ):
+                changed = list(args)
+                changed[changed.index(flag) + 1] = value
+                check(changed, expected)
+            self.assertEqual(record.read_bytes(), original)
+            report["cases"][0]["trials"][0] = {"status": "unknown", "elapsed_ms": None}
+            record.write_text(json.dumps(report), encoding="utf-8")
+            check(args, "baseline_incomplete_trials")
