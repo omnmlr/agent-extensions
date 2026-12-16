@@ -96,7 +96,9 @@ known times or work with short windows rather than guessing the clip end.
   Use `setup-plan persistence --agent antigravity --format text` for the
   direct installed-interpreter route. Do not select Codex just to place files
   in a shared skill folder. This plan does not manage Antigravity's native
-  skills or change its config.
+  skills or change its config. If you want the native entry points, preview
+  the [local Antigravity skill bundle](../plugins/antigravity/README.md)
+  separately before approving any profile installation.
 - **OpenCode:** For verified v2 readers, preview a specific flagship with
   `setup-plan perception --agent opencode --readers v2 --format text`.
   Use `@ae-perception` or `@ae-persistence` if discovered. With v1 or unknown
