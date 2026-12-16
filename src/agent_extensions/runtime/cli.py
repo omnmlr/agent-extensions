@@ -34,6 +34,20 @@ def _handle(args):
 
 def _dispatch(args):
     action = args.runtime_action
+    if action == "handoff":
+        from . import _handoff
+        from ..memory._handoff import StagingCleanupError
+        try:
+            return _handoff.export(
+                args.state_dir, args.task_id, args.file, checkpoint=args.include_checkpoint,
+                job_ids=args.include_job, revision=args.revision,
+            )
+        except StagingCleanupError as exc:
+            return exc.result()
+        except RuntimeProblem:
+            raise
+        except ValueError as exc:
+            raise RuntimeProblem(str(exc)) from exc
     runtime = Runtime(args.state_dir)
     if action == "persist":
         return runtime.persist(args.objective, profile=args.profile)
@@ -134,6 +148,12 @@ def register(subparsers):
     status = command("status", "show task details or page through tasks")
     status.add_argument("--before", metavar="TASK", help="list older tasks after next_before")
     status.add_argument("--verify-files", action="store_true", help="re-read accepted file digests")
+    handoff = command("handoff", "export the objective and selected local task context", allow_abbrev=False)
+    handoff.add_argument("file", metavar="NEW_JSON", help="new plaintext file in private storage")
+    handoff.add_argument("--include-checkpoint", action="store_true", help="include the latest task-level note")
+    handoff.add_argument("--include-job", action="append", type=int, default=[], metavar="ID",
+                         help="include one assignment label and recorded state; repeat to select only needed jobs")
+    handoff.add_argument("--revision", help="explicit short or full Git object ID, not auto-read")
     command("recheck", "requeue an accepted file job and all dependent work", job=True)
     evidence = command("agent-evidence", "compare bounded redacted native turn evidence")
     evidence.add_argument("--against", metavar="TASK", help="second task in the same project")

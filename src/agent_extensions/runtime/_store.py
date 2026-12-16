@@ -90,10 +90,12 @@ def local_path(value):
     return Path(value)
 
 
-def _directory(path, *, parents=False):
+def _directory(path, *, parents=False, create=True):
     try:
         info = path.lstat()
     except FileNotFoundError:
+        if not create:
+            raise
         path.mkdir(parents=parents, mode=0o700, exist_ok=True)
         info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or is_link(info):
@@ -114,8 +116,7 @@ def _private(info, *, folder: bool) -> None:
         raise RuntimeProblem("runtime storage must be private, owned and not a link")
 
 
-def initialize(state_dir: Path, project: Path) -> Path:
-    """Require a trusted local parent; never chmod or repair another user's files."""
+def _store_path(state_dir: Path, project: Path, *, create: bool) -> Path:
     raw = local_path(state_dir)
     try:
         state_dir = raw.expanduser()
@@ -123,13 +124,18 @@ def initialize(state_dir: Path, project: Path) -> Path:
         raise RuntimeProblem("cannot expand the state directory's home") from exc
     if state_dir != raw:
         local_path(state_dir)
-    info = _directory(state_dir, parents=True)
+    info = _directory(state_dir, parents=True, create=create)
     if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o022):
         raise RuntimeProblem("use a trusted, local state directory")
     directory = state_dir.resolve() / "runtime"
-    _private(_directory(directory), folder=True)
+    _private(_directory(directory, create=create), folder=True)
     key = hashlib.sha256(os.fsencode(os.path.normcase(project))).hexdigest()
-    path = directory / f"{key}.sqlite3"
+    return directory / f"{key}.sqlite3"
+
+
+def initialize(state_dir: Path, project: Path) -> Path:
+    """Require a trusted local parent; never chmod or repair another user's files."""
+    path = _store_path(state_dir, project, create=True)
     try:
         os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     except FileExistsError:
@@ -138,6 +144,21 @@ def initialize(state_dir: Path, project: Path) -> Path:
     with transaction(path) as db:
         _initialize_schema(db, project)
     return path
+
+
+@contextmanager
+def read_project(state_dir: Path, project: Path):
+    """Open an existing project database without creating or migrating it."""
+    try:
+        path = _store_path(state_dir, project, create=False)
+        _private(path.lstat(), folder=False)
+    except FileNotFoundError as exc:
+        raise RuntimeProblem("unknown task in this project") from exc
+    with transaction(path, write=False, readonly=True) as db:
+        if (db.execute("PRAGMA user_version").fetchone()[0] not in (2, 3, 4, 5)
+                or db.execute("PRAGMA application_id").fetchone()[0] != _APP_ID):
+            raise RuntimeProblem("unsupported runtime database version; update the toolkit")
+        yield db
 
 
 def _initialize_schema(db, project, *, native_background=True):
@@ -205,8 +226,10 @@ def _initialize_schema(db, project, *, native_background=True):
 
 
 @contextmanager
-def transaction(path: Path, *, write: bool = True):
+def transaction(path: Path, *, write: bool = True, readonly: bool = False):
     """One connection per operation; no replay of a failed transaction."""
+    if readonly and write:
+        raise ValueError("read-only database cannot begin a write transaction")
     phase, started = "open", monotonic_ns()
     failure_elapsed = None
     rolled_back = False
@@ -214,7 +237,8 @@ def transaction(path: Path, *, write: bool = True):
         kwargs = {"timeout": 5.0, "isolation_level": None}
         if hasattr(sqlite3, "LEGACY_TRANSACTION_CONTROL"):
             kwargs["autocommit"] = sqlite3.LEGACY_TRANSACTION_CONTROL
-        with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, **kwargs)) as db:
+        mode = "ro" if readonly else "rw"
+        with closing(sqlite3.connect(path.as_uri() + f"?mode={mode}", uri=True, **kwargs)) as db:
             phase, started = "configure", monotonic_ns()
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys = ON")
