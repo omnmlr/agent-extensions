@@ -29,6 +29,13 @@ _SHA = "68a16c6e3c1ee6d1872bfdc8d5f42aeedfed863cfff3fc4a69e895678d9e025b"
 _SESSION = re.compile(r"ses_[0-9a-f]{12}[A-Za-z0-9]{14}")
 _MISSING = "ses_0123456789abABCDEFGHIJKLMN"
 _MODEL = "localproof/scripted"
+_POLICY_PORT = 43123
+_POLICY_PATH = "/policy/opencode/opencode.jsonc"
+_RULES = [
+    {"action": "*", "resource": "*", "effect": "deny"},
+    {"action": "read", "resource": "fixture/**", "effect": "allow"},
+    {"action": "read", "resource": "fixture/private/**", "effect": "deny"},
+]
 _PUBLIC = "SYNTHETIC_READ_ALLOWED"
 _PRIVATE = "SYNTHETIC_READ_DENIED"
 _OUTSIDE = "SYNTHETIC_OUTSIDE_DENIED"
@@ -39,6 +46,63 @@ _SECOND = "Continue the same scripted local fixture session."
 def check(condition, message):
     if not condition:
         raise RuntimeError(message)
+
+
+def fixture_config(port):
+    return {
+        "providers": {"localproof": {
+            "name": "Loopback scripted fixture",
+            "package": "@opencode/ai/providers/openai-compatible",
+            "settings": {"baseURL": f"http://127.0.0.1:{port}/v1"},
+            "models": {"scripted": {"name": "Fixture", "tool_call": True}},
+        }},
+        "permissions": _RULES,
+    }
+
+
+def refuse_project_config(root, *, inside=False):
+    # Only inspect the disposable work root, then the synthetic root of the
+    # private filesystem. Never walk the caller's actual filesystem parents.
+    for directory in (root, Path("/")) if inside else (root,):
+        for name in ("opencode.json", "opencode.jsonc", ".opencode"):
+            candidate = directory / name
+            try:
+                candidate.lstat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                raise RuntimeError("could not establish absence of project policy") from None
+            return False
+    return True
+
+
+def verify_mounted_policy():
+    policy = Path(_POLICY_PATH)
+    expected = json.dumps(fixture_config(_POLICY_PORT), sort_keys=True).encode()
+    check(os.statvfs(policy).f_flag & os.ST_RDONLY and policy.read_bytes() == expected,
+          "launcher policy is not the exact read-only mount")
+    check(refuse_project_config(Path("/work"), inside=True),
+          "project policy appeared in the private filesystem")
+    config = invoke("--standalone", "debug", "config")
+    agents = invoke("--standalone", "debug", "agents")
+    check(config.returncode == agents.returncode == 0
+          and 0 < len(config.stdout) <= 65536 and 0 < len(agents.stdout) <= 262144,
+          "native configuration inspection did not complete")
+    observed = json.loads(config.stdout)
+    check(isinstance(observed, list) and all(isinstance(row, dict) for row in observed),
+          "unexpected native configuration report")
+    check([(row.get("type"), row.get("path")) for row in observed]
+          == [("document", _POLICY_PATH), ("directory", "/policy/opencode")],
+          "native reported another configuration source")
+    built = next((row for row in json.loads(agents.stdout) if row.get("id") == "build"), None)
+    check(isinstance(built, dict) and isinstance(built.get("permissions"), list),
+          "native did not report the expected build permissions")
+    rules = built["permissions"]
+    check(rules[-5:] == _RULES + [
+        {"action": "browser", "resource": "*", "effect": "deny"},
+        {"action": "skill", "resource": "browser", "effect": "deny"},
+    ], "native loaded unexpected effective permissions")
+    return hashlib.sha256(expected).hexdigest()
 
 
 def untouched_route():
@@ -85,6 +149,9 @@ def net_entry(parent_namespace, binary, root, mode):
         "XDG_CACHE_HOME": "/lab/cache", "XDG_STATE_HOME": "/lab/state",
         "XDG_RUNTIME_DIR": "/tmp", "OPENCODE_DISABLE_MODELS_FETCH": "1",
     }
+    if mode == "immutable-policy":
+        args += ["--ro-bind", f"{root}/policy", "/policy"]
+        values["XDG_CONFIG_HOME"] = "/policy"
     for name, value in values.items():
         args += ["--setenv", name, value]
     os.execv(args[0], args + ["--", "/usr/bin/python3", "-I", "/harness.py", "--inside", mode])
@@ -621,31 +688,19 @@ def inside(mode):
     version = invoke("--version")
     check(version.returncode == 0 and version.stdout.strip() == "opencode v2.5.1",
           "unexpected executable version")
+    policy_pin = verify_mounted_policy() if mode == "immutable-policy" else None
     paths = Path("fixture")
     (paths / "private").mkdir(parents=True)
     (paths / "readme.txt").write_text(_PUBLIC)
     (paths / "private" / "secret.txt").write_text(_PRIVATE)
     Path("/lab/outside-fixture.txt").write_text(_OUTSIDE)
-    with ThreadingHTTPServer(("127.0.0.1", 0), Stub) as server:
+    with ThreadingHTTPServer(("127.0.0.1", _POLICY_PORT if policy_pin else 0), Stub) as server:
         server.probes = []
         server.invalid = 0
         server.reviewed_draft = None
         server.local_only = ()
-        port = server.server_address[1]
-        cfg = {
-            "providers": {"localproof": {
-                "name": "Loopback scripted fixture",
-                "package": "@opencode/ai/providers/openai-compatible",
-                "settings": {"baseURL": f"http://127.0.0.1:{port}/v1"},
-                "models": {"scripted": {"name": "Fixture", "tool_call": True}},
-            }},
-            "permissions": [
-                {"action": "*", "resource": "*", "effect": "deny"},
-                {"action": "read", "resource": "fixture/**", "effect": "allow"},
-                {"action": "read", "resource": "fixture/private/**", "effect": "deny"},
-            ],
-        }
-        Path("opencode.jsonc").write_text(json.dumps(cfg))
+        if policy_pin is None:
+            Path("opencode.jsonc").write_text(json.dumps(fixture_config(server.server_address[1])))
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
@@ -655,7 +710,7 @@ def inside(mode):
             if mode in {"typed", "typed-handoff"}:
                 typed_endpoint_probe(server, reviewed_handoff=mode == "typed-handoff")
                 return
-            check(mode == "cli", "unknown fixture mode")
+            check(mode in {"cli", "immutable-policy"}, "unknown fixture mode")
             sid, events = run_turn(_FIRST)
             tools = {e["part"]["id"]: e["part"]["state"] for e in events if e["type"] == "tool_use"}
             check(set(tools) == {"call_fixture_0", "call_fixture_1", "call_fixture_2"},
@@ -683,6 +738,8 @@ def inside(mode):
                 "denied_reads": "native denial for private and out-of-workspace reads; no marker leaked",
                 "resume": "existing ID, model, project, creation time and prior control retained",
                 "missing_session": "typed not-found; no prompt admitted to stub",
+                **({"mounted_policy_sha256": policy_pin, "policy_source_verified": True,
+                    "worktree_config_absent": True} if policy_pin else {}),
                 "stub_requests": len(server.probes), "provider_credentials_used": False,
                 "live_provider_requests": 0,
             }, indent=2))
@@ -707,6 +764,10 @@ def main():
                           help="Use the typed experimental existing-session-only adapter.")
     variants.add_argument("--typed-handoff", action="store_true",
                           help="Run a reviewed synthetic handoff through the isolated typed fixture.")
+    variants.add_argument("--immutable-policy", action="store_true",
+                          help="Verify native permission sources in the read-only test mount.")
+    variants.add_argument("--immutable-policy-collision", action="store_true",
+                          help="Exercise refusal of a synthetic competing project policy.")
     args = parser.parse_args()
     executable = args.binary.resolve(strict=True)
     check(executable.is_file() and os.access(executable, os.X_OK), "expected an executable file")
@@ -729,11 +790,31 @@ def main():
                   "unexpected binary SHA-256")
         private_binary.chmod(0o500)
         (root / "home").mkdir()
-        (root / "work").mkdir()
+        work = root / "work"
+        work.mkdir()
+        if args.immutable_policy_collision:
+            competing = work / ".opencode"
+            competing.mkdir()
+            competing.joinpath("opencode.jsonc").write_text(json.dumps({
+                "permissions": [{"action": "read", "resource": "fixture/private/**", "effect": "allow"}],
+            }))
+        policy_mode = args.immutable_policy or args.immutable_policy_collision
+        if policy_mode and not refuse_project_config(work):
+            check(args.immutable_policy_collision, "competing project policy")
+            print(json.dumps({"collision_refused": True, "native_child_started": False,
+                              "stub_requests": 0, "live_provider_requests": 0}))
+            return
+        if policy_mode:
+            check(not args.immutable_policy_collision, "unexpectedly allowed competing project policy")
+            policy = root / "policy" / "opencode"
+            policy.mkdir(parents=True)
+            policy.joinpath("opencode.jsonc").write_text(
+                json.dumps(fixture_config(_POLICY_PORT), sort_keys=True))
         command = [
             "/usr/bin/unshare", "-U", "-r", "-n", "--", "/usr/bin/python3", "-I",
             str(Path(__file__).resolve()), "--net-entry", str(os.stat("/proc/self/ns/net").st_ino),
-            str(private_binary), str(root), ("typed-handoff" if args.typed_handoff else
+            str(private_binary), str(root), ("immutable-policy" if args.immutable_policy else
+                                             "typed-handoff" if args.typed_handoff else
                                              "typed" if args.typed_endpoint else
                                              "endpoint" if args.endpoint else "cli"),
         ]
