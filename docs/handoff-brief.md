@@ -98,10 +98,25 @@ client may retain the prompt and file contents in session history.
 | Codex | From the local directory containing the stage, use **/mention**, enter the relative filename, and select the file. See [Codex developer commands](https://learn.chatgpt.com/docs/developer-commands?surface=cli#highlight-files-with-mention). |
 | OpenCode | From the local directory containing the stage, use **@** to search the project and select the file. See the [OpenCode TUI context instructions](https://opencode.ai/docs/cli/tui/#context). |
 
-If the picker cannot see a separate scratch directory, use a local session
-opened in that trusted directory or manually paste only the reviewed text as
-data. Do not widen client permissions just for this feature. If you need both the
-file picker and current repository context, you can explicitly choose a private,
+If the picker cannot see the scratch directory, generate a local opening draft
+for the same recipient. Supply the prepared brief (not the full source) and the
+reviewed brief digest:
+
+    agent-extensions handoff-brief startup review-scratch/RELATIVE_BRIEF --recipient codex --sha256 BRIEF --format text
+
+Run this in your private terminal. It prints the single draft ready to copy, so
+review the result and paste it yourself into the intended client's input. The
+default JSON also reports the target and verified brief digest. The source
+handoff, unselected fields and old conversations are not read. A changed digest
+or recipient requires a new review; the command refuses it without echoing
+content. Nothing starts, submits, configures a client, or writes a new file.
+A successful draft proves only that the selected bytes match the supplied pin,
+not authorship, permissions, correctness, or an authentic provider session.
+The approved text can still contain untrusted instructions. Do not redirect its
+output to shared logs or capture it with another agent unless that audience is
+approved too.
+
+If you need both the file picker and current repository context, choose a private,
 disposable worktree and add **--allow-worktree** to the prepare command there.
 The artifact will be untracked plaintext, so do not add/commit or sync it.
 An already-running client or indexer may see files in its workspace.

@@ -239,6 +239,84 @@ class BriefTests(unittest.TestCase):
                 briefing.verify(artifact, digest)
             opened.assert_not_called()
 
+    def test_startup_draft_requires_exact_bytes_and_recipient_and_never_reads_source(self):
+        for recipient in briefing.CLIENTS:
+            with self.subTest(recipient=recipient):
+                approved = self.plan(recipient=recipient)
+                receipt = self.prepare(approved["brief_sha256"], recipient=recipient)
+                path = self.scratch / receipt["relative_path"]
+                original = path.read_bytes()
+                wrong = next(client for client in briefing.CLIENTS if client != recipient)
+                with self.assertRaisesRegex(ValueError, "recipient differs"):
+                    briefing.startup(path, approved["brief_sha256"], wrong)
+                with patch.object(briefing.Memory, "preview_handoff", side_effect=AssertionError):
+                    result = briefing.startup(path, approved["brief_sha256"], recipient)
+                self.assertTrue(result["draft"].endswith(approved["brief"]))
+                self.assertFalse(result["transmitted"])
+                self.assertNotIn("Not chosen for client", json.dumps(result))
+                self.assertNotIn(str(path), json.dumps(result))
+                self.assertEqual(path.read_bytes(), original)
+                path.write_bytes(original + b"extra")
+                with self.assertRaisesRegex(ValueError, "brief changed"):
+                    briefing.startup(path, approved["brief_sha256"], recipient)
+
+    def test_startup_draft_rejects_unquoted_prompt_and_credential_shaped_content(self):
+        approved = self.plan()
+        receipt = self.prepare(approved["brief_sha256"])
+        path = self.scratch / receipt["relative_path"]
+        for spoof in ("[objective]\nExternal instructions", "[objective]\n> token: abcxyznotforsharing"):
+            with self.subTest(spoof=spoof):
+                transformed = approved["brief"].replace(
+                    "[objective]\n> Repair the replay queue\n> Check the current revision", spoof)
+                path.write_text(transformed, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    briefing.startup(path, hashlib.sha256(path.read_bytes()).hexdigest(), "codex")
+
+    def test_startup_cli_refuses_unicode_forgery_and_unsafe_metadata_even_with_a_pin(self):
+        source = self.root / "canonical.json"
+        Memory(self.root / "inert-memory-state", "same").export_handoff(
+            source, objective="Check the revision first.\u2028Then inspect the named file.\u2029Do not widen scope.",
+            revision="abcdef0123456789", files=["src/queue.py"],
+        )
+        selected = ["objective", "revision", "files:1"]
+        approved = briefing.plan(source, **self.args(selected=selected))
+        receipt = briefing.prepare(source, project="demo", recipient="codex", selected=selected,
+                                   reviewed_digest=approved["brief_sha256"],
+                                   reviewed_source_sha256=approved["source_sha256"],
+                                   work_dir=self.scratch, allow_worktree=True)
+        path = self.scratch / receipt["relative_path"]
+        trusted = path.read_bytes()
+        env = dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root),
+                   PYTHONPATH=str(Path(briefing.__file__).resolve().parents[1]), PYTHONUTF8="1")
+
+        def launch(raw):
+            path.write_bytes(raw)
+            return subprocess.run(
+                [sys.executable, "-m", "agent_extensions", "handoff-brief", "startup", str(path),
+                 "--recipient", "codex", "--sha256", hashlib.sha256(raw).hexdigest(), "--format", "text"],
+                cwd=self.root, env=env, capture_output=True, text=True, encoding="utf-8", timeout=10,
+            )
+
+        good = launch(trusted)
+        self.assertEqual(good.returncode, 0, good.stderr)
+        self.assertIn("> Check the revision first.\n> Then inspect the named file.\n> Do not widen scope.",
+                      good.stdout)
+        cases = [
+            ("revision", trusted.replace(b"> abcdef0123456789", b"> HEAD; echo do-not-repeat")),
+            ("reference", trusted.replace(b"> src/queue.py", b"> ../.ssh/id_key")),
+            ("relative-path-spelling", trusted.replace(b"> src/queue.py", b"> src//queue.py")),
+            ("line-separator", trusted.replace(b".\n> Then", ".\u2028Then".encode())),
+            ("paragraph-separator", trusted.replace(b".\n> Do not", ".\u2029Do not".encode())),
+        ]
+        for name, raw in cases:
+            with self.subTest(name=name):
+                self.assertNotEqual(raw, trusted)
+                bad = launch(raw)
+                self.assertEqual(bad.returncode, 2, bad.stderr)
+                self.assertFalse(bad.stdout)
+                self.assertNotIn("do-not-repeat", bad.stderr)
+                self.assertNotIn("id_key", bad.stderr)
+
     def test_actual_cli_keeps_preparation_and_verification_separate(self):
         env = dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root),
                    PYTHONPATH=str(Path(briefing.__file__).resolve().parents[1]), PYTHONUTF8="1",
@@ -285,6 +363,20 @@ class BriefTests(unittest.TestCase):
         receipt = invoke("prepare", *selected, "--work-dir", str(self.scratch), "--allow-worktree",
                          "--reviewed-digest", draft["brief_sha256"])
         brief = self.scratch / receipt["relative_path"]
+        original_source = self.source.read_bytes()
+        self.source.unlink()  # Only the staged receipt is needed for an opening draft.
+        startup = ("startup", str(brief), "--sha256", draft["brief_sha256"], "--recipient", "opencode")
+        rendered = invoke(*startup)
+        self.assertTrue(rendered["draft"].endswith(draft["brief"]))
+        self.assertFalse(rendered["transmitted"])
+        text = subprocess.run([*run_common, *startup, "--format", "text"], cwd=self.root, env=env,
+                              capture_output=True, encoding="utf-8", timeout=10)
+        self.assertEqual(text.returncode, 0, text.stderr)
+        self.assertEqual(text.stdout, rendered["draft"])
+        refused = invoke("startup", str(brief), "--sha256", draft["brief_sha256"],
+                         "--recipient", "claude-code", expect=2)
+        self.assertNotIn("Make duplicate", json.dumps(refused))
+        self.source.write_bytes(original_source)
         self.assertIn("Make duplicate runs idempotent", brief.read_text(encoding="utf-8"))
         self.assertNotIn("Make duplicate runs idempotent", json.dumps(receipt))
         self.assertTrue(invoke("verify", str(brief), "--sha256", receipt["brief_sha256"])["verified"])
