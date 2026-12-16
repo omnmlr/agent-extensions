@@ -44,6 +44,39 @@ agent-extensions doctor
 agent-extensions enable memory --agent codex --show-content
 ```
 
+For agent-assisted setup, start with a single read-only plan instead:
+
+```sh
+agent-extensions setup-plan memory
+```
+
+The default JSON report suggests a sole detected host without assuming its
+version or login. If several hosts are present, or detection cannot identify
+one, select the host you actually use with `--agent`. Windows does not search
+PATH. Detection never tells you which other people or clients can read this
+checkout. Confirm this separately: `--readers none` means no OpenCode reader;
+`--readers v2` means all OpenCode readers are known to use v2; `--readers v1`
+means a legacy reader is present; otherwise omit the option. The setup guide
+does not override any existing installer guard.
+
+```sh
+# Only after confirming all OpenCode readers use v2:
+agent-extensions setup-plan memory --agent codex --readers v2 --format text
+```
+
+An eligible result shows the same generated skill files and digest as
+`enable --show-content --plan-digest`, plus copyable preview arguments to run
+from the selected project root. It never includes an apply command. If a
+skill would be unsafe to plan, the guide points to the extension's direct CLI
+help and, when the target schema is known, shows a manual TOML or JSON MCP
+snippet. Unknown OpenCode versions get the direct CLI rather than a guessed
+snippet. A v1 MCP preview is only for a verified v1 client. MCP is separate
+from enabling a project skill and its tools have their own capability scope.
+Do not copy a snippet into a host until you review the merge and approve
+that local connection. The guide reads only planned managed paths, never
+opens general client settings or credentials, and does not launch hosts or
+write files. It is not an installation or a native capability check.
+
 Inspect the destination, files, actions and generated text. [Choose the
 reader case for this project](#check-the-opencode-version-before-installing-skills)
 before applying, even for a Codex or Claude Code skill. A clear preview does

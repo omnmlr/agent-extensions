@@ -25,7 +25,8 @@ _ROUTES = {
     ),
     "verification": (("verify",), ("mcp",)),
     "observability": (("usage",), ("benchmark",), ("detect",), ("detect-plan",)),
-    "interoperability": (("doctor",), ("enable",), ("repair",), ("connect",), ("inspect-skill",)),
+    "interoperability": (("doctor",), ("enable",), ("repair",), ("connect",), ("inspect-skill",),
+                         ("setup-plan",)),
 }
 
 _MEDIA = ("ffmpeg", "ffprobe")

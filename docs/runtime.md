@@ -492,8 +492,61 @@ an additional sandbox. The toolkit stores local usage and gate receipts,
 not raw CLI logs. Native Codex retains its own conversation history.
 
 This uses [Codex noninteractive execution and resumption](https://developers.openai.com/codex/noninteractive/).
-Native live inference, exact account limits, macOS and Windows support, additional providers, and resident native
-background workers are not qualified by this path.
+Native live inference, exact account limits, macOS and Windows support, additional providers and model throughput are not qualified by this foreground path.
+
+### Start one reviewed native run in the background (experimental)
+
+Use the same reviewed Linux worktree and clean local Codex profile as above.
+Install the toolkit in a trusted virtual environment outside the worktree,
+rather than launching from a source import. Ordinary background file-check
+plans remain separate and never launch a provider.
+
+```sh
+rid=$(python -c 'import uuid; print(uuid.uuid4().hex)')
+rt agent-background plan "$task" --receipt-id "$rid" \
+  --codex /absolute/path/to/codex --require-check 1 --max-turns 3 --max-seconds 900
+# Review the returned plan, which shows the objective, provider home, profile,
+# binary fingerprint, pinned standalone checks, and finite budgets.
+# Set REVIEWED_PLAN_SHA256 to the plan_sha256 value only after that review.
+rt agent-background start "$task" --receipt-id "$rid" \
+  --codex /absolute/path/to/codex --require-check 1 --max-turns 3 --max-seconds 900 \
+  --confirm-plan "$REVIEWED_PLAN_SHA256"
+rt agent-background receipt "$rid"
+```
+
+Planning reads the binary for a local hash, not credentials or gate artifacts;
+it launches nothing. The reviewed digest binds the exact objective, scope,
+profile, native session identity (as a digest), time budgets and acceptance
+definition. Start uses a single-use receipt and private parent-to-child proof.
+The detached supervisor rechecks the approved scope and acquires the same
+worktree lock before any native launch. It rechecks the approved executable
+and workspace identity before each native subprocess. The selected binary,
+interpreter, virtual environment and package must stay outside the worktree;
+this does not protect a trusted installation from a hostile same-user process. Separate receipts distinguish
+supervisor spawn, admission, native subprocess starts and terminal outcome;
+none is evidence that the model provider accepted a request. If a typed
+storage contention error interrupts a start after its intent may be committed,
+inspect the reported receipt ID rather than trying another launch. The
+error's transaction result does not establish whether the worker was admitted. A missing
+launch observation is not proof that a child never started.
+
+A fresh foreground session can use `runtime pause TASK` or `runtime stop TASK`.
+Changing the task profile, scheduled due time, or approved worktree or
+binary identity also interrupts an admitted background run. After pausing, `runtime resume TASK` only makes the task
+eligible again. Inspect the old receipt, then generate and confirm a fresh
+plan to resume the exact saved native session. The old receipt cannot be
+consumed twice; failed provider turns, including quota-like failures, are
+never retried automatically.
+
+No daemon, boot service, credential handling or recurring launch is installed.
+A supervisor can survive its initiating terminal exiting on ordinary Linux;
+it cannot survive machine shutdown, and a killed supervisor does not prove
+its separate native child died. A receipt with `terminal_unobserved` means
+the recorded supervisor identity disappeared or the machine boot changed
+before a terminal outcome was saved. Receipt reads do not validate present
+artifact bytes; a saved `verified` outcome describes the historical check.
+Inspect the receipt and worktree before resuming if an outcome is unavailable. This prototype does not claim
+actual provider inference from executable fixtures.
 
 ## Why a local queue, not another prompt loop?
 

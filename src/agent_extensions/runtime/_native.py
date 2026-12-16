@@ -56,7 +56,8 @@ def status(runtime, tid):
         }
 
 
-def execute(runtime, tid, *, executable, gate_jobs, max_turns, max_seconds, allow_agent):
+def execute(runtime, tid, *, executable, gate_jobs, max_turns, max_seconds, allow_agent,
+            admit=None, launched=None, scope_current=None):
     if not allow_agent:
         raise RuntimeProblem("native runs can consume model usage; explicitly pass --allow-agent")
     if not isinstance(max_turns, int):
@@ -73,10 +74,12 @@ def execute(runtime, tid, *, executable, gate_jobs, max_turns, max_seconds, allo
     with transaction(runtime._path, write=False) as db:
         task(db, tid, active=True)
     with _lock(runtime) as fd:
-        return _run(runtime, tid, executable, env["CODEX_HOME"], ids, max_turns, max_seconds, fd)
+        return _run(runtime, tid, executable, env["CODEX_HOME"], ids, max_turns, max_seconds, fd,
+                    admit=admit, launched=launched, scope_current=scope_current)
 
 
-def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd):
+def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, *,
+         admit=None, launched=None, scope_current=None):
     deadline = time.monotonic() + max_seconds
     with transaction(runtime._path) as db:
         original = task(db, tid, active=True)
@@ -87,6 +90,8 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd):
             raise RuntimeProblem("native completion requires existing pinned SHA-256 jobs")
         packed = json.dumps(ids)
         native = _row(db, tid)
+        if admit is not None:
+            admit(db)
         if native is None:
             db.execute(
                 "INSERT INTO native_runs(task_id,executable,codex_home,gate_jobs) VALUES(?,?,?,?)",
@@ -101,9 +106,15 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd):
         with transaction(runtime._path, write=False) as db:
             return task(db, tid), _row(db, tid)
 
+    def revoked(current):
+        return (current["state"] != "active" or current["epoch"] != original["epoch"]
+                or (admit is not None and (current["profile"] != original["profile"]
+                                           or current["due"] != original["due"]))
+                or (scope_current is not None and not scope_current()))
+
     def stopped():
         current, _ = view()
-        return current["state"] != "active" or current["epoch"] != original["epoch"]
+        return revoked(current)
 
     def guard():
         if stopped() or time.monotonic() >= deadline:
@@ -128,6 +139,8 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd):
         with transaction(runtime._path) as db:
             db.execute("UPDATE native_runs SET turns_started=turns_started+1 WHERE task_id=?", (tid,))
             record(db, tid, runtime._clock(), "native_turn_started")
+            if launched is not None:
+                launched(db)
 
     def save_receipt(receipt, *, turn_finished=False):
         with transaction(runtime._path) as db:
@@ -144,7 +157,7 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd):
             # Final control fence precedes acceptance publication.
             with transaction(runtime._path) as db:
                 current = task(db, tid)
-                if current["state"] != "active" or current["epoch"] != original["epoch"]:
+                if revoked(current):
                     outcome = "interrupted"
                 result.update(outcome=outcome, verified=outcome == "verified",
                               exit_code=0 if outcome == "verified" else 1)
@@ -184,7 +197,7 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd):
             )
             with transaction(runtime._path) as db:
                 active = task(db, tid)
-                if active["state"] != "active" or active["epoch"] != original["epoch"]:
+                if revoked(active):
                     raise LostLease("native admission interrupted")
                 if active["profile"] != current["profile"] or active["due"] != current["due"]:
                     # A concurrent admission-policy update must not admit one extra turn.

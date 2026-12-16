@@ -46,6 +46,122 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return json.loads(result.stdout or result.stderr)
 
+    def setup_host(self, binary):
+        target = self.root / binary
+        target.write_text("#!/bin/sh\n: > host-was-run\n", encoding="utf-8")
+        target.chmod(0o700)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX PATH probes")
+    def test_setup_plan_routes_missing_multiple_and_explicit_unavailable_agents(self):
+        none = self.cli("setup-plan", "memory")
+        self.assertEqual(none["decision"], "choose_agent")
+        self.assertIn("No supported agent", none["message"])
+        self.assertIsNone(none["agent"])
+        self.assertEqual(none["cli_argv"], ["agent-extensions", "remember", "--help"])
+        self.assertTrue(all(present is False for present in none["agents_on_path"].values()))
+        self.assertNotIn("skill_preview", none)
+
+        self.setup_host("claude")
+        self.setup_host("codex")
+        multiple = self.cli("setup-plan", "memory", "--readers", "v2")
+        self.assertEqual(multiple["decision"], "choose_agent")
+        self.assertIn("More than one host", multiple["message"])
+        self.assertIsNone(multiple["agent"])
+        self.assertNotIn("mcp_preview", multiple)
+
+        explicit = self.cli("setup-plan", "memory", "--agent", "opencode")
+        self.assertIs(explicit["agents_on_path"]["opencode"], False)
+        self.assertEqual(explicit["agent_selection"], "explicit")
+        self.assertEqual(explicit["decision"], "use_cli")
+        self.assertNotIn("mcp_preview", explicit)
+        self.assertFalse(explicit["reader_policy_inferred"])
+        self.assertFalse(list(self.project.iterdir()))
+        self.assertFalse((self.root / "scratch").exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX PATH probes")
+    def test_setup_plan_keeps_reader_decision_and_reuses_exact_pinned_preview(self):
+        self.setup_host("codex")
+        config = self.project / ".codex" / "config.toml"
+        config.parent.mkdir()
+        config.write_text("PRIVATE-CONFIG-CANARY", encoding="utf-8")
+        before = {str(f.relative_to(self.project)): f.read_bytes()
+                  for f in self.project.rglob("*") if f.is_file()}
+        unknown = self.cli("setup-plan", "memory")
+        self.assertEqual(unknown["agent_selection"], "suggested_from_path")
+        self.assertEqual(unknown["agent"], "codex")
+        self.assertEqual(unknown["decision"], "review_manual_mcp")
+        self.assertNotIn("skill_preview", unknown)
+        fallback = unknown["mcp_preview"]
+        self.assertEqual(fallback["format"], "toml")
+        self.assertEqual(fallback["target"], ".codex/config.toml")
+        mcp = tomllib.loads(fallback["snippet"])["mcp_servers"]["agent-extensions"]
+        self.assertEqual(mcp["args"], ["-I", "-m", "agent_extensions", "mcp"])
+        self.assertNotIn("PRIVATE-CONFIG-CANARY", json.dumps(unknown))
+
+        known = self.cli("setup-plan", "memory", "--readers", "v2")
+        self.assertEqual(known["decision"], "review_skill_preview")
+        self.assertFalse(known["reader_policy_inferred"])
+        self.assertFalse(known["applied"])
+        direct = self.cli(*known["skill_preview"]["argv"][1:])
+        for key in ("plan_sha256", "files", "templates"):
+            self.assertEqual(known["skill_preview"][key], direct[key])
+        self.assertNotIn("--apply", known["skill_preview"]["argv"])
+        after = {str(f.relative_to(self.project)): f.read_bytes()
+                 for f in self.project.rglob("*") if f.is_file()}
+        self.assertEqual(after, before)
+        self.assertFalse((self.root / "scratch").exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX PATH probes")
+    def test_setup_plan_uses_legacy_mcp_and_never_overrides_guard_or_unmanaged_paths(self):
+        self.setup_host("opencode")
+        v1 = self.cli("setup-plan", "memory", "--agent", "opencode", "--readers", "v1")
+        self.assertEqual(v1["decision"], "review_manual_mcp")
+        self.assertNotIn("skill_preview", v1)
+        self.assertIn("verified OpenCode v1 target", v1["mcp_preview"]["notice"])
+        self.assertIn("agent-extensions", json.loads(v1["mcp_preview"]["snippet"])["mcp"])
+        guarded = self.cli("setup-plan", "memory", "--agent", "codex", "--readers", "none")
+        self.assertEqual(guarded["decision"], "review_manual_mcp")
+        self.assertIn("--opencode-major 2", guarded["message"])
+        self.assertNotIn("skill_preview", guarded)
+        target = self.project / ".opencode" / "skills" / "ae-memory" / "SKILL.md"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"UNMANAGED-CANARY")
+        conflict = self.cli("setup-plan", "memory", "--agent", "opencode", "--readers", "v2")
+        self.assertEqual(conflict["decision"], "review_manual_mcp")
+        self.assertEqual(conflict["blocked"], [".opencode/skills/ae-memory/SKILL.md"])
+        self.assertIn("agent-extensions", json.loads(conflict["mcp_preview"]["snippet"])["mcp"]["servers"])
+        self.assertNotIn("UNMANAGED-CANARY", json.dumps(conflict))
+        self.assertEqual(target.read_bytes(), b"UNMANAGED-CANARY")
+        self.assertFalse((self.project / "host-was-run").exists())
+        self.assertFalse((self.root / "scratch").exists())
+
+    def test_setup_plan_windows_reader_declaration_uses_existing_guard_without_path_probe(self):
+        run = self.simulated_windows()
+        unknown = run("setup-plan", "memory")
+        self.assertEqual(unknown["decision"], "choose_agent")
+        self.assertTrue(all(value is None for value in unknown["agents_on_path"].values()))
+        known = run("setup-plan", "memory", "--agent", "codex", "--readers", "none")
+        self.assertEqual(known["decision"], "review_skill_preview")
+        self.assertIn("--no-opencode-readers", known["skill_preview"]["argv"])
+        direct = run(*known["skill_preview"]["argv"][1:])
+        self.assertEqual(known["skill_preview"]["plan_sha256"], direct["plan_sha256"])
+        conflict = run("setup-plan", "memory", "--agent", "opencode", "--readers", "none")
+        self.assertEqual((conflict["decision"], conflict["exit_code"]), ("reader_conflict", 2))
+        self.assertFalse(list(self.project.iterdir()))
+
+    def test_setup_plan_text_is_copyable_and_not_coupled_to_runtime_state(self):
+        cmd = [os.path.abspath(sys.executable), "-m", "agent_extensions", "--state-dir",
+               r"\\host\never-touch", "setup-plan", "memory", "--agent", "codex", "--readers", "v2",
+               "--format", "text"]
+        result = subprocess.run(cmd, cwd=self.project, env=self.env, capture_output=True,
+                                text=True, timeout=15, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("agent-extensions enable memory --agent codex --show-content --plan-digest "
+                      "--opencode-major 2", result.stdout)
+        self.assertIn("Plan SHA-256:", result.stdout)
+        self.assertIn("name: ae-memory", result.stdout)
+        self.assertFalse(list(self.project.iterdir()))
+
     def test_full_round_trip_preserves_host_configs_and_foreign_files(self):
         for rel in (".claude/settings.json", ".mcp.json", ".codex/config.toml",
                     "opencode.jsonc", ".opencode/skills/other/SKILL.md"):
