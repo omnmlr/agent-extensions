@@ -41,7 +41,30 @@ background execution, or a media upload. [Client routes and their current
 limits](adapters.md#flagship-routes-by-client) distinguish installation,
 host-native continuation, and toolkit native orchestration.
 
+### Continue a saved Persistence task
+
+If the installed CLI already works, skip setup. Run `runtime status TASK`
+from the same project, using the original state directory. If the task
+is paused and the user asks to continue, use `runtime resume TASK` rather
+than creating a new task. The state `active` means eligible for work, not
+that a worker is running. Resume also does not restart a detached worker.
+With no eligible, approved execution route, say “saved, not running” or
+“resumed, not running.” On a temporary cloud workspace, do not assume
+the state will be available in a new session.
+
 ### First look at an approved recording
+
+Use trusted FFmpeg and ffprobe in the environment that can read the
+approved recording. If either is unavailable, name the missing tool.
+Use existing reviewed evidence or an eligible environment if authorized;
+do not silently install tools or move the recording.
+
+If decoding works but the current agent cannot view the evidence through
+an approved route, run the `watch` command below with `--timeline` in place
+of `--review-pack --output NEW_PRIVATE_REVIEW`. This reports candidate
+time brackets and measurements without exporting frames. These can guide
+a review but cannot identify a visual defect. Create a private review pack
+for human inspection only if requested; do not send it elsewhere by default.
 
 If the CLI is already set up, inspect the recording and start with one
 short visual review window rather than indexing the whole file. For a
