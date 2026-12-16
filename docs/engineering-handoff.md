@@ -4,12 +4,17 @@ This is a development checkpoint, not a release record. Start with [architecture
 
 ## Consolidated V1 handoff (development candidate)
 
-Main `08ae177314487bce9732bd852a5c45af7e8efd83`, tree `fcbbf1e5814c8c642ae46eda2b3e67b4e79a0136`.
-[Hosted verification](https://github.com/omnmlr/agent-extensions/actions/runs/49762987094)
-and installed Linux verification cover the same feature tree: 531 of 532
-installed tests passed, including 29 real decoder and 12 recognition
-fixture-process cases, with one expected managed-native skip. This is a
-software qualification checkpoint, not approval to release.
+Source checkpoint: main `a18cc00daddc1237a80112fc50e8d4fe0d1bf8dd`,
+tree `e0e95fbb0d20cc5a4410de2c3c1a22dc09e294aa` (through
+[PR #86](https://github.com/omnmlr/agent-extensions/pull/86)).
+[All nine hosted jobs](https://github.com/omnmlr/agent-extensions/actions/runs/49767930523)
+passed. Linux installed verification passed 531 of 532 cases, including 29
+real decoder and 12 recognition fixture-process checks, with one expected
+managed-native skip. Two builds of the `0.1.0.dev0` wheel on the tested
+toolchain matched SHA-256
+`ef6e3d7ce0e28819a8c63084d46b1fdcfd263aeaccdd74886b262f0b9670bb59`.
+This is a development review checkpoint, not a verified live release candidate
+or authorization to tag or publish a release.
 
 Start at [the agent-assisted workflow](agent-assisted-install.md#ask-for-the-outcome).
 Persistence and Perception are the flagship paths. Do not make an
@@ -72,6 +77,16 @@ unchanged. Antigravity's CLI-only plan opened installed help and created
 no client files. This is installer behavior, not proof each native client
 loaded the skill or sent it to a model.
 
+### Supporting extensions in this build
+
+| Extension | Repeatable local workflow | Still unqualified |
+| --- | --- | --- |
+| Memory | Local decision recall and explicitly selected context in a reviewed handoff. | A live receiving agent continuing from that brief. |
+| Collaboration | Leases, selected worktree dispatch and separately recorded review. | Live cross-provider worker coordination. |
+| Verification | Pinned checks and an explicit accept/reject gate. The [screenshot walkthrough](../examples/review_screenshot.md) blocks both unreviewed completion and a changed receipt. | A live model correcting a real submitted result. |
+| Observability | The lightweight benchmark previews three sessions and up to 90 seconds of scheduled turn time without launching or writing history. Matched history requires comparable records. | Live model scores, comparative performance and observed cost. |
+| Interoperability | Project skills, CLI, selected handoff and local MCP discovery. | Native discovery, permission enforcement and durable cloud operation beyond the client evidence below. |
+
 ### Compatibility and decisions still needed
 
 | Client | Current usable route | Not qualified by this checkpoint |
@@ -95,9 +110,23 @@ agent, and capability discovery does not deliver images to a model. Reuse
 the approved CLI-generated pack in the current client before qualifying
 an additional MCP transport.
 
-This tree is ready for independent development review. It is not an
-official release, a four-platform native launcher, or a demonstrated
-replacement for a model's native audio/video understanding.
+### Review order before release
+
+1. On an eligible host, run the bounded coding pilot with a pause and
+   exact-session correction; have a second reviewer grade the output
+   without accepting the model's completion claim.
+2. Run the approved one-image pilot separately. Then qualify a timestamped
+   recording question against pre-existing ground truth. A client that can
+   view one still has not demonstrated audiovisual reasoning.
+3. Recheck plain-language first use in each client before advertising native
+   support. Offline coverage can establish decoder, installation, state and
+   policy behavior, but not provider identity, token savings, recovery
+   after rate limits, or sustained autonomous work.
+
+Use the existing `0.1.0.dev0` build for this review. Do not choose a public
+version or publish artifacts until the review decision and explicit release
+approval. There was no open integration PR at the source checkpoint; preserve
+the separate experiment branches and revisit them only for the gates above.
 
 ## Historical checkpoint: after PR #76
 
