@@ -97,6 +97,8 @@ def register(subparsers):
     actions = runtime.add_subparsers(dest="runtime_action", required=True)
     from ._background_cli import register as register_background
     register_background(actions)
+    from ._native_background import register as register_native_background
+    register_native_background(actions)
 
     def command(name, description, *, job=False):
         node = actions.add_parser(name, help=description, description=description)

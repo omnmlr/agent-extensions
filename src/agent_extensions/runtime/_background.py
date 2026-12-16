@@ -163,7 +163,7 @@ class BackgroundRuntime(_BackgroundPaths, Runtime):
         new_file = self._new_file
         with transaction(self._path, write=new_file) as db:
             if new_file:
-                _initialize_schema(db, self.project)
+                _initialize_schema(db, self.project, native_background=False)
                 for statement in _SCHEMA:
                     db.execute(statement)
                 db.execute(f"PRAGMA application_id={_APP}")
