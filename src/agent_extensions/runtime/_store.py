@@ -159,7 +159,7 @@ def _initialize_schema(db, project):
         db.execute("ALTER TABLE jobs ADD COLUMN artifact_sha256 TEXT")
         db.execute(f"PRAGMA application_id = {_APP_ID}")
         version = 2
-    elif version not in (2, 3) or app_id != _APP_ID:
+    elif version not in (2, 3, 4) or app_id != _APP_ID:
         raise RuntimeProblem("unsupported runtime database version; update the toolkit")
     if version == 2:
         db.execute(
@@ -174,6 +174,16 @@ def _initialize_schema(db, project):
             )"""
         )
         db.execute("PRAGMA user_version = 3")
+        version = 3
+    if version == 3:
+        db.execute("""CREATE TABLE native_runs (
+            task_id TEXT PRIMARY KEY REFERENCES tasks,
+            executable TEXT NOT NULL, codex_home TEXT NOT NULL, gate_jobs TEXT NOT NULL,
+            session_id TEXT,
+            turns_admitted INTEGER NOT NULL DEFAULT 0, turns_started INTEGER NOT NULL DEFAULT 0,
+            receipt TEXT, min_next_turn REAL NOT NULL DEFAULT 0
+        )""")
+        db.execute("PRAGMA user_version = 4")
     if db.execute(
         "SELECT 1 FROM tasks WHERE project != ? LIMIT 1", (str(project),)
     ).fetchone():

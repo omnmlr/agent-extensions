@@ -5,10 +5,10 @@ private project state. The foreground tasks and controls below do not
 operate on that state.
 
 Keep one objective, its checks, worker submissions and review decisions across
-terminal sessions. The runtime **does not** launch model CLIs, install a daemon,
-or evaluate assignment text. It dispatches two kinds of real local checks:
-strict JSON and SHA-256. For other work, a person or a trusted agent session
-claims an assignment and returns a result for review.
+terminal sessions. Ordinary queue dispatch runs local strict-JSON and SHA-256
+checks, not assignment text. A person or trusted agent session can claim an
+assignment for human or independent review. An explicit foreground
+[Codex native run](#continue-an-objective-with-codex) is also available.
 
 ## Start with one file
 
@@ -416,6 +416,83 @@ the admission order, not the host clock or operating-system scheduling.
   tests exercise abrupt exit with a controlled clock, not physical power loss.
   State, event history and other user files are not deleted by `stop`.
 
+## Continue an objective with Codex
+
+Use the installed CLI from a dedicated, reviewed Git worktree. This is an
+**opt-in, foreground Linux integration**, with Linux executable-fixture
+coverage. It requires a locally installed, compatible Codex CLI with an
+already authorized local session and a trusted, clean Codex profile. This first slice refuses local
+system-managed Codex configurations and project/user exec rules rather
+than skipping existing policy. It is
+not a sign-in flow, credential broker, or official assurance that any
+account plan permits a particular workload.
+
+Attach an independent criterion using an expected SHA-256 digest from a
+separate trusted source. An existing known-output acceptance fixture is one
+example. Do not ask the agent to produce the expected digest itself. A
+passing digest is evidence for that exact artifact only, not that arbitrary
+requirements or tests passed. Run code review and consented test execution
+separately before relying on changes.
+
+```sh
+# The state directory and Codex installation must be outside the worktree.
+rt persist "Implement the normalization script and produce the approved data fixture"
+task=PASTE_TASK_ID_HERE
+rt check "$task" generated/result.json --sha256 "$TRUSTED_EXPECTED_DIGEST"
+rt agent-run "$task" --codex /absolute/path/to/codex --allow-agent \
+  --require-check 1 --max-turns 3 --max-seconds 900
+rt agent-status "$task"
+```
+
+The configured checks are re-read from the original worktree before a model
+call and after each completed turn. Mismatches are fed into the next turn,
+without putting the expected digest into the agent prompt or interpreting
+model-generated command text as runtime instructions. The agent's completion text never satisfies a gate. The
+`verified` result applies to the selected artifacts, not unrelated queue
+jobs. The ordinary `runtime close` remains a separate operator action and
+enforces its own checks and review decisions.
+
+Run `runtime pause TASK` from a second terminal to interrupt the native
+process group and fence the task, or use Ctrl+C to interrupt just this runner.
+After a pause, invoke `runtime resume TASK`, then repeat the same explicit
+`agent-run` command. It uses the exact session ID if a start event was
+saved and refuses a different normalized Codex home. It never picks the most
+recent session. The trusted executable path and Codex home are stable operator
+boundaries, not authenticated binary or login-content hashes. The profile
+path alone does not prove provider account identity. Check local files before
+retrying a failed or interrupted turn, especially if no session ID was
+saved. Native processes can stop without undoing earlier workspace writes.
+Do not rely on the foreground command to supervise an escaped process or
+resume automatically after its supervisor is killed. The worktree uses one
+advisory writer lock even when native tasks use different state directories;
+use separate worktrees for parallel native runs. Other programs and
+interactive agents are not enrolled in that lock.
+
+Profiles affect **native turn admissions**: `slower` waits at least 10 seconds
+between turns after a turn ends, `normal` 2 seconds, `faster` adds no delay.
+One saved session still runs one turn at a time. The wall-clock budget covers
+the turn, pacing and gated rereads, with process termination grace and OS I/O
+potentially extending command shutdown. Per-turn model usage appears only
+when reported by Codex; missing usage is not zero. Agent status distinguishes
+turn admissions from confirmed local process launches; a process launch is
+not evidence of provider acceptance or live model inference. These profiles do not
+change reasoning effort, guarantee token savings, or establish live speedups.
+
+The operator selects an executable outside the worktree. The CLI passes
+the objective via stdin rather than argv, requires workspace-write with
+approval escalation disabled, excludes shared temporary paths and additional
+write roots, leaves tool network access off, disables hooks and plugins and
+does not install credentials. API key and arbitrary environment variables
+are not forwarded. Local agent instructions and allowed file reads can still
+expose information to the authorized provider. Work only with approved data
+in a reviewed worktree under a trusted OS user/profile; the adapter is not
+an additional sandbox. The toolkit stores local usage and gate receipts,
+not raw CLI logs. Native Codex retains its own conversation history.
+
+This uses [Codex noninteractive execution and resumption](https://developers.openai.com/codex/noninteractive/).
+Native live inference, exact account limits, macOS and Windows support, additional providers, and resident native
+background workers are not qualified by this path.
+
 ## Why a local queue, not another prompt loop?
 
 [snarktank/ralph](https://github.com/snarktank/ralph/blob/main/ralph.sh) (MIT)
@@ -432,5 +509,6 @@ decisions explicit. A text completion marker cannot unlock dependent jobs.
 [OpenCode](https://opencode.ai/docs/cli/commands/) each document noninteractive
 execution. That does not authorize a tool to spend a subscription, share an
 authentication context or start repository-configured servers. Use trusted
-sessions and pass only approved work through the queue. No automatic provider
-adapter is enabled by these commands.
+sessions and pass only approved work through the queue. The native adapter
+requires a dedicated explicit invocation; ordinary queue dispatch never
+calls a provider.

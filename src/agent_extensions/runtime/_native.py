@@ -1,0 +1,216 @@
+"""Opt-in foreground native agent runs over existing task control and gates."""
+
+from contextlib import contextmanager
+import json
+import os
+import time
+
+from ._checks import inspect_file
+from ._native_turn import review_workspace, run_turn
+from ._queue import _number
+from ._store import LostLease, RuntimeProblem, job, record, task, transaction
+
+
+# Minimum elapsed wall time from the prior turn's end to the next turn.
+# Changing profile affects new admissions, never model inference.
+_NATIVE_SPACING = {"slower": 10.0, "normal": 2.0, "faster": 0.0}
+
+
+@contextmanager
+def _lock(runtime):
+    if os.name != "posix":
+        raise RuntimeProblem("native Codex runs require POSIX supervision")
+    import fcntl
+
+    # Worktree-wide across task IDs and state directories. No lockfile inside
+    # the project; a real advisory lock applies to the shared directory inode.
+    fd = os.open(runtime.project, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeProblem("another native runner owns this worktree; use an isolated worktree") from None
+        # Pass the descriptor to the trusted CLI so a crash before cleanup
+        # does not make a still-live child eligible for concurrent replay.
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _row(db, tid):
+    return db.execute("SELECT * FROM native_runs WHERE task_id=?", (tid,)).fetchone()
+
+
+def status(runtime, tid):
+    with transaction(runtime._path, write=False) as db:
+        task_row = task(db, tid)
+        native = _row(db, tid)
+        return {
+            "task_id": tid, "task_state": task_row["state"], "profile": task_row["profile"],
+            "provider": "codex" if native is not None else None,
+            "native_turns_admitted": native["turns_admitted"] if native is not None else 0,
+            "native_turns_started": native["turns_started"] if native is not None else 0,
+            "native_session_saved": bool(native and native["session_id"]),
+            "required_sha256_jobs": json.loads(native["gate_jobs"]) if native else [],
+            "last_native_receipt": json.loads(native["receipt"]) if native and native["receipt"] else None,
+        }
+
+
+def execute(runtime, tid, *, executable, gate_jobs, max_turns, max_seconds, allow_agent):
+    if not allow_agent:
+        raise RuntimeProblem("native runs can consume model usage; explicitly pass --allow-agent")
+    if not isinstance(max_turns, int):
+        raise RuntimeProblem("max_turns must be an integer")
+    _number(max_turns, 1, 16)
+    _number(max_seconds, 1, 86400)
+    _, executable, env = review_workspace(runtime.project, executable)
+    executable = str(executable)
+    if runtime._path.is_relative_to(runtime.project):
+        raise RuntimeProblem("native run storage must be outside the agent's writable workspace")
+    ids = sorted(set(gate_jobs))
+    if not 1 <= len(ids) <= 16:
+        raise RuntimeProblem("pin one to sixteen separately trusted SHA-256 jobs")
+    with transaction(runtime._path, write=False) as db:
+        task(db, tid, active=True)
+    with _lock(runtime) as fd:
+        return _run(runtime, tid, executable, env["CODEX_HOME"], ids, max_turns, max_seconds, fd)
+
+
+def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd):
+    deadline = time.monotonic() + max_seconds
+    with transaction(runtime._path) as db:
+        original = task(db, tid, active=True)
+        if original["due"] > runtime._clock():
+            raise RuntimeProblem("task is scheduled for later; no native work was started")
+        checks = [dict(job(db, tid, jid)) for jid in ids]
+        if any(c["kind"] != "sha256" or not c["expected"] for c in checks):
+            raise RuntimeProblem("native completion requires existing pinned SHA-256 jobs")
+        packed = json.dumps(ids)
+        native = _row(db, tid)
+        if native is None:
+            db.execute(
+                "INSERT INTO native_runs(task_id,executable,codex_home,gate_jobs) VALUES(?,?,?,?)",
+                (tid, executable, codex_home, packed),
+            )
+            record(db, tid, runtime._clock(), "native_configured")
+        elif (native["executable"] != executable or native["codex_home"] != codex_home
+              or native["gate_jobs"] != packed):
+            raise RuntimeProblem("keep the original native executable, Codex home and gates for this task")
+
+    def view():
+        with transaction(runtime._path, write=False) as db:
+            return task(db, tid), _row(db, tid)
+
+    def stopped():
+        current, _ = view()
+        return current["state"] != "active" or current["epoch"] != original["epoch"]
+
+    def guard():
+        if stopped() or time.monotonic() >= deadline:
+            raise LostLease("native verification interrupted")
+
+    def verify():
+        results = []
+        for check in checks:
+            passed, reason, _ = inspect_file(runtime.project, check, guard)
+            results.append({"job_id": check["job_id"], "path": check["label"],
+                            "passed": passed, "reason": reason})
+        guard()
+        return results
+
+    def save_session(sid):
+        with transaction(runtime._path) as db:
+            if _row(db, tid)["session_id"] is None:
+                db.execute("UPDATE native_runs SET session_id=? WHERE task_id=?", (sid, tid))
+                record(db, tid, runtime._clock(), "native_session_saved")
+
+    def save_launch():
+        with transaction(runtime._path) as db:
+            db.execute("UPDATE native_runs SET turns_started=turns_started+1 WHERE task_id=?", (tid,))
+            record(db, tid, runtime._clock(), "native_turn_started")
+
+    def save_receipt(receipt, *, turn_finished=False):
+        with transaction(runtime._path) as db:
+            if turn_finished:
+                db.execute("UPDATE native_runs SET min_next_turn=? WHERE task_id=?", (runtime._clock(), tid))
+            db.execute("UPDATE native_runs SET receipt=? WHERE task_id=?", (json.dumps(receipt), tid))
+            record(db, tid, runtime._clock(), "native_" + receipt["outcome"])
+
+    result = {"task_id": tid, "provider": "codex", "turns": [], "gates": [],
+              "verified": False, "exit_code": 1}
+
+    def finish(outcome):
+        if outcome == "verified":
+            # Final control fence precedes acceptance publication.
+            with transaction(runtime._path) as db:
+                current = task(db, tid)
+                if current["state"] != "active" or current["epoch"] != original["epoch"]:
+                    outcome = "interrupted"
+                result.update(outcome=outcome, verified=outcome == "verified",
+                              exit_code=0 if outcome == "verified" else 1)
+                db.execute("UPDATE native_runs SET receipt=? WHERE task_id=?", (json.dumps(result), tid))
+                record(db, tid, runtime._clock(), "native_" + outcome)
+                return result
+        result.update(outcome=outcome)
+        save_receipt(result)
+        return result
+
+    try:
+        # Check once before charging a turn and after each completed turn.
+        result["gates"] = verify()
+        if all(g["passed"] for g in result["gates"]):
+            return finish("verified")
+        for _ in range(max_turns):
+            while True:
+                current, native = view()
+                if stopped():
+                    return finish("interrupted")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return finish("timeout")
+                if current["due"] > runtime._clock():
+                    return finish("scheduled")
+                wait = native["min_next_turn"] + _NATIVE_SPACING[current["profile"]] - runtime._clock()
+                if wait <= 0:
+                    break
+                time.sleep(min(0.2, remaining, wait))
+            needs = [f"{g['path']}: {g['reason']}" for g in result["gates"] if not g["passed"]]
+            work = (
+                "Continue this local coding objective. Inspect existing work before repeating it. "
+                "Use only the reviewed workspace and respect all restrictions. "
+                "Do not edit validation tooling or fabricate evidence.\n\n"
+                f"Objective:\n{original['objective']}\n\n"
+                f"Operator-pinned acceptance artifacts not yet matching:\n" + "\n".join(needs)
+            )
+            with transaction(runtime._path) as db:
+                active = task(db, tid)
+                if active["state"] != "active" or active["epoch"] != original["epoch"]:
+                    raise LostLease("native admission interrupted")
+                if active["profile"] != current["profile"] or active["due"] != current["due"]:
+                    # A concurrent admission-policy update must not admit one extra turn.
+                    raise LostLease("native admission policy changed")
+                db.execute("UPDATE native_runs SET turns_admitted=turns_admitted+1 WHERE task_id=?", (tid,))
+                record(db, tid, runtime._clock(), "native_turn_admitted", detail=active["profile"])
+            turn = run_turn(
+                executable=executable, cwd=runtime.project, prompt=work,
+                session_id=native["session_id"], deadline=deadline,
+                should_stop=stopped, on_session=save_session, lock_fd=fd, on_launch=save_launch,
+                expected_home=codex_home,
+            )
+            result["turns"].append({
+                "profile": current["profile"], "outcome": turn.outcome,
+                "returncode": turn.returncode, "duration_seconds": round(turn.duration_seconds, 3),
+                "usage": turn.usage,
+            })
+            result["outcome"] = turn.outcome if turn.outcome != "completed" else "turn_finished"
+            save_receipt(result, turn_finished=True)
+            if turn.outcome != "completed":
+                return finish(turn.outcome)
+            result["gates"] = verify()
+            if all(g["passed"] for g in result["gates"]):
+                return finish("verified")
+        return finish("turn_limit")
+    except LostLease:
+        return finish("timeout" if time.monotonic() >= deadline and not stopped() else "interrupted")
+    except KeyboardInterrupt:
+        return finish("interrupted")

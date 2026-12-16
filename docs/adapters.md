@@ -408,9 +408,10 @@ check is not a network sandbox. Other OSes return a skip (exit 77).
 
 ## Try one cross-agent review without linking accounts
 
-Agent Extensions coordinates the local queue. It does not launch clients,
-authenticate with providers, know your entitlements, impose a provider spending
-cap or transfer conversations. For a first provider-backed check, review one
+This manual workflow coordinates the local queue without launching clients.
+Agent Extensions does not authenticate with providers, know your entitlements,
+impose a provider spending cap or transfer conversations. For a separately
+opted-in Linux foreground path, see [native Codex runs](runtime.md#continue-an-objective-with-codex). For a first provider-backed check, review one
 synthetic artifact with a second client that you already use. Stay offline if
 you have not approved the provider, the data and any applicable usage charges.
 
