@@ -333,6 +333,122 @@ class CollaborationDispatchTests(unittest.TestCase):
         self.assertEqual(review.returncode, 0, review.stderr)
         self.assertEqual(json.loads(review.stdout)["state"], "accepted")
 
+    def selected(self, tid, jid, worker, **overrides):
+        return dispatch(self.runtime, tid, jid, None, **{
+            "worker": worker, "worktree": self.worker, "expected_commit": self.revision,
+            "executable": self.exe, "brief_file": self.brief, "brief_sha256": self.pin,
+            "artifact": "totals.py", "max_seconds": 5, "allow_agent": True,
+            "confirm_reviewed_readable_environment": True, "claim_selected": True, **overrides,
+        })
+
+    def test_selected_claim_keeps_rejected_targets_untouched(self):
+        tid = self.runtime.persist("fixture", profile="slower")["task_id"]
+        other = self.runtime.delegate(tid, "First named job", worker="invoice-worker")["job_id"]
+        dependent = self.runtime.delegate(tid, "Dependent job", worker="invoice-worker",
+                                          depends_on=[other])["job_id"]
+        unassigned = self.runtime.delegate(tid, "Not a named job")["job_id"]
+        independent = self.runtime.delegate(tid, "Second independent", worker="invoice-worker")["job_id"]
+        self.assertEqual(self.selected(tid, independent, "wrong-worker")["claim_reason"], "not_named_assignment")
+        self.assertEqual(self.selected(tid, unassigned, "invoice-worker")["claim_reason"], "not_named_assignment")
+        self.assertEqual(self.selected(tid, dependent, "invoice-worker")["claim_reason"],
+                         "prerequisite_unaccepted")
+        for tweak in ({"brief_sha256": "0" * 64}, {"expected_commit": "0" * 40},
+                      {"confirm_reviewed_readable_environment": False}, {"allow_agent": False}):
+            with self.assertRaises(RuntimeProblem):
+                self.selected(tid, independent, "invoice-worker", **tweak)
+        self.assertFalse((self.worker / "fixture-launched").exists())
+        self.assertFalse(any(e["event"] == "claimed" for e in self.runtime.events(tid)["events"]))
+        self.runtime.schedule(tid, after=2)
+        self.assertEqual(self.selected(tid, independent, "invoice-worker")["claim_reason"], "scheduled")
+        self.now += 3
+        prior = self.runtime.claim(tid, "invoice-worker")
+        self.assertEqual(prior["job_id"], other)
+        self.assertEqual(self.selected(tid, independent, "invoice-worker")["claim_reason"], "capacity")
+        self.now += 12
+        self.assertEqual(self.selected(tid, other, "invoice-worker")["claim_reason"], "not_queued")
+        receipt = self.selected(tid, independent, "invoice-worker")
+        self.assertTrue(receipt["submitted"])
+        self.assertEqual(receipt["job_id"], independent)
+        self.assertNotIn("ae_lease_", json.dumps(receipt))
+
+    def test_selected_claim_cannot_survive_pause_and_resume_during_preflight(self):
+        tid = self.runtime.persist("fixture")["task_id"]
+        jid = self.runtime.delegate(tid, "exact job", worker="invoice-worker")["job_id"]
+        from agent_extensions.runtime import _collaboration
+        existing = _collaboration._read_brief
+        def changed(*args):
+            result = existing(*args)
+            self.runtime.pause(tid)
+            self.runtime.resume(tid)
+            return result
+        with patch.object(_collaboration, "_read_brief", side_effect=changed):
+            result = self.selected(tid, jid, "invoice-worker")
+        self.assertEqual(result["claim_reason"], "task_changed")
+        self.assertEqual(self.runtime.status(tid)["jobs"][0]["state"], "queued")
+        self.assertFalse((self.worker / "fixture-launched").exists())
+
+    def test_public_exact_claim_dispatches_two_selected_jobs_and_review_stays_separate(self):
+        tid = self.runtime.persist("fixture", profile="faster")["task_id"]
+        skipped = self.runtime.delegate(tid, "Earlier matching job", worker="invoice-worker")["job_id"]
+        jobs = [self.runtime.delegate(tid, "Selected job", worker=name)["job_id"]
+                for name in ("invoice-worker", "second-worker")]
+        code = (
+            "from pathlib import Path; import sys;"
+            "from agent_extensions.runtime import _native_turn;"
+            "_native_turn._SYSTEM_CODEX_ROOT = Path(sys.argv.pop(1));"
+            "from agent_extensions.__main__ import main; raise SystemExit(main())"
+        )
+        base = [sys.executable, "-B", "-c", code, str(self.area / "empty-system"),
+                "--state-dir", str(self.area / "state"), "runtime"]
+        env = {**os.environ, "PYTHONPATH": str(Path(agent_extensions.__file__).resolve().parents[1])}
+
+        def launch(jid, worker, tree):
+            return subprocess.run(base + [
+                "dispatch", tid, str(jid), "--worker", worker, "--worktree", str(tree),
+                "--expect-commit", self.revision, "--codex", str(self.exe), "--brief-file",
+                str(self.brief), "--brief-sha256", self.pin, "--artifact", "totals.py",
+                "--max-seconds", "5", "--allow-agent", "--confirm-reviewed-readable-environment",
+                "--claim-selected",
+            ], input="NOT A LEASE; selected mode does not read this", cwd=self.parent,
+                env=env, capture_output=True, text=True, timeout=9)
+
+        for tree in (self.worker, self.peer):
+            (tree / "fixture-barrier").touch()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            workers = [pool.submit(launch, jid, worker, tree)
+                       for jid, worker, tree in zip(jobs, ("invoice-worker", "second-worker"),
+                                                    (self.worker, self.peer))]
+            until = time.monotonic() + 4
+            while (not all((tree / "fixture-launched").exists() for tree in (self.worker, self.peer))
+                   and not any(f.done() for f in workers) and time.monotonic() < until):
+                time.sleep(.025)
+            overlap = all((tree / "fixture-launched").exists() for tree in (self.worker, self.peer))
+            for tree in (self.worker, self.peer):
+                (tree / "fixture-release").touch()
+            outputs = [f.result(timeout=6) for f in workers]
+        self.assertTrue(overlap, [(p.stdout, p.stderr) for p in outputs])
+        results = []
+        for jid, output in zip(jobs, outputs):
+            self.assertEqual(output.returncode, 0, output.stdout + output.stderr)
+            self.assertNotIn("ae_lease_", output.stdout + output.stderr)
+            receipt = json.loads(output.stdout)
+            self.assertEqual((receipt["job_id"], receipt["attempt"]), (jid, 1))
+            self.assertTrue(receipt["submitted"])
+            self.assertFalse(receipt["verified"])
+            results.append(receipt)
+        self.assertEqual([j["state"] for j in self.runtime.status(tid)["jobs"]],
+                         ["queued", "submitted", "submitted"])
+        self.assertEqual([j["job_id"] for j in self.runtime.status(tid)["jobs"]],
+                         [skipped, *jobs])
+        self.assertNotEqual(*[r["artifact"]["worktree_sha256"] for r in results])
+        self.assertEqual((self.parent / "totals.py").read_bytes(), _ORIGINAL)
+        for jid, tree, result in zip(jobs, (self.worker, self.peer), results):
+            expected = sha256((tree / "totals.py").read_bytes()).hexdigest()
+            self.assertEqual(result["artifact"]["artifact_sha256"], expected)
+            review = self.runtime.review(tid, jid, 1, "fixture-reviewer",
+                                         "Independent checkout and byte comparison passed", accept=True)
+            self.assertEqual(review["state"], "accepted")
+
     def test_reschedule_defers_future_admission_not_the_active_assignment(self):
         (self.worker / "fixture-barrier").touch()
         with ThreadPoolExecutor(max_workers=1) as pool:
