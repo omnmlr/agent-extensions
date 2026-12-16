@@ -121,7 +121,8 @@ def _dispatch(argv) -> int:
     if not hasattr(args, "command"):
         args.command = args._ae_command
     help_command = f"agent-extensions {args._ae_command}"
-    if args._ae_command not in ("mcp", "capabilities", "inspect-skill", "setup-plan"):
+    benchmark_preview = args._ae_command == "benchmark-run" and args.preview
+    if not benchmark_preview and args._ae_command not in ("mcp", "capabilities", "inspect-skill", "setup-plan"):
         try:
             args.state_dir = _state_dir(args.state_dir)
         except (ValueError, OSError, RuntimeError):

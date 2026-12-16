@@ -1,4 +1,4 @@
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from io import StringIO
 import json
@@ -59,6 +59,79 @@ class GraderTests(unittest.TestCase):
 
 
 class EntryPointTests(unittest.TestCase):
+    def test_preview_never_invokes_tools_or_creates_history(self):
+        with TemporaryDirectory() as tmp, patch(
+            "agent_extensions.evidence.run_benchmark",
+            side_effect=AssertionError("benchmark runner called during preview"),
+        ), patch(
+            "agent_extensions.evidence.native_benchmark.subprocess.run",
+            side_effect=AssertionError("subprocess called during preview"),
+        ):
+            root = Path(tmp)
+            target = root / "history"
+            args = ["benchmark-run", "--preview", "--history", str(target),
+                    "--git-exec", str(root / "missing-git"),
+                    "--codex-exec", str(root / "missing-codex")]
+            for settings, sessions, each, families in (
+                ([], 6, 30, {"sql": 6}),
+                (["--plan", "lightweight"], 3, 30, {"sql": 1, "configuration": 1, "contract": 1}),
+                (["--plan", "standard"], 12, 60, {"sql": 4, "configuration": 4, "contract": 4}),
+                (["--repetitions", "3", "--turn-seconds", "120"], 18, 120, {"sql": 18}),
+            ):
+                with self.subTest(settings=settings):
+                    stdout = StringIO()
+                    with redirect_stdout(stdout):
+                        self.assertEqual(main([*args, *settings]), 0)
+                    result = json.loads(stdout.getvalue())
+                    self.assertEqual(result["fresh_sessions"], sessions)
+                    self.assertEqual(result["turn_seconds"], each)
+                    self.assertEqual(result["fresh_sessions_by_family"], families)
+                    self.assertEqual(result["maximum_scheduled_turn_seconds"], sessions * each)
+                    self.assertEqual(result["host_and_identity_checks"], "not_performed")
+                    self.assertEqual(result["cost"], "unknown")
+                    self.assertEqual(list(root.iterdir()), [])
+
+    def test_preview_is_independent_of_dispatcher_state_resolution(self):
+        with patch.dict(os.environ, {"AGENT_EXTENSIONS_STATE_DIR": "//not-a-host/share"}):
+            preview = StringIO()
+            with patch(
+                "agent_extensions.__main__._state_dir",
+                side_effect=AssertionError("dispatcher resolved state during preview"),
+            ), redirect_stdout(preview):
+                self.assertEqual(main(["benchmark-run", "--preview"]), 0)
+            self.assertEqual(json.loads(preview.getvalue())["fresh_sessions"], 6)
+            native = StringIO()
+            with redirect_stderr(native):
+                self.assertEqual(main(["benchmark-run", "--allow-native"]), 2)
+            self.assertIn("Invalid state directory", json.loads(native.getvalue())["error"])
+
+    def test_preview_rejects_invalid_limits_without_native_setup(self):
+        for extra, expected in (
+            (["--plan", "standard", "--repetitions", "2"], "fixed limits"),
+            (["--repetitions", "0"], "repetitions"),
+            (["--turn-seconds", "121"], "turn seconds"),
+        ):
+            with self.subTest(extra=extra):
+                stdout = StringIO()
+                with redirect_stdout(stdout):
+                    self.assertEqual(main(["benchmark-run", "--preview", *extra]), 2)
+                self.assertIn(expected, json.loads(stdout.getvalue())["error"])
+
+    def test_preview_and_native_opt_in_cannot_be_combined(self):
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
+            main(["benchmark-run", "--preview", "--allow-native"])
+        self.assertEqual(error.exception.code, 2)
+
+    def test_native_execution_still_requires_an_explicit_destination_and_identity(self):
+        with patch(
+            "agent_extensions.evidence.run_benchmark",
+            side_effect=AssertionError("benchmark runner called with omitted settings"),
+        ), redirect_stdout(StringIO()) as stdout:
+            self.assertEqual(main(["benchmark-run", "--allow-native"]), 2)
+        result = json.loads(stdout.getvalue())["error"]
+        for flag in ("--history", "--run", "--model", "--model-version", "--reasoning"):
+            self.assertIn(flag, result)
+
     def test_cli_refuses_without_native_opt_in_and_does_not_create_state(self):
         with TemporaryDirectory() as tmp:
             target = Path(tmp) / "history"
@@ -452,6 +525,15 @@ print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 100, "ou
             self.assertEqual(baseline["counts"], {"pass": 3})
             self.assertEqual(candidate["counts"], {"pass": 2, "fail": 1})
             self.assertEqual(len(standard["trials"]), 12)
+            for execution in (baseline, standard):
+                name = execution["plan"]["name"]
+                stdout = StringIO()
+                with redirect_stdout(stdout):
+                    self.assertEqual(main(["benchmark-run", "--preview", "--plan", name]), 0)
+                preview = json.loads(stdout.getvalue())
+                self.assertEqual(preview["fresh_sessions"], len(execution["trials"]))
+                for key in ("suite_sha256", "repetitions", "turn_seconds"):
+                    self.assertEqual(preview[key], execution["plan"][key])
             self.assertEqual(standard["counts"], {"pass": 12})
             self.assertNotIn("comparison", standard)
             compare_result = candidate["comparison"]
