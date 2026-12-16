@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="318" viewBox="0 0 440 318" role="img"><title>Persistence: objective to verified result</title><style>@media (prefers-color-scheme: dark){rect[fill="#f8f5ff"]{fill:#191425}rect[fill="white"]{fill:#251c38}rect{stroke:#8064bd}text[fill="#241b37"]{fill:#f3eaff}text[fill="#573c83"]{fill:#d0baf7}path[stroke="#6d4ab3"]{stroke:#bf9af5}}</style><g font-family="system-ui, sans-serif"><rect x="1" y="1" width="438" height="316" rx="16" fill="#f8f5ff" stroke="#a889f2"/>
+<rect x="47" y="16" width="322" height="52" rx="9" fill="white" stroke="#a889f2"/>
+<text x="208" y="38" text-anchor="middle" fill="#241b37" font-weight="650" font-size="17">Save the objective</text>
+<text x="208" y="56" text-anchor="middle" fill="#573c83" font-size="13.5">Record checkpoints and completion criteria</text>
+<path d="M208 68v15m-3-3 3 3 3-3" fill="none" stroke="#6d4ab3" stroke-width="1.5"/>
+<rect x="47" y="88" width="322" height="52" rx="9" fill="white" stroke="#a889f2"/>
+<text x="208" y="110" text-anchor="middle" fill="#241b37" font-weight="650" font-size="17">Continue work</text>
+<text x="208" y="128" text-anchor="middle" fill="#573c83" font-size="13.5">Slower / normal / faster · eligible runner</text>
+<path d="M208 140v15m-3-3 3 3 3-3" fill="none" stroke="#6d4ab3" stroke-width="1.5"/>
+<rect x="47" y="160" width="322" height="52" rx="9" fill="white" stroke="#a889f2"/>
+<text x="208" y="182" text-anchor="middle" fill="#241b37" font-weight="650" font-size="17">Verify independently</text>
+<text x="208" y="200" text-anchor="middle" fill="#573c83" font-size="13.5">A failed check sends work back for correction</text>
+<path d="M208 212v15m-3-3 3 3 3-3" fill="none" stroke="#6d4ab3" stroke-width="1.5"/>
+<rect x="47" y="232" width="322" height="52" rx="9" fill="white" stroke="#a889f2"/>
+<text x="208" y="254" text-anchor="middle" fill="#241b37" font-weight="650" font-size="17">Accept the verified result</text>
+<text x="208" y="272" text-anchor="middle" fill="#573c83" font-size="13.5">Completion requires passing the checks</text>
+<path d="M369 186h28v-72h-25m4-4-4 4 4 4" stroke="#6d4ab3" stroke-dasharray="3 3" stroke-width="1.5" fill="none"/><text x="410" y="150" text-anchor="middle" fill="#573c83" font-size="13" transform="rotate(-90 410 150)">Retry</text></g></svg>
