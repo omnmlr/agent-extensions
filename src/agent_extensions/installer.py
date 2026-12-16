@@ -15,8 +15,10 @@ import platform
 import re
 import secrets
 import shutil
+import shlex
 import stat
 import sys
+import unicodedata
 from dataclasses import dataclass
 
 from ._paths import is_link, windows_path_ok
@@ -93,15 +95,38 @@ def _files(agent: str, extension: str) -> dict[Path, bytes]:
     return result
 
 
+def _interpreter() -> str | None:
+    # Do not resolve: a venv interpreter can be a symlink.
+    binary = sys.executable
+    if (not binary or not os.path.isabs(binary) or any(
+        c in "{}" or unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for c in binary
+    )):
+        return None
+    return binary
+
+
+def _isolated_argv(binary: str, argv: list[str]) -> list[str]:
+    return [binary, "-I", "-m", "agent_extensions", *argv]
+
+
+def _setup_shell(argv: list[str]) -> str | None:
+    if os.name == "nt":
+        # PowerShell recognizes typographic quotation marks as delimiters.
+        # Keep unusual paths in structured argv rather than rendering them.
+        if any(any("\u2018" <= c <= "\u201f" for c in token) for token in argv):
+            return None
+        return "& " + " ".join("'" + a.replace("'", "''") + "'" for a in argv)
+    return shlex.join(argv)
+
+
 def _connect(args: argparse.Namespace) -> dict:
     """Render, but never activate, the host's local process configuration."""
     if args.opencode_v1 and args.agent != "opencode":
         return {"exit_code": 2, "error": "--opencode-v1 requires --agent opencode"}
-    binary = sys.executable  # do not resolve: a venv interpreter can be a symlink
-    if (not binary or not os.path.isabs(binary) or any(ord(c) < 32 or c in "{}" for c in binary)
-            or "\x7f" in binary):
+    binary = _interpreter()
+    if binary is None:
         return {"exit_code": 2, "error": "Use an absolute, non-templated interpreter path."}
-    argv = ["-I", "-m", "agent_extensions", "mcp"]
+    argv = _isolated_argv(binary, ["mcp"])[1:]
     name = "agent-extensions"
     if args.agent == "codex":
         snippet = (
@@ -610,6 +635,9 @@ def _setup_plan(args: argparse.Namespace) -> dict:
         "notice": ("Only planned skill paths may be read, not client settings or credentials. "
                    "No host starts. PATH is not proof of version, authorization, or project readers."),
     }
+    binary = _interpreter()
+    if binary:
+        result["installed_cli_argv"] = _isolated_argv(binary, result["cli_argv"][1:])
     if agent is None:
         if len(matches_on_path) > 1:
             message = "More than one host is on PATH. Choose the agent you actually use with --agent."
@@ -648,6 +676,7 @@ def _setup_plan(args: argparse.Namespace) -> dict:
             return {**result, "decision": "review_skill_preview", "skill_preview": {
                 "argv": preview_argv, "plan_sha256": pin, "files": preview["files"],
                 "templates": preview["templates"],
+                **({"installed_argv": _isolated_argv(binary, preview_argv[1:])} if binary else {}),
             }, "message": ("Review the generated contents and exact digest in the selected project. "
                             "This preview does not grant permission to apply it.")}
         reason = preview.get("requires_confirmation") or preview.get("error") or (
@@ -684,7 +713,15 @@ def _emit_setup_plan(args, result, code):
             if "blocked" in result:
                 print("Blocked managed paths: " + ", ".join(result["blocked"]))
             if preview := result.get("skill_preview"):
-                print("From the selected project root: " + " ".join(preview["argv"]))
+                installed = preview.get("installed_argv")
+                if installed and (command := _setup_shell(installed)):
+                    print("From the selected project root: " + command)
+                elif installed:
+                    print("Use skill_preview.installed_argv from --format json or activate the "
+                          "trusted environment; no shell command was rendered.")
+                else:
+                    print("With the trusted environment activated, from the project root: "
+                          + " ".join(preview["argv"]))
                 print("Plan SHA-256: " + preview["plan_sha256"])
                 for item in preview["files"]:
                     print(f"{item['action']}: {item['path']}")
@@ -694,7 +731,15 @@ def _emit_setup_plan(args, result, code):
                 print(f"\nManual {mcp['format'].upper()} preview for {mcp['target']}:\n")
                 print(mcp["snippet"].rstrip())
                 print(mcp["notice"])
-            print("Direct CLI help: " + " ".join(result["cli_argv"]))
+            installed_help = result.get("installed_cli_argv")
+            if installed_help and (command := _setup_shell(installed_help)):
+                print("Direct CLI help: " + command)
+            elif installed_help:
+                print("Use installed_cli_argv from --format json for CLI help; "
+                      "no shell command was rendered.")
+            else:
+                print("Direct CLI help (activate the trusted environment): "
+                      + " ".join(result["cli_argv"]))
     return code
 
 
