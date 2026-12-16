@@ -8,7 +8,9 @@ Keep one objective, its checks, worker submissions and review decisions across
 terminal sessions. Ordinary queue dispatch runs local strict-JSON and SHA-256
 checks, not assignment text. A person or trusted agent session can claim an
 assignment for human or independent review. An explicit foreground
-[Codex native run](#continue-an-objective-with-codex) is also available.
+[Codex native run](#continue-an-objective-with-codex) is also available. To
+send one assigned worker a reviewed brief from a distinct worktree, use
+[opt-in native assignment dispatch](collaboration-worker.md).
 
 ## Start with one file
 

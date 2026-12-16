@@ -1,11 +1,13 @@
-"""Read-only evidence and observability CLI commands. No automatic telemetry."""
+"""Evidence and observability CLI commands. No automatic telemetry."""
 
 from argparse import ArgumentTypeError
 from pathlib import Path
 
 from .._paths import has_network_path_prefix
+from ._input import InputError
 from .benchmark import benchmark
 from .detection import detect
+from .native_benchmark import benchmark_history, run_benchmark
 from .planning import plan_detection
 from .usage import FORMATS, usage
 from .verification import verify
@@ -46,6 +48,14 @@ def _usage_cli(args):
     return result
 
 
+def _native_cli(action, *args, **kwargs):
+    try:
+        return action(*args, **kwargs)
+    except InputError as exc:
+        # These handlers use fixed errors without private arguments or paths.
+        return {"error": str(exc), "exit_code": 2}
+
+
 def register(subparsers):
     check = subparsers.add_parser("verify", help="Check trusted SHA-256 or JSON expectations")
     check.add_argument("manifest", type=_path_argument)
@@ -77,6 +87,35 @@ def register(subparsers):
     score.add_argument("--pin", help="Expected SHA-256 of trusted plan bytes")
     score.set_defaults(handler=lambda args: benchmark(
         args.plan, args.root, args.run, args.recorded_at, args.pin
+    ))
+
+    native = subparsers.add_parser("benchmark-run", help="Run opt-in native Codex SQL coding trials")
+    native.add_argument("--git-exec", type=_path_argument, help="Absolute path to a trusted Git executable")
+    native.add_argument("--codex-exec", type=_path_argument, help="Absolute path to a trusted official Codex CLI")
+    native.add_argument("--profile-sha256", help="Reviewed effective native profile digest; required for matching")
+    native.add_argument("--history", required=True, type=_path_argument, help="Private local results directory")
+    native.add_argument("--run", required=True, help="New lowercase run name")
+    native.add_argument("--model", required=True, help="Codex model to request explicitly")
+    native.add_argument("--model-version", required=True, help="Known revision, or unknown if not exposed")
+    native.add_argument("--reasoning", required=True,
+                        choices=("minimal", "low", "medium", "high", "xhigh"))
+    native.add_argument("--repetitions", type=int, default=1, help="1–3 fresh sessions per task")
+    native.add_argument("--turn-seconds", type=int, default=30, help="5–120 seconds per session")
+    native.add_argument("--allow-native", action="store_true",
+                        help="Authorize native CLI use of signed-in provider allowance")
+    native.set_defaults(handler=lambda args: _native_cli(
+        run_benchmark,
+        args.history, args.run, args.model, args.model_version, args.reasoning,
+        args.repetitions, args.turn_seconds, allow_native=args.allow_native,
+        executable=args.codex_exec, git_exec=args.git_exec, profile_sha256=args.profile_sha256,
+    ))
+
+    history = subparsers.add_parser("benchmark-history", help="List or compare local native benchmark records")
+    history.add_argument("--history", required=True, type=_path_argument)
+    history.add_argument("--baseline", help="Stored baseline run name; requires --candidate")
+    history.add_argument("--candidate", help="Stored candidate run name; requires --baseline")
+    history.set_defaults(handler=lambda args: _native_cli(
+        benchmark_history, args.history, args.baseline, args.candidate
     ))
 
     compare = subparsers.add_parser("detect", help="Compare strictly matched task outcomes")

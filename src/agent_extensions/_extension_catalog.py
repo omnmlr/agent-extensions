@@ -20,7 +20,8 @@ _ROUTES = {
         ("handoff", "import"), ("handoff-brief", "prepare"),
     ),
     "collaboration": (
-        ("runtime", "delegate"), ("runtime", "claim"), ("runtime", "submit"), ("runtime", "review"),
+        ("runtime", "delegate"), ("runtime", "claim"), ("runtime", "dispatch"),
+        ("runtime", "submit"), ("runtime", "review"),
     ),
     "verification": (("verify",), ("mcp",)),
     "observability": (("usage",), ("benchmark",), ("detect",), ("detect-plan",)),
@@ -36,6 +37,9 @@ _REQUIREMENTS = {
     ("perception", "transcribe"): (*_MEDIA, "trusted_whisper_cpp", "compatible_local_weights"),
     ("runtime", "background", "start"): ("installed_virtualenv", "reviewed_launch_plan"),
     ("runtime", "background", "wait"): ("existing_local_receipt",),
+    ("runtime", "dispatch"): ("trusted_installed_codex", "authorized_native_login",
+                              "separate_reviewed_linked_worktree", "private_current_lease_on_stdin",
+                              "reviewed_readable_environment_or_verified_os_read_isolation"),
     ("mcp",): ("selected_local_artifact_directory", "reviewed_manifest_sha256"),
     ("inspect-skill",): ("one_selected_local_skill_file",),
 }
@@ -55,6 +59,12 @@ _OPT_IN = {
     ("runtime", "background", "wait"): {
         "platforms": ("linux",),
         "required_options": ("--max-seconds",),
+    },
+    ("runtime", "dispatch"): {
+        "platforms": ("linux",),
+        "required_options": ("--worker", "--worktree", "--expect-commit", "--codex", "--brief-file",
+                             "--brief-sha256", "--artifact", "--max-seconds", "--allow-agent",
+                             "--confirm-reviewed-readable-environment"),
     },
     ("mcp",): {
         "tool": "ae_verify_pinned",

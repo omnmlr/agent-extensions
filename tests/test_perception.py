@@ -32,6 +32,12 @@ class GuardTests(unittest.TestCase):
                        {"mode": "compare"}, {"other": "file.png"}, {"mode": "describe"},
                        {"mode": "listen", "sampling_gaps": True}, {"sampling_gaps": "yes"},
                        {"audio_stream": 0}, {"audio_streams": True},
+                       {"mode": "listen", "timeline": True}, {"timeline": "yes"},
+                       {"focus": "0,0,100,100"},
+                       {"timeline": True, "focus": "0,0,100,100;invalid"},
+                       {"timeline": True, "focus": [0, 0, 49, 800]},
+                       {"timeline": True, "focus": [False, 0, 100, 800]},
+                       {"timeline": True, "focus": [0, 0, 100, 1001]},
                        {"mode": "listen", "audio_stream": True},
                        {"mode": "listen", "audio_stream": -1},
                        {"mode": "listen", "audio_stream": 16}):
@@ -255,6 +261,115 @@ class RealMediaTests(unittest.TestCase):
             pixel = zlib.decompress(data[41:-16])[1:5]
             self.assertGreater(pixel[channel], 245)
             self.assertEqual(pixel[3], 255)
+
+    def test_timeline_pairs_local_ui_change_and_measured_audio_on_the_cli(self):
+        clip = self.base / "button-error.mkv"
+        subprocess.run([
+            p._tool("ffmpeg"), "-nostdin", "-v", "error",
+            "-f", "lavfi", "-i", "color=0x202A44:s=320x180:r=20:d=6",
+            "-f", "lavfi", "-i",
+            r"aevalsrc=if(between(t\,2.1\,2.18)\,0.5*sin(2*PI*500*t)\,0):d=6:s=16000",
+            "-vf", "drawbox=x=16:y=26:w=288:h=132:c=0xCED4DF:t=fill,"
+            "drawbox=x=192:y=90:w=40:h=30:c=0x323D62:t=fill,"
+            "drawbox=x=192:y=90:w=40:h=30:c=0xF9E15A:t=fill:enable='gte(t,2.25)'",
+            "-c:v", "ffv1", "-threads", "1", "-c:a", "pcm_s16le", str(clip),
+        ], check=True, timeout=15)
+
+        def watch(*more):
+            run = subprocess.run([
+                sys.executable, "-m", "agent_extensions", "perception", "watch",
+                str(clip), "--frames", "4", "--seconds", "6", *more,
+            ], check=True, text=True, capture_output=True, timeout=30)
+            return json.loads(run.stdout)
+
+        baseline = watch()
+        self.assertEqual(baseline["visual"]["candidate_count"], 0)
+        self.assertNotIn("timeline", baseline["visual"])
+        target = self.base / "button-evidence"
+        result = watch("--timeline", "--output", str(target))
+        self.assertFalse(result["native_model_analysis"])
+        self.assertFalse(result["transcription"])
+        visual = result["visual"]
+        self.assertEqual([x["time_s"] for x in visual["frames"]], [0, 2, 2.25, 5.75])
+        timeline = visual["timeline"]
+        self.assertEqual(timeline["audio_status"], "measured")
+        self.assertEqual(len(timeline["candidates"]), 1)
+        event = timeline["candidates"][0]
+        self.assertFalse(event["global_candidate"])
+        self.assertEqual((event["after_s"], event["observed_s"]), (2.0, 2.25))
+        x, y, right, bottom = event["approximate_region_grid"]
+        self.assertTrue(x <= 40 < right and y <= 20 < bottom)
+        self.assertLess(event["global_score"], 0.12)
+        self.assertGreater(event["local_peak_score"], 0.14)
+        self.assertEqual(len(event["overlapping_audio_blocks"]), 1)
+        block = event["overlapping_audio_blocks"][0]
+        self.assertEqual((block["start_s"], block["end_s_exclusive"]), (2, 2.5))
+        self.assertFalse(block["digital_zero"])
+        for side, color in (("before", 0), ("after", 1)):
+            ref = event[f"{side}_frame"]
+            data = (target / ref["file"]).read_bytes()
+            comparable = visual["frames"][1 + color]
+            self.assertEqual(ref["time_s"], comparable["time_s"])
+            self.assertEqual(hashlib.sha256(data).hexdigest(), comparable["sha256"])
+            pixels = zlib.decompress(data[41:-16])
+            sample = pixels[100 * (320 * 4 + 1) + 1 + 200 * 4]
+            self.assertEqual(sample > 200, bool(color))
+            crop = event["focus_pair"][side]
+            self.assertEqual(crop["time_s"], ref["time_s"])
+            cropped = (target / crop["file"]).read_bytes()
+            self.assertEqual(hashlib.sha256(cropped).hexdigest(), crop["sha256"])
+            x0, y0, x1, y1 = crop["preview_bounds"]
+            self.assertTrue(x0 < 200 < x1 and y0 < 100 < y1)
+            self.assertLess((x1 - x0) * (y1 - y0), 320 * 180 // 2)
+            cw, ch = struct.unpack(">II", cropped[16:24])
+            self.assertEqual((cw, ch), (x1 - x0, y1 - y0))
+            offset = (100 - y0) * (cw * 4 + 1) + 1 + (200 - x0) * 4
+            self.assertEqual(zlib.decompress(cropped[41:-16])[offset], sample)
+
+    def test_focus_revisits_subtile_change_and_preserves_full_frame_context(self):
+        clip = self.base / "small-indicator.mkv"
+        subprocess.run([
+            p._tool("ffmpeg"), "-nostdin", "-v", "error",
+            "-f", "lavfi", "-i", "color=0x203040:s=320x180:r=20:d=4",
+            "-vf", "drawbox=x=200:y=100:w=8:h=6:c=0xFFF050:t=fill:enable='gte(t,1.25)'",
+            "-c:v", "ffv1", "-threads", "1", str(clip),
+        ], check=True, timeout=15)
+
+        def watch(*more):
+            run = subprocess.run([
+                sys.executable, "-m", "agent_extensions", "perception", "watch",
+                str(clip), "--frames", "4", "--seconds", "4", "--timeline", *more,
+            ], check=True, text=True, capture_output=True, timeout=30)
+            return json.loads(run.stdout)["visual"]
+
+        full = watch()
+        self.assertEqual(full["timeline"]["candidate_count"], 0)
+        wrong = watch("--region", "0,0,100,100")
+        self.assertEqual(wrong["timeline"]["candidate_count"], 0)
+        target = self.base / "indicator-evidence"
+        visual = watch("--region", "600,500,720,700", "--output", str(target))
+        timeline = visual["timeline"]
+        self.assertEqual(timeline["probe_focus_per_mille"], [600, 500, 720, 700])
+        self.assertEqual(timeline["score_scope"], "requested-focus-only")
+        self.assertEqual(timeline["audio_status"], "missing-track")
+        self.assertEqual(full["probe_count"], visual["probe_count"])
+        self.assertEqual(timeline["candidate_count"], 1)
+        event = timeline["candidates"][0]
+        self.assertEqual((event["after_s"], event["observed_s"]), (1.0, 1.25))
+        self.assertEqual(event["overlapping_audio_blocks"], [])
+        crop = event["focus_pair"]["after"]
+        x0, y0, x1, y1 = crop["preview_bounds"]
+        self.assertTrue(192 <= x0 <= 200 < x1 <= 231 and 90 <= y0 <= 100 < y1 <= 126)
+        full_frame = (target / event["after_frame"]["file"]).read_bytes()
+        self.assertEqual(struct.unpack(">II", full_frame[16:24]), (320, 180))
+        pixels = zlib.decompress(full_frame[41:-16])
+        self.assertGreater(pixels[101 * (320 * 4 + 1) + 1 + 201 * 4], 220)
+        cropped = (target / crop["file"]).read_bytes()
+        self.assertEqual(hashlib.sha256(cropped).hexdigest(), crop["sha256"])
+        cw, ch = struct.unpack(">II", cropped[16:24])
+        self.assertEqual((cw, ch), (x1 - x0, y1 - y0))
+        offset = (101 - y0) * (cw * 4 + 1) + 1 + (201 - x0) * 4
+        self.assertGreater(zlib.decompress(cropped[41:-16])[offset], 220)
 
     def test_explicit_global_audio_index_preserves_source_spec_and_media_start_timing(self):
         with patch.object(p, "_run", wraps=p._run) as runs:
