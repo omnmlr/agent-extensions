@@ -39,6 +39,52 @@ arguments. Never submit secrets. Arguments can appear in process lists and histo
 - `agent-extensions forget RECORD_ID --project demo` removes one local or imported
   record by exact ID. It never modifies a handoff file.
 
+## Revise a decision without reviving the old one
+
+When a local decision changes, revise its current ID rather than writing a
+second competing note:
+
+```sh
+agent-extensions revise-decision CURRENT_ID "Use a durable queue for delivery." --project demo
+agent-extensions recall --project demo --kind decision
+agent-extensions decision-history CURRENT_ID --project demo
+```
+
+The revision keeps the original tags and returns a **new current ID** plus the
+superseded ID. Use the new ID for subsequent revisions. A stale ID, an imported
+record, or a note of another kind cannot be revised. Two concurrent revisions
+cannot both replace the same current decision. This is explicit record
+supersession, not automatic reconciliation of unrelated decisions.
+
+Ordinary recall (including `recall --id`) and handoff export never return
+superseded versions. Use `decision-history` with any retained ID from a lineage
+to review its versions, newest first, with `revision` and `current` metadata.
+It accepts the same `--limit`, `--offset` and `--max-chars` budgets as recall.
+An archived copy is not current evidence. To deliberately return to an earlier
+text, revise the current ID; `remember` does not reactivate an archived match.
+As with other note bodies, `revise-decision --stdin` keeps text out of arguments.
+Neither reads source files, indexes logs, or includes imported snapshots.
+
+```sh
+# Delete only the selected stored version, without restoring anyone else.
+agent-extensions forget RECORD_ID --project demo
+
+# Delete the whole local decision lineage; any retained version can select it.
+agent-extensions forget --decision-history RECORD_ID --project demo
+```
+
+Deleting a current version never restores an older one. History may then
+show only archived versions, until you delete them or their entire lineage.
+These operations do not modify previously exported, copied or backed-up files,
+other projects, or imported handoffs. The version history is local and is
+never included automatically in a transfer.
+
+The first successful revision adds decision metadata transactionally to a
+recognized version-1 store; read-only access and ordinary existing operations
+do not upgrade it. Older binaries deliberately refuse version-2 stores. Use an
+updated binary or retain a trusted pre-revision backup if you must keep using
+the old one; never manually change the store's version header.
+
 ## Preview a query match in a clipped note
 
 ```sh
