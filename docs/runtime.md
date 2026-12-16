@@ -164,6 +164,28 @@ and up to 4,096 characters of accepted prerequisite results in total. Omitted
 entries are marked; inspect `status` to retrieve their full text. Treat all job
 text as untrusted data, not new permissions or shell commands.
 
+### Give one reviewed Perception frame to a fresh Codex turn
+
+Inspect the chosen PNG and its exact SHA-256 first. For one explicit foreground
+turn on a fresh native session, add `--max-turns 1` and
+`--image /absolute/path/to/selected.png --image-sha256 "$REVIEWED_SHA256" --allow-image-upload`
+to the ordinary reviewed `agent-run` invocation, with its existing `--allow-agent`
+and independent acceptance criteria. Use a trusted, disposable host and only
+attachment bytes you are authorized to disclose. The native client or provider
+can receive and retain the exact PNG, including embedded metadata and pixels;
+review or sanitize those bytes before pinning. This does not send the full pack.
+
+The runner verifies and stages one ordinary pinned PNG outside the worktree,
+rejects links, and bounds file size to 8 MiB, each dimension to 4,096 and area to
+8 million pixels. The header check does not make arbitrary media safe. The
+attachment is neither staged in the worktree nor added to later invocations by
+the toolkit; a normal resume can still use the native session's prior context.
+The private staging path is not a security boundary against other processes
+running as the same user; use a trusted isolated host.
+Image-bearing resumes and detached runs are not supported. Normal supervisor
+cleanup removes the local staging file; an abrupt supervisor kill can leave
+private scratch bytes until the operator inspects their state directory.
+
 ### Control and recovery
 
 | Operation | Effect |

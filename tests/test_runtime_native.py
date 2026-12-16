@@ -4,11 +4,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import zlib
 
 
 _FIXTURE = r'''
@@ -24,6 +26,15 @@ for option in ("--ignore-user-config", "--json", "--sandbox", "workspace-write",
 assert "--trust" not in args and "--last" not in args and "--ignore-rules" not in args
 assert "OPENAI_API_KEY" not in os.environ
 assert args[-1] == "-"
+if "--image" in args:
+    import hashlib
+    name = pathlib.Path(args[-3])
+    assert args[-4] == "--image" and args[-2:] == ["--", "-"]
+    assert args.count("--image") == 1 and not name.is_relative_to(root)
+    assert name.name == "reviewed.png" and name.stat().st_mode & 0o777 == 0o400
+    (root / "image-fixture-receipt").write_text(json.dumps({
+        "path": str(name), "digest": hashlib.sha256(name.read_bytes()).hexdigest(),
+    }))
 prompt = sys.stdin.read()
 assert "Implement the sum example" in prompt
 session = "12345678-1234-1234-1234-123456789abc"
@@ -136,6 +147,86 @@ class NativeRuntimeTests(unittest.TestCase):
 
     def trace(self):
         return (self.project / "invocations").read_text().splitlines()
+
+    def reviewed_png(self):
+        def chunk(kind, content):
+            return (struct.pack(">I", len(content)) + kind + content
+                    + struct.pack(">I", zlib.crc32(kind + content)))
+        image = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+                 + chunk(b"IDAT", zlib.compress(b"\x00\x10\x20\x30")) + chunk(b"IEND", b""))
+        path = self.project / "PRIVATE_MARKER-review.png"
+        path.write_bytes(image)
+        return path, hashlib.sha256(image).hexdigest()
+
+    def image_args(self, path, pin):
+        return ("--image", str(path), "--image-sha256", pin, "--allow-image-upload")
+
+    def test_reviewed_png_passes_exact_bytes_to_fresh_turn_and_does_not_reattach(self):
+        selected, pin = self.reviewed_png()
+        result = self.get(*self.launch(turns="1"), *self.image_args(selected, pin), code=1)
+        self.assertFalse(result["gates"][0]["passed"])
+        response = self.project / "image-fixture-receipt"
+        received = json.loads(response.read_text())
+        self.assertEqual(received["digest"], pin)
+        self.assertNotEqual(received["path"], str(selected))
+        self.assertFalse(Path(received["path"]).exists())
+        self.assertEqual(self.trace(), ["start"])
+        before = self.get("agent-status", self.task)
+        self.reject(*self.launch(turns="1"), *self.image_args(selected, pin))
+        self.assertEqual(self.get("agent-status", self.task)["native_turns_admitted"],
+                         before["native_turns_admitted"])
+        response.unlink()
+        self.assertEqual(self.get(*self.launch(turns="1"))["outcome"], "verified")
+        self.assertFalse(response.exists())
+        self.assertEqual(self.trace(), ["start", "resume"])
+
+    def test_reviewed_png_refuses_changed_input_and_links_before_native_admission(self):
+        selected, pin = self.reviewed_png()
+        alias = self.project / "alias.png"
+        alias.symlink_to(selected)
+        self.reject(*self.launch(turns="1"), *self.image_args(alias, pin))
+        self.reject(*self.launch(turns="1"), *self.image_args(selected, pin)[:-1])
+        self.reject(*self.launch(turns="2"), *self.image_args(selected, pin))
+        self.reject(*self.launch(turns="1"), *self.image_args(selected, pin),
+                    "--image", str(selected))
+        selected.write_bytes(selected.read_bytes() + b"altered")
+        self.reject(*self.launch(turns="1"), *self.image_args(selected, pin))
+        self.assertFalse((self.project / "invocations").exists())
+        self.assertEqual(self.get("agent-status", self.task).get("native_turns_admitted", 0), 0)
+        self.assertEqual(list((self.state / "runtime").glob("reviewed-image-*")), [])
+
+    def test_reviewed_png_stage_is_cleaned_after_timeout(self):
+        selected, pin = self.reviewed_png()
+        (self.project / "mode").write_text("before-thread")
+        result = self.get(*self.launch(turns="1", seconds="1"),
+                          *self.image_args(selected, pin), code=1)
+        self.assertEqual(result["outcome"], "timeout")
+        received = json.loads((self.project / "image-fixture-receipt").read_text())
+        self.assertEqual(received["digest"], pin)
+        self.assertFalse(Path(received["path"]).exists())
+
+    def test_reviewed_png_stage_is_cleaned_after_pause(self):
+        selected, pin = self.reviewed_png()
+        (self.project / "mode").write_text("hang")
+        receipt = self.project / "image-fixture-receipt"
+        cmd = self.argv(*self.launch(turns="1", seconds="8"), *self.image_args(selected, pin))
+        with subprocess.Popen(cmd, cwd=self.project, env=self.env, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            try:
+                deadline = time.monotonic() + 4
+                while not receipt.exists() and time.monotonic() < deadline:
+                    time.sleep(.025)
+                self.assertTrue(receipt.exists())
+                self.get("pause", self.task)
+                stdout, stderr = process.communicate(timeout=4)
+                self.assertEqual(process.returncode, 1, stdout + stderr)
+                self.assertEqual(json.loads(stdout)["outcome"], "interrupted")
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate()
+        received = json.loads(receipt.read_text())
+        self.assertFalse(Path(received["path"]).exists())
 
     def acceptance(self, *, basename="owner-manifest.json", maximum=12):
         path = Path(self.temp.name) / basename

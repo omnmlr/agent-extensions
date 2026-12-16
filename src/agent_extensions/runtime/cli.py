@@ -65,6 +65,7 @@ def _dispatch(args):
             max_turns=args.max_turns, max_seconds=args.max_seconds,
             allow_agent=args.allow_agent, manifest=args.acceptance_manifest,
             manifest_sha256=args.acceptance_sha256, observed_token_ceiling=args.observed_token_ceiling,
+            images=args.image, image_pins=args.image_sha256, allow_image_upload=args.allow_image_upload,
         )
     if action == "dispatch":
         from ._collaboration import dispatch
@@ -168,6 +169,13 @@ def register(subparsers):
     native.add_argument("--codex", metavar="ABSOLUTE_EXECUTABLE", required=True)
     native.add_argument("--allow-agent", action="store_true",
                         help="authorize native CLI execution in this reviewed workspace")
+    native.add_argument("--image", action="append", default=[], metavar="ABSOLUTE_PNG",
+                        help="one reviewed PNG for a fresh foreground turn")
+    native.add_argument("--image-sha256", action="append", default=[], metavar="DIGEST",
+                        help="reviewed SHA-256 of the exact PNG bytes")
+    native.add_argument("--allow-image-upload", action="store_true",
+                        help="acknowledge the selected PNG, including embedded metadata, may leave "
+                             "this machine and be retained by the client or provider")
     native.add_argument("--require-check", type=int, action="append", default=[], metavar="JOB")
     native.add_argument("--acceptance-manifest", metavar="ABSOLUTE_FILE",
                         help="operator-reviewed ae.verify.v1 manifest outside the worktree")

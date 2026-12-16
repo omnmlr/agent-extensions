@@ -147,12 +147,14 @@ def review_workspace(cwd, executable):
 
 def run_turn(*, executable, cwd, prompt, session_id, deadline, should_stop,
              on_session, lock_fd=None, model=None, reasoning=None, on_launch=None,
-             expected_home=None):
+             expected_home=None, image=None):
     """Run with existing local Codex setup. Never start sign-in or buy capacity.
 
     Only Codex's machine event stream is interpreted. Never return or store
     raw logs, model messages, shell command strings, paths or provider errors.
     """
+    if image is not None and session_id is not None:
+        raise ValueError("reviewed image input requires a fresh native session")
     if session_id is not None and not _SESSION_ID.fullmatch(session_id):
         raise ValueError("expected a canonical Codex session ID")
     if not isinstance(prompt, str) or not 1 <= len(prompt.encode("utf-8")) <= 16384:
@@ -188,6 +190,8 @@ def run_turn(*, executable, cwd, prompt, session_id, deadline, should_stop,
         argv += ["--model", model]
     if session_id is not None:
         argv += ["resume", session_id]
+    if image is not None:
+        argv.extend(["--image", str(image), "--"])
     argv.append("-")
     with tempfile.TemporaryFile() as source:
         source.write(prompt.encode("utf-8"))
