@@ -19,7 +19,11 @@ cloud session does not inherit your local files or virtual environment.
    Keep the grading inputs and any independent test or measurement outside
    the producer’s write permissions. A worktree alone does not isolate them.
 2. If the host offers `/goal` and its usage is approved, set a checkable
-   condition. For example: `/goal Fix duplicate import rows, run the agreed
+   condition. Optionally preview the host-specific strategy from the installed
+   CLI with `host-goal --host claude-code --confirmed-goal-available
+   --scope local-ui-fix --profile slower --until YOUR_ISO_UTC_CUTOFF`.
+   Review the strategy and use the host command in the existing session;
+   the preview does not start a goal. For example: `/goal Fix duplicate import rows, run the agreed
    regression test, then stop and summarize the changed files for review.`
    Stop on a permissions blocker rather than editing settings or disabling
    hooks. The example condition is not a time or billing cap.
@@ -32,8 +36,8 @@ cloud session does not inherit your local files or virtual environment.
    native session. Use the client’s supported resume controls when available.
 
 Claude can evaluate its own goal. That evaluation can consume usage and
-is not independent verification. Agent Extensions does not alter Claude’s
-pacing, session lifetime or scheduling policy in this workflow.
+is not independent verification. The strategy guides work allocation; Agent Extensions does not alter Claude’s
+model speed, session lifetime or scheduling policy in this workflow.
 
 ## Try the independent gate without launching Claude
 

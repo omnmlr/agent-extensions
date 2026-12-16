@@ -13,7 +13,7 @@ _ROUTES = {
     "persistence": (
         ("runtime", "persist"), ("runtime", "run"), ("runtime", "worker"),
         ("runtime", "pause"), ("runtime", "resume"), ("runtime", "background", "start"),
-        ("runtime", "background", "wait"),
+        ("runtime", "background", "wait"), ("host-goal",),
     ),
     "memory": (
         ("remember",), ("recall",), ("forget",), ("revise-decision",), ("decision-history",),
@@ -50,6 +50,7 @@ _REQUIREMENTS = {
 # an operating-system test; registration says nothing about native host access.
 _OPT_IN = {
     ("inspect-skill",): {},
+    ("host-goal",): {"required_options": ("--host", "--confirmed-goal-available", "--scope", "--until")},
     ("perception", "transcribe"): {
         "required_options": ("--whisper-cli", "--cli-sha256", "--model", "--model-sha256", "--language"),
     },

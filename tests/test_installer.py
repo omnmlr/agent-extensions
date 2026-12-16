@@ -105,45 +105,37 @@ class InstallerTests(unittest.TestCase):
         target.write_text("#!/bin/sh\n: > host-was-run\n", encoding="utf-8")
         target.chmod(0o700)
 
-    def test_antigravity_setup_plan_is_explicit_cli_only_not_a_native_installer(self):
+    def test_antigravity_project_skill_preview_apply_remove_without_host_launch(self):
         self.setup_host("agy")
-        implicit = self.cli("setup-plan", "perception")
-        self.assertEqual(implicit["decision"], "choose_agent")
-        self.assertIsNone(implicit["agent"])
-        self.assertNotIn("antigravity", implicit["agents_on_path"])
+        for policy in ("unknown", "v1"):
+            plan = self.cli("setup-plan", "perception", "--agent", "antigravity", "--readers", policy)
+            self.assertEqual(plan["decision"], "use_cli")
+            self.assertEqual(plan["host_qualification"], "not_verified")
+            self.assertNotIn("skill_preview", plan)
+            self.assertNotIn("mcp_preview", plan)
         for extension in ("persistence", "perception"):
-            for policy in ("unknown", "none", "v1", "v2"):
-                with self.subTest(extension=extension, readers=policy):
-                    plan = self.cli("setup-plan", extension, "--agent", "antigravity", "--readers", policy)
-                    self.assertEqual(plan["agent_selection"], "explicit")
-                    self.assertEqual(plan["decision"], "use_cli")
-                    self.assertEqual(plan["host_qualification"], "not_verified")
-                    self.assertFalse(plan["applied"])
-                    self.assertFalse(plan["reader_policy_inferred"])
-                    self.assertNotIn("skill_preview", plan)
-                    self.assertNotIn("mcp_preview", plan)
-            command = plan["installed_cli_argv"]
-            self.assertEqual(command[:4], [sys.executable, "-I", "-m", "agent_extensions"])
-            # A detached wheel proves cold-shell copy/paste. The source-only
-            # suite intentionally has to use its existing import path.
-            entry = ([command[0], *command[2:]]
-                     if Path(installer.__file__).resolve().parents[1].name == "src" else command)
-            proc = subprocess.run(entry, cwd=self.project, env=self.env,
-                                  text=True, capture_output=True, timeout=10, check=False)
-            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            self.assertIn("--help", proc.stdout)
-        text_plan = subprocess.run(
-            [sys.executable, "-m", "agent_extensions", "setup-plan", "perception",
-             "--agent", "antigravity", "--format", "text"],
-            cwd=self.project, env=self.env, text=True, capture_output=True, timeout=10, check=False,
-        )
-        self.assertEqual(text_plan.returncode, 0, text_plan.stderr)
-        self.assertIn("not verified or planned", text_plan.stdout)
-        self.assertIn("Direct CLI help:", text_plan.stdout)
-        self.cli("enable", "perception", "--agent", "antigravity", code=2)
+            plan = self.cli("setup-plan", extension, "--agent", "antigravity", "--readers", "none")
+            self.assertEqual(plan["decision"], "review_skill_preview")
+            self.assertFalse(plan["applied"])
+            self.assertEqual(plan["host_qualification"], "not_verified")
+            self.assertIn("share one project skill copy", plan["notice"])
+            preview = plan["skill_preview"]
+            self.assertEqual(len(preview["files"]), 2)
+            self.assertFalse(any(path.is_file() for path in self.project.rglob("*")))
+            args = ("enable", extension, "--agent", "antigravity", *_CLEAN_READER)
+            self.cli(*args, "--apply", code=2)
+            self.cli(*args, "--apply", "--expect-plan", "0" * 64, code=2)
+            self.assertFalse(any(path.is_file() for path in self.project.rglob("*")))
+            self.assertTrue(self.cli(*args, "--apply", "--expect-plan", preview["plan_sha256"])["applied"])
+            target = self.project / ".agents" / "skills" / f"ae-{extension}" / "SKILL.md"
+            self.assertTrue(target.is_file())
+            self.assertIn("Only act on an explicit request", target.read_text(encoding="utf-8"))
+            remove = ("uninstall", "--extension", extension, "--agent", "antigravity")
+            pin = self.cli(*remove, "--plan-digest")["plan_sha256"]
+            self.assertTrue(self.cli(*remove, "--apply", "--expect-plan", pin)["applied"])
+            self.assertFalse(target.exists())
         self.cli("connect", "--agent", "antigravity", code=2)
         self.assertFalse((self.project / "host-was-run").exists())
-        self.assertEqual(list(self.project.iterdir()), [])
         self.assertEqual(list(self.home.iterdir()), [])
 
     @unittest.skipUnless(os.name == "posix", "POSIX PATH probes")

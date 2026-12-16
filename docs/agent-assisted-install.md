@@ -91,14 +91,14 @@ known times or work with short windows rather than guessing the clip end.
   `--agent claude-code`. When installed and visible, request
   `/ae-persistence` or `/ae-perception` explicitly. Otherwise use the
   reviewed CLI in the current session and its own approved native controls.
-- **Google Antigravity:** Use the reviewed CLI and the above prompt in the
-  App, IDE, CLI, or remote repository environment if it has prerequisites.
-  Use `setup-plan persistence --agent antigravity --format text` for the
-  direct installed-interpreter route. Do not select Codex just to place files
-  in a shared skill folder. This plan does not manage Antigravity's native
-  skills or change its config. If you want the native entry points, preview
-  the [local Antigravity skill bundle](../plugins/antigravity/README.md)
-  separately before approving any profile installation.
+- **Google Antigravity:** Start with the reviewed CLI, or preview the intended
+  project skill with `setup-plan perception --agent antigravity --readers none --format text`
+  after confirming that no OpenCode reader will use this checkout (use `v2`
+  when applicable). Apply only the reviewed digest. The shared project skill
+  lives in `.agents/skills`; uninstalling it also removes that Codex-visible
+  copy. This does not configure Antigravity MCP or start a session. Use the
+  [local bundle](../plugins/antigravity/README.md) instead if you prefer a
+  separately approved profile install; do not install both in the same context.
 - **OpenCode:** For verified v2 readers, preview a specific flagship with
   `setup-plan perception --agent opencode --readers v2 --format text`.
   Use `@ae-perception` or `@ae-persistence` if discovered. With v1 or unknown

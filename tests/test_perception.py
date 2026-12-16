@@ -36,7 +36,9 @@ class GuardTests(unittest.TestCase):
                        {"mode": "listen", "timeline": True}, {"timeline": "yes"},
                        {"timeline": True, "review_pack": True},
                        {"mode": "listen", "review_pack": True, "output": "not-created"},
-                       {"review_pack": "yes"},
+                       {"review_pack": "yes"}, {"detail": True}, {"detail": "yes"},
+                       {"detail": True, "frames": 4, "output": "not-created"},
+                       {"mode": "listen", "detail": True, "frames": 3, "output": "not-created"},
                        {"focus": "0,0,100,100"},
                        {"timeline": True, "focus": "0,0,100,100;invalid"},
                        {"timeline": True, "focus": [0, 0, 49, 800]},
@@ -391,6 +393,35 @@ class RealMediaTests(unittest.TestCase):
             pixel = zlib.decompress(data[41:-16])[1:5]
             self.assertGreater(pixel[channel], 245)
             self.assertEqual(pixel[3], 255)
+
+    def test_detail_cli_redecodes_source_at_higher_resolution(self):
+        source = self.base / "detail-native.mkv"
+        subprocess.run([
+            p._tool("ffmpeg"), "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+            "testsrc2=size=1600x900:rate=4:duration=1",
+            "-c:v", "ffv1", "-threads", "1", str(source),
+        ], check=True, timeout=15)
+        outputs = []
+        for mode in ("standard", "detail"):
+            target = self.base / ("detail-preview-" + mode)
+            args = [sys.executable, "-m", "agent_extensions", "perception", "watch",
+                    str(source), "--seconds", "0.8", "--frames", "2", "--output", str(target)]
+            if mode == "detail":
+                args.append("--detail")
+            result = json.loads(subprocess.run(
+                args, check=True, capture_output=True, text=True, timeout=30,
+            ).stdout)
+            frames = result["visual"]["frames"]
+            for frame in frames:
+                png = (target / frame["file"]).read_bytes()
+                self.assertEqual(struct.unpack(">II", png[16:24]),
+                                 (frame["width"], frame["height"]))
+                self.assertEqual(hashlib.sha256(png).hexdigest(), frame["sha256"])
+            outputs.append(frames)
+        standard, detail = outputs
+        self.assertEqual([f["time_s"] for f in standard], [f["time_s"] for f in detail])
+        self.assertEqual({(f["width"], f["height"]) for f in standard}, {(960, 540)})
+        self.assertEqual({(f["width"], f["height"]) for f in detail}, {(1600, 900)})
 
     def test_aligned_video_cli_brackets_local_shift_and_measures_audio(self):
         def render(name, flip, tone, gain, audio=True):

@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # newer files left over in build/lib; the checkout may also hold private data.
 _METADATA = ("pyproject.toml", "README.md", "LICENSE")
 _MODULES = {
-    "": "__init__ __main__ _extension_catalog _mcp_verification _paths _perception_cues _perception_index _perception_output _perception_pack _regions _skill_templates briefing installer mcp perception skill_inspect transcription",
+    "": "__init__ __main__ _extension_catalog _mcp_verification _paths _perception_cues _perception_index _perception_output _perception_pack _regions _skill_templates briefing host_goal installer mcp perception skill_inspect transcription",
     "evidence": "__init__ __main__ _benchmark_plans _input _sql_suite benchmark detection native_benchmark planning usage verification",
     "memory": "__init__ _content _handoff _store",
     "runtime": "__init__ __main__ _background _background_cli _background_launch _background_wait _checks _collaboration _evidence _handoff _native _native_background _native_evidence _native_turn "
@@ -30,7 +30,7 @@ _SOURCES = tuple(
     for package, modules in _MODULES.items() for stem in modules.split()
 )
 _TESTS = (
-    "array_length background_checks background_wait briefing detection_planning evidence foundation installer mcp mcp_pinned memory memory_cli native_benchmark perception perception_cues perception_index perception_regions runtime runtime_cli runtime_collaboration runtime_native runtime_native_background runtime_native_evidence runtime_worker skill_inspect transcription transcription_benchmark transcription_fixture windows_paths"
+    "array_length background_checks background_wait briefing detection_planning evidence foundation host_goal installer mcp mcp_pinned memory memory_cli native_benchmark perception perception_cues perception_index perception_regions runtime runtime_cli runtime_collaboration runtime_native runtime_native_background runtime_native_evidence runtime_worker skill_inspect transcription transcription_benchmark transcription_fixture windows_paths"
 ).split()
 _EXAMPLES = (
     "examples/resume.py", "benchmarks/transcription.py", "benchmarks/transcription_fixture.py",
