@@ -27,6 +27,8 @@ class TurnResult:
     session_id: str | None
     duration_seconds: float
     usage: dict[str, int] | None
+    # Only explicit returns before Popen prove that this admission did not launch.
+    launch_observation: str = "unknown"
 
 
 def trusted_executable(value):
@@ -166,9 +168,9 @@ def run_turn(*, executable, cwd, prompt, session_id, deadline, should_stop,
     current = session_id
     usage = None
     if should_stop():
-        return TurnResult("interrupted", None, current, 0., None)
+        return TurnResult("interrupted", None, current, 0., None, "not_started")
     if start >= deadline:
-        return TurnResult("timeout", None, current, 0., None)
+        return TurnResult("timeout", None, current, 0., None, "not_started")
     argv = [
         str(executable), "exec",
         "-c", 'approval_policy="never"',
@@ -193,9 +195,9 @@ def run_turn(*, executable, cwd, prompt, session_id, deadline, should_stop,
         # Recheck cancellation and any approved scope fingerprint closest to
         # Popen, after writing the prompt but before a native process starts.
         if should_stop():
-            return TurnResult("interrupted", None, current, time.monotonic() - start, None)
+            return TurnResult("interrupted", None, current, time.monotonic() - start, None, "not_started")
         if time.monotonic() >= deadline:
-            return TurnResult("timeout", None, current, time.monotonic() - start, None)
+            return TurnResult("timeout", None, current, time.monotonic() - start, None, "not_started")
         try:
             proc = subprocess.Popen(
                 argv, cwd=project, env=env, stdin=source, stdout=subprocess.PIPE,
@@ -292,4 +294,4 @@ def run_turn(*, executable, cwd, prompt, session_id, deadline, should_stop,
                 _cancel(proc)
             finally:
                 proc.stdout.close()
-    return TurnResult(outcome, proc.returncode, current, time.monotonic() - start, usage)
+    return TurnResult(outcome, proc.returncode, current, time.monotonic() - start, usage, "started")

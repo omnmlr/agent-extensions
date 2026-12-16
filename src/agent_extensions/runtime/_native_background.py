@@ -103,6 +103,8 @@ def _scope(db, runtime, request_id, tid, context, ids, max_turns, max_seconds):
             raise RuntimeProblem("native background gates must be standalone SHA-256 jobs")
         gates.append({"id": jid, "path": row["label"], "expected": row["expected"]})
     existing = _native._row(db, tid)
+    if _native._fresh_start_blocked(db, tid, existing):
+        raise RuntimeProblem(_native._RECOVERY_GUIDANCE)
     if existing is not None and (
         existing["executable"] != context["executable"]
         or existing["codex_home"] != context["codex_home"]
