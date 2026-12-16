@@ -78,6 +78,13 @@ def note(text: str, kind: str, tags, *, local: bool = True) -> dict:
     return {"kind": kind, "text": clean(text), "tags": sorted({label(t) for t in sequence(tags, 8)})}
 
 
+
+def revision(value: str) -> str:
+    """Validate an inert user-supplied Git object label without invoking Git."""
+    if not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{7,64}", value):
+        raise ValueError("Revision must be null or a short/full lowercase Git object ID.")
+    return value
+
 def reference(value: str) -> str:
     """A path is an inert reference. Do not resolve or open it."""
     value = clean(value, 256)
