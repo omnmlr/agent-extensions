@@ -656,6 +656,13 @@ def _setup_plan(args: argparse.Namespace) -> dict:
         else:
             message = "No supported agent found on PATH. Use the CLI, or explicitly select a known host."
         return {**result, "decision": "choose_agent", "message": message}
+    if agent == "antigravity":
+        return {**result, "decision": "use_cli", "host_qualification": "not_verified",
+                "notice": ("No Antigravity binary, skill files, client settings, or credentials "
+                           "were inspected. No host starts and this plan never writes files."),
+                "message": ("Use the reviewed installed CLI in your Antigravity session if it has "
+                            "a supported shell and dependencies. Native skills, MCP and launch "
+                            "are not verified or planned for Antigravity.")}
     if agent == "opencode" and args.readers == "none":
         return {**result, "decision": "reader_conflict", "exit_code": 2,
                 "message": "OpenCode cannot be the selected skill host when declaring no OpenCode readers."}
@@ -798,7 +805,8 @@ def register(subparsers) -> None:
     setup = subparsers.add_parser("setup-plan", help="Guide agent setup without writing or launching clients")
     setup.add_argument("extension", choices=EXTENSIONS)
     setup.add_argument("--project", default=".", metavar="PATH", help="Existing local project directory")
-    setup.add_argument("--agent", choices=list(HOSTS), help="Select the intended host explicitly")
+    setup.add_argument("--agent", choices=[*HOSTS, "antigravity"],
+                       help="Select the intended client; Antigravity has CLI-only planning")
     setup.add_argument("--readers", choices=("unknown", "none", "v1", "v2"), default="unknown",
                        help=("Owner-reviewed OpenCode readers: none, v1 present, all v2, or unknown. "
                              "This is never inferred from PATH."))

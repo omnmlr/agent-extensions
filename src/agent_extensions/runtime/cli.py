@@ -5,7 +5,7 @@ import json
 import sys
 
 from ._queue import PROFILES, Runtime
-from ._store import RuntimeProblem, StorageContention
+from ._store import RuntimeProblem, RuntimeStateReadOnly, StorageContention
 
 
 def _read_lease():
@@ -30,6 +30,8 @@ def _handle(args):
         return _dispatch(args)
     except StorageContention as problem:
         return problem.receipt()
+    except RuntimeStateReadOnly as problem:
+        return {"error": str(problem), "status": "state_read_only", "exit_code": 2}
 
 
 def _dispatch(args):

@@ -69,8 +69,10 @@ known times or work with short windows rather than guessing the clip end.
   reviewed CLI in the current session and its own approved native controls.
 - **Google Antigravity:** Use the reviewed CLI and the above prompt in the
   App, IDE, CLI, or remote repository environment if it has prerequisites.
-  Do not select Codex just to place files in a shared skill folder. The
-  installer does not currently target Antigravity or change its config.
+  Use `setup-plan persistence --agent antigravity --format text` for the
+  direct installed-interpreter route. Do not select Codex just to place files
+  in a shared skill folder. This plan does not manage Antigravity's native
+  skills or change its config.
 - **OpenCode:** For verified v2 readers, preview a specific flagship with
   `setup-plan perception --agent opencode --readers v2 --format text`.
   Use `@ae-perception` or `@ae-persistence` if discovered. With v1 or unknown
@@ -96,6 +98,11 @@ known times or work with short windows rather than guessing the clip end.
    `& $AE_PY -I -m agent_extensions --version`) and run the
    [offline recovery example](../examples/resume.py). The CLI is usable
    without agent-specific files. Do not test in the owner's existing state.
+   A working preview in a read-only session does not make durable state
+   available. If the offline example cannot create temporary files or task
+   creation reports read-only state, explain that limitation. Do not move
+   private state elsewhere or promise background recovery without an
+   authorized writable environment.
 3. If the user wants native shortcuts, confirm the target client, extension
    IDs and [OpenCode reader case](adapters.md#check-the-opencode-version-before-installing-skills).
    Use a trusted local project; on macOS/Linux also use a trusted PATH.

@@ -105,6 +105,47 @@ class InstallerTests(unittest.TestCase):
         target.write_text("#!/bin/sh\n: > host-was-run\n", encoding="utf-8")
         target.chmod(0o700)
 
+    def test_antigravity_setup_plan_is_explicit_cli_only_not_a_native_installer(self):
+        self.setup_host("agy")
+        implicit = self.cli("setup-plan", "perception")
+        self.assertEqual(implicit["decision"], "choose_agent")
+        self.assertIsNone(implicit["agent"])
+        self.assertNotIn("antigravity", implicit["agents_on_path"])
+        for extension in ("persistence", "perception"):
+            for policy in ("unknown", "none", "v1", "v2"):
+                with self.subTest(extension=extension, readers=policy):
+                    plan = self.cli("setup-plan", extension, "--agent", "antigravity", "--readers", policy)
+                    self.assertEqual(plan["agent_selection"], "explicit")
+                    self.assertEqual(plan["decision"], "use_cli")
+                    self.assertEqual(plan["host_qualification"], "not_verified")
+                    self.assertFalse(plan["applied"])
+                    self.assertFalse(plan["reader_policy_inferred"])
+                    self.assertNotIn("skill_preview", plan)
+                    self.assertNotIn("mcp_preview", plan)
+            command = plan["installed_cli_argv"]
+            self.assertEqual(command[:4], [sys.executable, "-I", "-m", "agent_extensions"])
+            # A detached wheel proves cold-shell copy/paste. The source-only
+            # suite intentionally has to use its existing import path.
+            entry = ([command[0], *command[2:]]
+                     if Path(installer.__file__).resolve().parents[1].name == "src" else command)
+            proc = subprocess.run(entry, cwd=self.project, env=self.env,
+                                  text=True, capture_output=True, timeout=10, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("--help", proc.stdout)
+        text_plan = subprocess.run(
+            [sys.executable, "-m", "agent_extensions", "setup-plan", "perception",
+             "--agent", "antigravity", "--format", "text"],
+            cwd=self.project, env=self.env, text=True, capture_output=True, timeout=10, check=False,
+        )
+        self.assertEqual(text_plan.returncode, 0, text_plan.stderr)
+        self.assertIn("not verified or planned", text_plan.stdout)
+        self.assertIn("Direct CLI help:", text_plan.stdout)
+        self.cli("enable", "perception", "--agent", "antigravity", code=2)
+        self.cli("connect", "--agent", "antigravity", code=2)
+        self.assertFalse((self.project / "host-was-run").exists())
+        self.assertEqual(list(self.project.iterdir()), [])
+        self.assertEqual(list(self.home.iterdir()), [])
+
     @unittest.skipUnless(os.name == "posix", "POSIX PATH probes")
     def test_setup_plan_routes_missing_multiple_and_explicit_unavailable_agents(self):
         none = self.cli("setup-plan", "memory")
