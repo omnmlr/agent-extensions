@@ -1,8 +1,11 @@
 # <img src="assets/mark.svg" width="36" height="36" alt=""> Agent Extensions
 
-**Extend what your coding agent can do.** Give Claude Code, Codex and OpenCode
-a local toolkit for resuming work, passing context between agents, inspecting
-recordings and checking results against your own criteria.
+**Extend what your coding agent can do.** Keep work moving across
+interruptions and investigate what happened in a recording. Use the local
+toolkit from Claude Code, Google Antigravity, OpenCode or Codex where the
+[client and environment support it](docs/adapters.md#flagship-routes-by-client).
+Share selected context between agents and check results against your own
+criteria.
 
 Keep the agent you already use. A Python CLI implements the tools; optional
 project skills help your agent discover them. The toolkit needs no hosted
