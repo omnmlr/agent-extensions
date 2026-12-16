@@ -2,6 +2,36 @@
 
 This is a development checkpoint, not a release record. Start with [architecture](architecture.md), [contribution checks](../CONTRIBUTING.md), and [development acceptance](development-acceptance.md). The CLI and project skills build on the existing Python and SQLite foundation. Success means a developer can complete the workflow below, not merely install a skill or produce a green check.
 
+## Current checkpoint: after PR #76
+
+Main `dc41b72f607ef35ba2ecd089648e809746d85eb4` (tree `fdf8a0916fecf522d9b8f2c6297f07eab19c5da9`)
+reflects the following changes. Earlier sections preserve historical
+snapshots, not current readiness claims.
+
+| Extension | Current development capability and evidence |
+| --- | --- |
+| Persistence | Opt-in bounded Codex runner and reviewed finite Linux background startup, including a short one-shot delay ([#72](https://github.com/omnmlr/agent-extensions/pull/72)). Simulated child processes verified delayed start, cancellation and exact-session recovery, not live model work. |
+| Perception | [#73](https://github.com/omnmlr/agent-extensions/pull/73) uses reviewed timed captions and a user-supplied offset to select short visual review windows. A wrong-offset control missed the intended UI change. The [parcel replay](../examples/perception-parcel/README.md) illustrates how to inspect a localized mismatch, find the faulty calculation input and independently check the fix. Neither result proves automated interpretation. |
+| Memory | [#76](https://github.com/omnmlr/agent-extensions/pull/76) carries explicitly selected current local decisions with a paused task. Superseded, imported and unrelated records are not silently included. Review the receiver's exact draft separately. |
+| Collaboration | [#74](https://github.com/omnmlr/agent-extensions/pull/74) adds evidence that separately scoped selected jobs overlap under faster and normal profiles, while slower declines a concurrent start and allows the still-queued job later. These controlled child traces do not measure model speed, tokens or cost. |
+| Verification | Pinned completion gates and separate review still decide acceptance. The dispatch witness observes submitted outputs remain unverified until a distinct artifact review. Previous corrective fixtures distinguish a child claiming completion from satisfying the requirement. |
+| Observability | [#75](https://github.com/omnmlr/agent-extensions/pull/75) checks a proposed Linux benchmark against a chosen historical baseline before launching anything. It reports known incompatibilities without promising a match or probing effective provider inputs. |
+| Interoperability | Reviewed handoff drafts and portable skills are usable now. A [separate OpenCode experiment](https://github.com/omnmlr/agent-extensions/blob/08157c51e51fdefe1b3ba4776c6c5378863c0694/docs/research/opencode-reviewed-handoff-fixture.md) ran three times with a real pinned binary and a scripted local backend: rejected an altered brief, handed only the reviewed draft into the same native session, and retained prior allowed context. No production OpenCode launch or live model inference was qualified. |
+
+The combined tree passed [nine hosted checks](https://github.com/omnmlr/agent-extensions/actions/runs/49753573759).
+It passed 515 of 516 strict installed Linux tests: 29 actual decoder cases,
+12 recognition fixture subprocess cases, and one expected managed-native
+skip. These are software and fixture checks, not provider or model
+performance measurements.
+
+For the next live qualification, use the [operator kit](../examples/live_qualification/README.md)
+on an authorized isolated host with an eligible included native allowance.
+There is no approved paid route. Preserve a host refusal rather than
+modifying its protections or seeking unrelated credentials. Developers
+can install and use local functionality without that live gate, but
+release approval, native provider coverage and actual model-led task
+continuation remain open.
+
 ## Baseline — 2026-12-16
 
 - Main `cc14835c937bb9f58b12534b188336de39d9e707` incorporates [PR #38](https://github.com/omnmlr/agent-extensions/pull/38). The original branch is still present.
