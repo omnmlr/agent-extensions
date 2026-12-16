@@ -14,13 +14,13 @@ Keep the agent you already use.
 <tr>
 <td width="50%" valign="top">
 <h3><img src="assets/readme/infinity.svg" width="24" height="24" alt=""> Persistence</h3>
-Save the objective, pace the work, and resume from a checkpoint. Check the result before calling it done.
-<a href="#how-persistence-works">Explore Persistence ↓</a>
+<p>Save the objective, pace the work, and resume from a checkpoint. Check the result before calling it done.</p>
+<p><a href="#how-persistence-works">Explore Persistence ↓</a></p>
 </td>
 <td width="50%" valign="top">
 <h3><img src="assets/readme/scan-eye.svg" width="24" height="24" alt=""> Perception</h3>
-Find the moment a recording changes, inspect the frames and audio around it, and compare revisions.
-<a href="#how-perception-works">Explore Perception ↓</a>
+<p>Find the moment a recording changes, inspect the frames and audio around it, and compare revisions.</p>
+<p><a href="#how-perception-works">Explore Perception ↓</a></p>
 </td>
 </tr>
 </table>
