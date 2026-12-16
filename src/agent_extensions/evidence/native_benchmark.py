@@ -209,8 +209,7 @@ def run_benchmark(path, run, model, model_version, reasoning, repeats, seconds, 
         directory.mkdir(mode=0o700)
     except OSError:
         raise InputError("run directory already exists or is inaccessible; choose a new name") from None
-    suite_hash = _digest([suite.REVISION, suite.SAMPLE,
-                          [(c.name, c.prompt, c.expected) for c in suite.CASES]])
+    suite_hash = suite.suite_identity()
     report = {
         "schema": "ae.eval.v1", "kind": "fixture" if fixture else "measurement", "run": run,
         "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

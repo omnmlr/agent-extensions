@@ -1,6 +1,8 @@
 """Small, public SQL synthesis suite with a confined, deterministic grader."""
 
 from dataclasses import dataclass
+from hashlib import sha256
+import json
 from pathlib import Path
 import random
 import sqlite3
@@ -88,6 +90,16 @@ CASES = (
             WHERE status='paid' GROUP BY ordered_day)
             SELECT ordered_day,SUM(daily) OVER (ORDER BY ordered_day) FROM days ORDER BY ordered_day"""),
 )
+
+
+# Fingerprint shipped with the original native SQL benchmark. Keep recognizing
+# it if future releases change the bundled tasks.
+LEGACY_SUITE_SHA256 = "6b68e0a932f43083c41a7ac48ed7c730f40fc1b7a0aae929f2ce140ecc9eed56"
+
+
+def suite_identity():
+    payload = [REVISION, SAMPLE, [(case.name, case.prompt, case.expected) for case in CASES]]
+    return sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
 def _fixture(db, seed):

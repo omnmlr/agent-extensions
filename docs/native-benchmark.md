@@ -53,4 +53,7 @@ produce a matched historical verdict. Runs started in the same UTC second are in
 not scored as wrong model answers. Unchanged results are not proof of
 equivalence. These public tasks are related and may be known to the model;
 they are a smoke test, not a representative or truly held-out model benchmark.
-An observed difference does not establish that a provider changed a model.
+For bundled SQL reports, history and `detect` report descriptive pass-count
+deltas only, without a significance verdict. Previously stored reports remain
+readable and trial records are not rewritten. An observed difference does not
+establish that a provider changed a model.

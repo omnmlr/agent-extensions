@@ -159,12 +159,41 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(good["counts"], {"pass": 6})
             self.assertEqual(bad["counts"], {"fail": 6})
             self.assertEqual(bad["report"]["kind"], "fixture")
-            self.assertEqual(bad["comparison"]["verdict"], "observed_regression")
+            self.assertEqual(bad["comparison"]["verdict"], "matched_descriptive")
+            self.assertEqual(bad["comparison"]["pass_count_delta"], -6)
+            self.assertNotIn("p_two_sided", bad["comparison"])
             self.assertEqual(bad["comparison"]["cause"], "unknown")
-            self.assertEqual(benchmark_history(history, "baseline", "current")["exit_code"], 1)
+            self.assertEqual(benchmark_history(history, "baseline", "current")["exit_code"], 0)
             self.assertEqual(len(benchmark_history(history)["history"]), 2)
             with self.assertRaisesRegex(ValueError, "already exists"):
                 self.invoke(history, "current", fixture(False), hour=1)
+
+    def test_legacy_sql_report_remains_descriptive_without_relabeled_trials(self):
+        from copy import deepcopy
+        from agent_extensions.evidence.detection import compare
+
+        def fixture(**kw):
+            case = next(c for c in suite.CASES if c.prompt == kw["prompt"])
+            (kw["cwd"] / "answer.json").write_text(json.dumps({"query": case.expected}))
+            return SimpleNamespace(outcome="completed", returncode=0, usage=None)
+
+        with TemporaryDirectory() as tmp:
+            result = self.invoke(Path(tmp) / "h", "old", fixture)
+            legacy = result["report"]
+            self.assertEqual(legacy["suite_sha256"], suite.LEGACY_SUITE_SHA256)
+            baseline = deepcopy(legacy)
+            current = deepcopy(legacy)
+            current["run"], current["recorded_at"] = "new", "2040-01-01T01:00:00Z"
+            for case in current["cases"]:
+                case["trials"][0]["status"] = "fail"
+            frozen = deepcopy(current)
+            with patch("agent_extensions.evidence.detection.suite_identity", return_value="b" * 64):
+                # Even after a future suite revision, original stored reports remain descriptive.
+                desc = compare(baseline, current)
+                self.assertEqual(desc["pass_count_delta"], -6)
+                self.assertEqual(desc["verdict"], "matched_descriptive")
+                self.assertNotIn("p_two_sided", desc)
+            self.assertEqual(current, frozen)
 
     def test_unknown_profile_prevents_comparison_and_limit_is_not_a_wrong_answer(self):
         def fixture(**_):
