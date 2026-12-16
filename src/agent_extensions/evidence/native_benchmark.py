@@ -18,10 +18,12 @@ import time
 from .._paths import is_link, windows_path_ok
 from . import _benchmark_plans as plans, _sql_suite
 from ._input import InputError, MIB, SHA256, matches, read_file, require, strict_json
-from .detection import compare, validate_report
+from .detection import compare, matching_differences, validate_report
 
 _RUN = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
 _SCOPE = "public developer tasks; compare only identical plan and model settings"
+_HISTORY_SCAN_LIMIT = 512
+_VISIBLE_BASELINES_PER_GROUP = 12
 
 
 def _digest(value):
@@ -64,31 +66,89 @@ def _read_run(root, name):
 def _history_results(root):
     try:
         with os.scandir(root) as listing:
-            names = sorted(x.name for _, x in zip(range(512), listing)
+            names = sorted(x.name for _, x in zip(range(_HISTORY_SCAN_LIMIT), listing)
                            if _RUN.fullmatch(x.name) and x.is_dir(follow_symlinks=False))
     except OSError:
         raise InputError("cannot read local benchmark history") from None
     for name in names:
         try:
             yield _read_run(root, name)
+        except ValueError:
+            continue  # Unreadable, malformed or non-owned records are not comparable evidence.
+
+
+def _history_summary(report):
+    plan = plans.known_plan(report)
+    return {"run": report["run"], "recorded_at": report["recorded_at"], "kind": report["kind"],
+            "plan": plan.name if plan else "unknown", "model": report["settings"]["model"],
+            "model_version": report["settings"]["model_version"],
+            "outcomes": dict(Counter(t["status"] for c in report["cases"] for t in c["trials"]))}
+
+
+def _known_inputs_pinned(report):
+    plan = plans.known_plan(report)
+    if plan is not None and plan.name != "sql":
+        try:
+            plans.family_summary(report, plan)
         except InputError:
-            continue  # Incomplete, malformed or non-owned folder is not comparable evidence.
+            return False
+    return True
 
 
-def benchmark_history(path, baseline=None, candidate=None):
+def _baseline_report(path, selected, reports):
+    target = _history_summary(selected)
+    target_outcomes = target["outcomes"]
+    selected_complete = not (target_outcomes.get("limited") or target_outcomes.get("unknown"))
+    selected_pinned = _known_inputs_pinned(selected)
+    eligible, blocked = [], []
+    for report in reports:
+        if report["run"] == selected["run"]:
+            continue
+        summary = {**_history_summary(report), "reasoning": report["settings"]["reasoning"]}
+        reasons = matching_differences(report, selected)
+        if not selected_pinned:
+            reasons.append("candidate_unpinned_plan_inputs")
+        if not _known_inputs_pinned(report):
+            reasons.append("baseline_unpinned_plan_inputs")
+        if not selected_complete:
+            reasons.append("candidate_incomplete_trials")
+        outcomes = summary["outcomes"]
+        if outcomes.get("limited") or outcomes.get("unknown"):
+            reasons.append("baseline_incomplete_trials")
+        (blocked if reasons else eligible).append({**summary, "blocked_by": reasons})
+
+    recommended = eligible[0]["run"] if eligible else None
+    return {
+        "inspection": "baseline-eligibility", "scope": _SCOPE,
+        "candidate": {**target, "reasoning": selected["settings"]["reasoning"]},
+        "entry_scan_limit": _HISTORY_SCAN_LIMIT, "visible_per_group": _VISIBLE_BASELINES_PER_GROUP,
+        "other_valid_records_scanned": len(eligible) + len(blocked),
+        "eligible_in_scan": len(eligible), "blocked_in_scan": len(blocked),
+        "eligible_baselines": eligible[:_VISIBLE_BASELINES_PER_GROUP],
+        "blocked_runs": blocked[:_VISIBLE_BASELINES_PER_GROUP],
+        "recommended_baseline_in_scan": recommended,
+        "compare_argv": (["agent-extensions", "benchmark-history", f"--history={path}",
+                          "--baseline", recommended, "--candidate", selected["run"]]
+                         if recommended else None),
+        "interpretation": "Identity and trial coverage only, not a comparison or provider attestation.",
+        "exit_code": 0,
+    }
+
+
+def benchmark_history(path, baseline=None, candidate=None, *, for_run=None):
+    require(for_run is None or (baseline is None and candidate is None),
+            "--for-run cannot be combined with --baseline or --candidate")
     root = _root(path)
     if baseline is not None or candidate is not None:
         require(baseline is not None and candidate is not None,
                 "supply both --baseline and --candidate")
         return compare(_read_run(root, baseline), _read_run(root, candidate))
+    selected = _read_run(root, for_run) if for_run is not None else None
     reports = sorted(_history_results(root), key=lambda r: (r["recorded_at"], r["run"]), reverse=True)
-    return {"scope": _SCOPE, "history": [
-        {"run": r["run"], "recorded_at": r["recorded_at"], "kind": r["kind"],
-         "plan": plan.name if (plan := plans.known_plan(r)) else "unknown",
-         "model": r["settings"]["model"], "model_version": r["settings"]["model_version"],
-         "outcomes": dict(Counter(t["status"] for c in r["cases"] for t in c["trials"]))}
-        for r in reports
-    ], "entry_scan_limit": 512, "exit_code": 0}
+    if selected is not None:
+        return _baseline_report(path, selected, reports)
+    return {"scope": _SCOPE, "history": [_history_summary(r) for r in reports],
+            "entry_scan_limit": _HISTORY_SCAN_LIMIT, "exit_code": 0}
 
 
 def _tool_version(executable, cwd):

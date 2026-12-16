@@ -93,6 +93,11 @@ def _unmatched(left, right, before, after) -> list[str]:
     return differences
 
 
+def matching_differences(baseline: dict, candidate: dict) -> list[str]:
+    """Preflight strictly matched report identity without grading or inference."""
+    return _unmatched(baseline, candidate, validate_report(baseline), validate_report(candidate))
+
+
 def _sign_test(losses: int, gains: int) -> dict:
     """Two-sided exact sign test, Wilson CI for Pr(loss | non-tie), not mean score."""
     n = losses + gains
