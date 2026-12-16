@@ -140,6 +140,37 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(report["reference"]["unpaired_block_starts_s"], [0.5, 1])
         self.assertEqual(report["other"]["unpaired_block_starts_s"], [1.502, 2])
 
+    def test_onset_reinspection_rejects_bad_scope_before_decoding(self):
+        for options in ({"mode": "watch", "onset_threshold_dbfs": -30},
+                        {"mode": "listen", "onset_threshold_dbfs": -30, "seconds": 8.01},
+                        {"mode": "listen", "onset_threshold_dbfs": -30, "output": "not-created"},
+                        {"mode": "listen", "onset_threshold_dbfs": float("nan")},
+                        {"mode": "listen", "onset_threshold_dbfs": True}):
+            with self.subTest(options=options), patch.object(p, "_probe", side_effect=AssertionError):
+                with self.assertRaises(p.MediaError):
+                    p.inspect_media("unknown.wav", **options)
+
+    def test_onsets_do_not_bridge_runs_or_treat_partial_bins_as_measurements(self):
+        length = 160
+        raw = [0] * (length * 4) + [8192] * (length * 3) + [0] * length + [8192] * (length + 20)
+        report = p._onsets(raw, [(0, length * 4), (1600, length * 5 + 20)], 1, -30)
+        self.assertEqual(report["candidates"], [])
+        self.assertEqual(report["suppressed_without_quiet_baseline"], 2)
+        self.assertEqual(report["runs"], [
+            {"start_s": 1, "full_bins_end_s_exclusive": 1.04, "discarded_tail_samples": 0,
+             "initial_bin_at_or_above_threshold": False},
+            {"start_s": 1.1, "full_bins_end_s_exclusive": 1.15, "discarded_tail_samples": 20,
+             "initial_bin_at_or_above_threshold": True},
+        ])
+
+    def test_onset_candidate_budget_reports_omissions(self):
+        width = 160
+        samples = ([0] * (2 * width) + [8192] * width) * 100
+        report = p._onsets(samples, [(0, len(samples))], 0, -30)
+        self.assertEqual(report["candidate_count"], 100)
+        self.assertEqual(report["omitted_candidates"], 36)
+        self.assertEqual(len(report["candidates"]), 64)
+
     def test_typed_error_is_static_and_regular_value_error_is_not_exposed(self):
         parser = argparse.ArgumentParser()
         p.register(parser.add_subparsers(required=True))
@@ -417,6 +448,75 @@ class RealMediaTests(unittest.TestCase):
         self.assertEqual(no_overlap["visual"]["pairs"], [])
         self.assertEqual(no_overlap["audio"]["status"], "unpaired")
         self.assertEqual(len(no_overlap["visual"]["unpaired_buckets"]), 12)
+
+    def test_reported_onset_bin_agrees_with_a_fractional_threshold(self):
+        clip = self.base / "fractional-threshold.wav"
+        with wave.open(str(clip), "wb") as source:
+            source.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            for amplitude in (0, 0, 1038, 1038, 0, 0):
+                source.writeframes(struct.pack("<h", amplitude) * 160)
+        proc = subprocess.run([
+            sys.executable, "-m", "agent_extensions", "perception", "listen", str(clip),
+            "--seconds", "0.06", "--onset-threshold-dbfs=-29.986",
+        ], check=True, capture_output=True, text=True, timeout=20)
+        found = json.loads(proc.stdout)["signal"]["onsets"]
+        self.assertEqual(found["candidate_count"], 1)
+        self.assertGreaterEqual(found["candidates"][0]["first_at_or_above_bin_rms_dbfs"],
+                                found["threshold_dbfs"])
+
+    def test_onset_reinspection_localizes_cue_and_refuses_to_identify_it(self):
+        def render(name, amplitude):
+            path = self.base / f"cue-{name}.mkv"
+            source = f"aevalsrc={amplitude}*sin(2*PI*500*t):d=3:s=16000".replace(",", r"\,")
+            subprocess.run([
+                p._tool("ffmpeg"), "-nostdin", "-v", "error",
+                "-f", "lavfi", "-i", "color=0x202A44:s=160x90:r=40:d=3",
+                "-f", "lavfi", "-i", source,
+                "-vf", "drawbox=x=90:y=40:w=30:h=18:c=yellow:t=fill:enable='gte(t,2.25)'",
+                "-c:v", "ffv1", "-threads", "1", "-c:a", "pcm_s16le", str(path),
+            ], check=True, timeout=15)
+            return path
+
+        def run(mode, source, *args):
+            result = subprocess.run([
+                sys.executable, "-m", "agent_extensions", "perception", mode, str(source), *args,
+            ], check=True, capture_output=True, text=True, timeout=20)
+            return json.loads(result.stdout)
+
+        def recheck(source, start="1.9"):
+            report = run("listen", source, "--start", start, "--seconds", "0.6",
+                         "--onset-threshold-dbfs=-30")
+            self.assertFalse(report["native_model_analysis"])
+            self.assertFalse(report["transcription"])
+            return report["signal"]["onsets"]
+
+        tone = "0.5*gte(t,2.08)*lt(t,2.11)"
+        positive = render("single", tone)
+        visual = run("watch", positive, "--seconds", "3", "--timeline", "--hz", "8")
+        transition = visual["visual"]["timeline"]["candidates"][0]
+        self.assertEqual((transition["after_s"], transition["observed_s"]), (2.125, 2.25))
+        shared = transition["overlapping_audio_blocks"][0]
+        self.assertEqual((shared["start_s"], shared["end_s_exclusive"]), (2, 2.5))
+        self.assertNotIn("onsets", visual["signal"])
+        report = recheck(positive)
+        self.assertEqual(report["candidate_count"], 1)
+        self.assertEqual(report["omitted_candidates"], 0)
+        first = report["candidates"][0]
+        lo, hi = (first["last_below_bin_s"][0], first["first_at_or_above_bin_s"][1])
+        self.assertLessEqual(lo, 2.08)
+        self.assertGreater(hi, 2.08)
+        self.assertLessEqual(hi - 2.08, 0.011)
+        self.assertLess(hi, transition["after_s"])
+
+        silence = recheck(render("silent", "0"))
+        steady = recheck(render("steady", "0.5"))
+        ambiguous = recheck(render("two-cues", f"({tone}+0.5*gte(t,2.32)*lt(t,2.35))"))
+        self.assertEqual((silence["candidate_count"], steady["candidate_count"]), (0, 0))
+        self.assertEqual(steady["suppressed_without_quiet_baseline"], 1)
+        self.assertTrue(steady["runs"][0]["initial_bin_at_or_above_threshold"])
+        self.assertEqual(ambiguous["candidate_count"], 2)
+        self.assertGreater(ambiguous["candidates"][1]["first_at_or_above_bin_s"][0],
+                           transition["observed_s"])
 
     def test_timeline_pairs_local_ui_change_and_measured_audio_on_the_cli(self):
         clip = self.base / "button-error.mkv"
