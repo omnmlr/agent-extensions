@@ -1043,11 +1043,11 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
         raise MediaError("only watch supports --sampling-gaps")
     if type(timeline) is not bool or (timeline and mode != "watch"):
         raise MediaError("only watch supports --timeline")
-    if type(review_pack) is not bool or (review_pack and
-            (mode != "watch" or not timeline or output is None)):
-        raise MediaError("--review-pack requires watch --timeline --output")
+    if type(review_pack) is not bool or (review_pack and (mode != "watch" or output is None)):
+        raise MediaError("--review-pack requires watch with a new --output directory")
     if review_pack and not pinned_outputs_supported():
         raise MediaError("--review-pack requires checked directory descriptors on this platform")
+    timeline = timeline or review_pack
     if type(audio_streams) is not bool or (audio_streams and mode != "inspect"):
         raise MediaError("only inspect supports --audio-streams")
     if audio_stream is not None:
@@ -1065,7 +1065,7 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
         raise MediaError("only compare supports --aligned")
     if focus is not None:
         if not ((mode == "watch" and timeline) or (mode == "compare" and aligned)):
-            raise MediaError("--region requires watch --timeline or compare --aligned")
+            raise MediaError("--region requires a watch timeline/review pack or compare --aligned")
         focus = _focus_box(focus)
     if offset is not None and not aligned:
         raise MediaError("--offset requires compare --aligned")
@@ -1215,9 +1215,9 @@ def _commands(parser):
             p.add_argument("--timeline", action="store_true",
                            help="Prioritize localized UI changes and pair frames with audio blocks.")
             p.add_argument("--region", dest="focus", metavar="LEFT,TOP,RIGHT,BOTTOM",
-                           help="Reinspect a display region, in 0..1000 per axis; requires --timeline.")
+                           help="Reinspect a display region, in 0..1000 per axis; requires --timeline or --review-pack.")
             p.add_argument("--review-pack", action="store_true",
-                           help="Export a contact sheet and compact evidence index; requires --timeline --output.")
+                           help="Export timeline, contact sheet and compact evidence index; requires a new --output directory.")
             p.add_argument("--sampling-gaps", action="store_true",
                            help="Report gaps between actual sample times, not event coverage.")
             p.add_argument("--output", help="New directory for timestamp-matched PNGs.")

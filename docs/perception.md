@@ -146,9 +146,10 @@ overlapping nonzero block cannot distinguish success from failure.
 
 ```sh
 agent-extensions perception watch recording.mkv --seconds 12 --frames 6 \
-  --timeline --output next-review --review-pack
+  --review-pack --output next-review
 ```
 
+The pack includes the timeline; adding `--timeline` is still accepted.
 Start with **overview.png** and **review.json**. The contact sheet shows
 numbered, timestamped full previews in order and, when available, the focus
 pair below them. The compact index maps those labels to the exact decoded
@@ -414,7 +415,21 @@ This is a small, generated Linux/FFmpeg control, not an accuracy measurement on
 real recordings, a throughput comparison for long high-resolution files, or an
 automatic full-file review. The benchmark generates and removes its own media.
 
-### Answer a question about sequence
+#### If the current client cannot view images
+
+If a trusted local OCR program is already available and approved, read
+only the selected focus crops, then put the tentative text beside the
+timestamps. A [Tesseract](https://tesseract-ocr.github.io/tessdoc/ImproveQuality.html)
+5.5 local check on the parcel result card missed the result with full-frame
+sparse text mode. For this fixture only, the approved focus crops were
+enlarged 3× and their luminance was thresholded at 185 onto dark text on
+white. That recovered “No quote yet” and “Ground $8.00” in the
+before/after samples. OCR alone still did not establish that Express was
+selected: it loses button color, layout and interaction state. Ask for a
+visual check if those details change the conclusion. OCR here is optional
+operator analysis, not a toolkit dependency or automatic provider call.
+
+## Answer a question about sequence
 
 Ask: “What goes wrong on screen, and does the first measured sound start
 before or after it?” Use the [existing public parcel replay](../examples/perception-parcel/README.md)
