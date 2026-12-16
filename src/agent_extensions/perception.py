@@ -589,7 +589,69 @@ def _visual(source, start, seconds, hz, count, deadline, *, sampling_gaps=False,
     return result
 
 
-def _signal(source, start, seconds, deadline, destination):
+_ONSET_SAMPLES = _RATE // 100  # 10 ms of resampled PCM.
+_ONSET_QUIET_BLOCKS = 2
+_ONSET_MAX_SECONDS = 8
+_ONSET_MAX_CANDIDATES = 64
+
+
+def _onsets(samples, runs, start, threshold):
+    """Find measured level transitions within uninterrupted PCM runs."""
+    candidates, coverage = [], []
+    position = candidate_count = suppressed_count = 0
+
+    def seconds(ticks):
+        return round(start + ticks / _RATE, 6)
+
+    for ticks, count in runs:
+        bins, remainder = divmod(count, _ONSET_SAMPLES)
+        preceding_below = 0
+        previous_above = False
+        first_above = None
+        for index in range(bins):
+            offset = index * _ONSET_SAMPLES
+            block = samples[position + offset:position + offset + _ONSET_SAMPLES]
+            energy = sum(sample * sample for sample in block)
+            # Use the same numeric dBFS value for classification and the receipt.
+            # Rounding the displayed value could place it below the threshold.
+            dbfs = 10 * math.log10(energy / (_ONSET_SAMPLES * 32768**2)) if energy else None
+            above = dbfs is not None and dbfs >= threshold
+            instant = ticks + offset
+            if index == 0:
+                first_above = above
+            if above and not previous_above:
+                if preceding_below >= _ONSET_QUIET_BLOCKS:
+                    candidate_count += 1
+                    if len(candidates) < _ONSET_MAX_CANDIDATES:
+                        candidates.append({
+                            "last_below_bin_s": [seconds(instant - _ONSET_SAMPLES), seconds(instant)],
+                            "first_at_or_above_bin_s": [seconds(instant), seconds(instant + _ONSET_SAMPLES)],
+                            "first_at_or_above_bin_rms_dbfs": dbfs,
+                            "run_index": len(coverage),
+                        })
+                else:
+                    suppressed_count += 1
+            preceding_below = 0 if above else preceding_below + 1
+            previous_above = above
+        coverage.append({"start_s": seconds(ticks), "full_bins_end_s_exclusive": seconds(
+            ticks + bins * _ONSET_SAMPLES), "discarded_tail_samples": remainder,
+            "initial_bin_at_or_above_threshold": first_above})
+        position += count
+    return {
+        "method": "measured-rms-upcrossing-candidates",
+        "threshold_dbfs": threshold,
+        "bin_ms": 10,
+        "required_preceding_below_bins": _ONSET_QUIET_BLOCKS,
+        "contiguous_run_tolerance_ms": _AUDIO_JITTER_MS,
+        "runs": coverage,
+        "candidate_count": candidate_count,
+        "omitted_candidates": candidate_count - len(candidates),
+        "suppressed_without_quiet_baseline": suppressed_count,
+        "candidates": candidates,
+    }
+
+
+def _signal(source, start, seconds, deadline, destination, *, onset_threshold_dbfs=None):
     # Preserve each resampled frame's start AND sample count. Reblocking before
     # this step can hide a complete drop-out inside a half-second output block.
     filters = (
@@ -628,6 +690,8 @@ def _signal(source, start, seconds, deadline, destination):
         "method": "mono-pcm", "sample_rate_hz": _RATE, "windows": windows,
         "timing_jumps": jumps, "timing_tolerance_ms": _AUDIO_JITTER_MS,
     }
+    if onset_threshold_dbfs is not None:
+        signal["onsets"] = _onsets(samples, runs, start, onset_threshold_dbfs)
     if jumps:
         signal["warning"] = "discontinuous audio: block times do not form one continuous clip"
     if destination is not None and runs:
@@ -960,7 +1024,7 @@ def _validate_audio_stream_index(index):
 def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
                   hz=4, frames=6, output=None, regions=None, mask_output=None,
                   sampling_gaps=False, audio_stream=None, audio_streams=False, timeline=False,
-                  focus=None, review_pack=False, aligned=False, offset=None) -> dict:
+                  focus=None, review_pack=False, aligned=False, offset=None, onset_threshold_dbfs=None) -> dict:
     """Return timestamped JSON-compatible evidence. No processing runs on import."""
     if mode not in ("inspect", "watch", "listen", "compare"):
         raise MediaError("unknown perception mode")
@@ -1007,6 +1071,14 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
         raise MediaError("aligned compare requires explicit --offset and a valid second start")
     if aligned and seconds > _ALIGN_MAX_SECONDS:
         raise MediaError("aligned compare requires --seconds from 0.05 to 20")
+    if onset_threshold_dbfs is not None:
+        if mode != "listen" or output is not None:
+            raise MediaError("--onset-threshold-dbfs requires listen without --output")
+        if (type(onset_threshold_dbfs) not in (int, float)
+                or not -90 <= onset_threshold_dbfs <= -3):
+            raise MediaError("--onset-threshold-dbfs must be from -90 to -3")
+        if seconds > _ONSET_MAX_SECONDS:
+            raise MediaError("onset inspection requires --seconds from 0.05 to 8")
     start, seconds = round(start, 6), round(seconds, 6)
     deadline = time.monotonic() + _DEADLINE_S
     try:
@@ -1051,6 +1123,7 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
                 raise MediaError("no audio stream")
             result["signal"] = _signal(
                 source, start, seconds, deadline, destination if mode == "listen" else None,
+                onset_threshold_dbfs=onset_threshold_dbfs,
             )
             if not result["signal"]["windows"]:
                 if mode == "listen":
@@ -1090,6 +1163,7 @@ def _handle(args):
 
             aligned=getattr(args, "aligned", False), offset=getattr(args, "offset", None),
             audio_stream=getattr(args, "audio_stream", None),
+            onset_threshold_dbfs=getattr(args, "onset_threshold_dbfs", None),
             audio_streams=getattr(args, "audio_streams", False),
         )
     except MediaError as exc:
@@ -1139,6 +1213,8 @@ def _commands(parser):
                            help="Report gaps between actual sample times, not event coverage.")
             p.add_argument("--output", help="New directory for timestamp-matched PNGs.")
         if mode == "listen":
+            p.add_argument("--onset-threshold-dbfs", type=float,
+                           help="Inspect 10 ms RMS upcrossing candidates over up to 8 seconds (-90..-3 dBFS).")
             p.add_argument("--audio-stream", metavar="INDEX", type=int,
                            help="Use this global input audio index from inspect --audio-streams.")
             p.add_argument("--output", help="New directory for a 16 kHz mono WAV excerpt.")

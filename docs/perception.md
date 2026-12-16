@@ -280,6 +280,45 @@ are noisy. A single 8192×2048 full repaint stress run counted all 16,777,216
 changes in both modes (2.26 s global, 2.26 s grouped with mask). This stress
 test needs extra memory for fixture generation, decoding and PNG compression.
 
+## Reinspect a cue near a visible action
+
+If a timeline places an action and a sound in the same half-second block,
+reinspect a **short, user-selected** region of the same media clock:
+
+```sh
+agent-extensions perception watch clip.mkv --timeline --hz 8 --seconds 3
+agent-extensions perception listen clip.mkv --start 1.9 --seconds 0.6 \
+  --onset-threshold-dbfs=-30
+```
+
+The opt-in listen report measures consecutive 10 ms RMS bins of the
+selected 16 kHz mono track. It reports each threshold upcrossing only
+after two full below-threshold bins. The last below-threshold bin and
+first at-or-above-threshold bin are **measurement intervals**, not a
+sample-accurate timestamp or an estimate of the true physical onset.
+Set the threshold for the cue and recording: an unrelated transient
+can qualify, a weak cue or one buried in sustained audio can be missed,
+and changing the threshold changes the results.
+
+Bins start on the decoded audio run clock. The underlying reblocking
+tolerates 2 ms of decoded-frame adjacency jitter. Runs separated by
+decoder timing breaks are not bridged. A run that is already loud or
+lacks a quiet baseline can suppress a real event. Partial tail bins
+are unmeasured; check run coverage and `omitted_candidates` before
+drawing conclusions. Keep the requested window at or below eight
+seconds; this opt-in mode writes no audio file.
+
+On the synthetic CLI test, an authored 2.080 s tone produces one
+threshold crossing whose measured bins cover that time and end before
+the last *unchanged* visual sample at 2.125 s. The subsequent visible
+state is sampled at 2.250 s. The ordinary [2.00 s, 2.50 s) RMS block
+overlaps both and cannot make that distinction. Silent and already-loud
+controls produce no candidates (the latter is censored at the left
+edge); a two-tone control produces two candidates rather than deciding
+which cue matters. These are fixture observations, not generalized
+false-positive rates, sound identification, or proof that an event
+caused the visible change.
+
 ## Select a recorded audio track (optional)
 
     agent-extensions perception inspect recording.mkv --audio-streams
