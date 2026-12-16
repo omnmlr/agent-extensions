@@ -467,8 +467,8 @@ rt agent-run "$task" --codex /absolute/path/to/codex --allow-agent \
 
 The file must be regular and non-linked. Its bounded, validated snapshot is
 pinned for one invocation; the next invocation rereads it and refuses a
-different path or pin, including removal of the manifest. Background
-admission does not support manifest gates. The structured receipt reports
+different path or pin, including removal of the manifest. Finite background
+admission can bind the same manifest as described below. The structured receipt reports
 an unavailable/missing artifact as unknown, malformed or mismatching data
 as failed, and a conforming snapshot as passed. Every structured verdict
 describes a historical snapshot. The receipt identifies whether it was read
@@ -568,10 +568,29 @@ rt agent-background start "$task" --receipt-id "$rid" \
 rt agent-background receipt "$rid"
 ```
 
-Planning reads the binary for a local hash, not credentials or gate artifacts;
-it launches nothing. The reviewed digest binds the exact objective, scope,
+For independently pinned structured acceptance, pass
+`--acceptance-manifest /absolute/operator-owned/acceptance.json` and
+`--acceptance-sha256 "$TRUSTED_MANIFEST_DIGEST"` to **both** plan and start.
+A structured manifest can be the only gate, or it can be combined with
+standalone SHA-256 jobs, in which case both must pass. The plan digest binds
+the canonical external manifest path and exact SHA-256, not any worker
+artifact. A fresh plan and proof are required for each invocation. A task
+already bound to structured acceptance cannot be resumed with only SHA jobs,
+or with a different manifest path or pin.
+
+Planning reads the binary and optionally the external manifest, not
+credentials or gate artifacts; it launches nothing. The reviewed digest binds the exact objective, scope,
 profile, native session identity (as a digest), time budgets and acceptance
 definition. Start uses a single-use receipt and private parent-to-child proof.
+The detached supervisor independently reopens and validates the pinned
+manifest before any admission, then uses that bounded, validated snapshot
+for this invocation. Replacing a manifest after this point cannot change the
+approved rules; use pause or stop to revoke an active invocation. The
+background receipt preserves that invocation's manifest fingerprint and
+historical outcome, not current artifact verification. `agent-status` shows
+only the task's latest detailed rule checks. A later invocation replaces
+those details, so older background receipts cannot reconstruct them.
+The same-user read and sequential artifact caveats above still apply.
 The detached supervisor rechecks the approved scope and acquires the same
 worktree lock before any native launch. It rechecks the approved executable
 and workspace identity before each native subprocess. The selected binary,

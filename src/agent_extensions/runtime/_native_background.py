@@ -89,7 +89,7 @@ def _context(runtime, executable):
     }, env
 
 
-def _scope(db, runtime, request_id, tid, context, ids, max_turns, max_seconds):
+def _scope(db, runtime, request_id, tid, context, ids, max_turns, max_seconds, manifest=None):
     t = task(db, tid, active=True)
     if t["due"] > runtime._clock():
         raise RuntimeProblem("task is scheduled for later; no native run was admitted")
@@ -108,28 +108,33 @@ def _scope(db, runtime, request_id, tid, context, ids, max_turns, max_seconds):
     if existing is not None and (
         existing["executable"] != context["executable"]
         or existing["codex_home"] != context["codex_home"]
-        or json.loads(existing["gate_jobs"]) != ids
+        or json.loads(existing["gate_jobs"]) != _native._gate_binding(ids, manifest)
     ):
         raise RuntimeProblem("keep the pinned native executable, profile and gates from the original run")
-    return {
-        "schema": "ae.native-background.v1", "receipt_id": request_id, "task_id": tid, **context,
+    value = {
+        "schema": "ae.native-background.v2" if manifest is not None else "ae.native-background.v1",
+        "receipt_id": request_id, "task_id": tid, **context,
         "objective": t["objective"], "profile": t["profile"], "epoch": t["epoch"], "due": t["due"],
         "session_sha256": _digest(existing["session_id"]) if existing and existing["session_id"] else None,
         "previous_turns_admitted": existing["turns_admitted"] if existing else 0,
         "gates": gates, "max_turns": max_turns, "max_seconds": float(max_seconds),
     }
+    if manifest is not None:
+        value["structured_acceptance"] = manifest
+    return value
 
 
 def _checked(runtime, args, *, confirmed=None):
-    ids = sorted(set(args.require_check))
-    if not 1 <= len(ids) <= 16:
-        raise RuntimeProblem("select one to sixteen independent gates")
     turns = int(_number(args.max_turns, 1, 16))
     seconds = _number(args.max_seconds, 1, 86400)
     rid = _request_id(args.receipt_id)
     context, env = _context(runtime, args.codex)
+    ids, manifest, _ = _native._prepare_gates(
+        runtime.project, args.require_check, getattr(args, "acceptance_manifest", None),
+        getattr(args, "acceptance_sha256", None),
+    )
     with transaction(runtime._path, write=confirmed is not None) as db:
-        scope = _scope(db, runtime, rid, args.task_id, context, ids, turns, seconds)
+        scope = _scope(db, runtime, rid, args.task_id, context, ids, turns, seconds, manifest)
         if db.execute(f"SELECT 1 FROM {_TABLE} WHERE request_id=?", (rid,)).fetchone():
             raise RuntimeProblem("receipt ID already used; inspect it before approving a new plan")
         pin = _digest(scope)
@@ -174,7 +179,8 @@ def receipt(runtime, rid):
         row = _load(db, rid)
         current = task(db, row["task_id"])
         recorded = phase = row["phase"]
-        same_boot = json.loads(row["scope"])["boot_fingerprint"] == _boot_id()
+        approved_scope = json.loads(row["scope"])
+        same_boot = approved_scope["boot_fingerprint"] == _boot_id()
         observed = "not_checked"
         if recorded == "issued" and (not same_boot or time.monotonic() >= row["expires_steady"]):
             phase = "startup_expired"
@@ -187,7 +193,7 @@ def receipt(runtime, rid):
                     observed = "reused_pid"
             if observed in ("absent", "boot_changed", "reused_pid"):
                 phase = "terminal_unobserved"
-        return {
+        result = {
             "receipt_id": rid, "task_id": row["task_id"], "plan_sha256": row["plan_hash"],
             "recorded_phase": recorded, "phase": phase, "task_state": current["state"],
             "proof_state": ("stale" if phase in ("startup_expired", "terminal_unobserved")
@@ -199,6 +205,9 @@ def receipt(runtime, rid):
             "outcome": row["outcome"], "current_artifact_verification": "not_checked",
             "os_process_exit": "not_observed",
         }
+        if "structured_acceptance" in approved_scope:
+            result["acceptance_manifest_sha256"] = approved_scope["structured_acceptance"]["manifest_sha256"]
+        return result
 
 
 def _deny(runtime, rid, reason):
@@ -287,6 +296,14 @@ def supervise(runtime, rid, proof):
     try:
         context, _ = _context(runtime, scope["executable"])
         ids = [gate["id"] for gate in scope["gates"]]
+        manifest = scope.get("structured_acceptance")
+        if scope.get("schema") == "ae.native-background.v2":
+            if (not isinstance(manifest, dict) or manifest.keys() != {"manifest_path", "manifest_sha256"}
+                    or not isinstance(manifest["manifest_path"], str)
+                    or not isinstance(manifest["manifest_sha256"], str)):
+                raise RuntimeProblem("invalid reviewed structured acceptance scope")
+        elif scope.get("schema") != "ae.native-background.v1" or "structured_acceptance" in scope:
+            raise RuntimeProblem("unsupported reviewed native background scope")
 
         def scope_current():
             try:
@@ -305,7 +322,7 @@ def supervise(runtime, rid, proof):
                     or not hmac.compare_digest(latest["proof_hash"], proof_hash)):
                 raise RuntimeProblem("native supervisor has no valid one-time admission")
             fresh = _scope(db, runtime, rid, scope["task_id"], context, ids,
-                           scope["max_turns"], scope["max_seconds"])
+                           scope["max_turns"], scope["max_seconds"], manifest)
             if not scope_current() or not hmac.compare_digest(latest["plan_hash"], _digest(fresh)):
                 raise RuntimeProblem("native background scope changed before admission")
             pid = os.getpid()
@@ -324,6 +341,8 @@ def supervise(runtime, rid, proof):
             runtime, scope["task_id"], executable=scope["executable"], gate_jobs=ids,
             max_turns=scope["max_turns"], max_seconds=scope["max_seconds"], allow_agent=True,
             admit=admit, launched=launched, scope_current=scope_current,
+            manifest=manifest["manifest_path"] if manifest is not None else None,
+            manifest_sha256=manifest["manifest_sha256"] if manifest is not None else None,
         )
     except (ValueError, OSError, KeyboardInterrupt):
         _deny(runtime, rid, "scope_refused_or_supervision_failed")
@@ -370,7 +389,9 @@ def register(actions):
         p.add_argument("task_id")
         p.add_argument("--receipt-id", required=True)
         p.add_argument("--codex", required=True)
-        p.add_argument("--require-check", type=int, action="append", required=True)
+        p.add_argument("--require-check", type=int, action="append", default=[])
+        p.add_argument("--acceptance-manifest", metavar="ABSOLUTE_FILE")
+        p.add_argument("--acceptance-sha256", metavar="DIGEST")
         p.add_argument("--max-turns", type=int, required=True)
         p.add_argument("--max-seconds", type=float, required=True)
         if name == "start":
