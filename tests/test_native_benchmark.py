@@ -1,4 +1,5 @@
 from contextlib import redirect_stdout
+from copy import deepcopy
 from io import StringIO
 import json
 import importlib.util
@@ -194,6 +195,94 @@ class BenchmarkTests(unittest.TestCase):
                 self.assertEqual(desc["verdict"], "matched_descriptive")
                 self.assertNotIn("p_two_sided", desc)
             self.assertEqual(current, frozen)
+
+    def test_history_inspector_recommends_a_matching_complete_older_run_and_explains_rest(self):
+        def fixture(**kw):
+            case = next(c for c in suite.CASES if c.prompt == kw["prompt"])
+            (kw["cwd"] / "answer.json").write_text(json.dumps({"query": case.expected}))
+            return SimpleNamespace(outcome="completed", returncode=0, usage=None)
+
+        with TemporaryDirectory() as tmp:
+            history = Path(tmp) / "history"
+            result = self.invoke(history, "candidate", fixture, hour=6)["report"]
+            def put(name, hour, change=None):
+                report = deepcopy(result)
+                report["run"] = name
+                report["recorded_at"] = f"2040-01-01T{hour}:00:00Z"
+                if change is not None:
+                    change(report)
+                directory = history / name
+                directory.mkdir(mode=0o700)
+                (directory / "report.json").write_text(json.dumps(report), encoding="utf-8")
+
+            put("original", "01")
+            put("newest-match", "02")
+            put("different-reasoning", "03", lambda r: r["settings"].update(reasoning="high"))
+            put("unknown-model", "03", lambda r: r["settings"].update(model_version="unknown"))
+            put("incomplete", "04", lambda r: r["cases"][0]["trials"][0].update(status="limited"))
+            put("different-suite", "05", lambda r: r.update(suite_sha256="b"*64))
+            put("same-second", "06")
+            put("future", "07")
+            put("malformed-time", "99")
+            before = {p.relative_to(history): p.read_bytes() for p in history.rglob("*.json")}
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                self.assertEqual(main(["benchmark-history", "--history", str(history), "--for-run", "candidate"]), 0)
+            result = json.loads(stdout.getvalue())
+            self.assertEqual(result["recommended_baseline_in_scan"], "newest-match")
+            self.assertEqual([c["run"] for c in result["eligible_baselines"]], ["newest-match", "original"])
+            self.assertEqual(result["entry_scan_limit"], 512)
+            blocked = {r["run"]: set(r["blocked_by"]) for r in result["blocked_runs"]}
+            self.assertIn("reasoning", blocked["different-reasoning"])
+            self.assertIn("unpinned_model_version", blocked["unknown-model"])
+            self.assertIn("baseline_incomplete_trials", blocked["incomplete"])
+            self.assertIn("suite_sha256", blocked["different-suite"])
+            self.assertIn("run_order", blocked["same-second"])
+            self.assertIn("run_order", blocked["future"])
+            self.assertNotIn("malformed-time", blocked)
+            self.assertNotIn("p_two_sided", result)
+            self.assertEqual(result["candidate"]["kind"], "fixture")
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                self.assertEqual(main(result["compare_argv"][1:]), 0)
+            self.assertEqual(json.loads(stdout.getvalue())["verdict"], "matched_descriptive")
+            self.assertEqual({p.relative_to(history): p.read_bytes() for p in history.rglob("*.json")}, before)
+
+            # An option-looking relative history is valid when its value is
+            # bound in the same argv token; the suggested invocation must too.
+            history.rename(Path(tmp) / "-data")
+            prior = os.getcwd()
+            try:
+                os.chdir(tmp)
+                relative = benchmark_history(Path("-data"), for_run="candidate")
+                self.assertIn("--history=-data", relative["compare_argv"])
+                stdout = StringIO()
+                with redirect_stdout(stdout):
+                    self.assertEqual(main(relative["compare_argv"][1:]), 0)
+                self.assertEqual(json.loads(stdout.getvalue())["verdict"], "matched_descriptive")
+            finally:
+                os.chdir(prior)
+
+    def test_history_inspector_cannot_recommend_baseline_for_incomplete_selected_run(self):
+        def fixture(**_):
+            return SimpleNamespace(outcome="timeout", returncode=None, usage=None)
+
+        with TemporaryDirectory() as tmp:
+            history = Path(tmp) / "history"
+            result = self.invoke(history, "limited", fixture, hour=1)["report"]
+            complete = deepcopy(result)
+            complete.update(run="older", recorded_at="2040-01-01T00:00:00Z")
+            for case in complete["cases"]:
+                case["trials"][0]["status"] = "pass"
+            path = history / "older"
+            path.mkdir(mode=0o700)
+            (path / "report.json").write_text(json.dumps(complete))
+            inspection = benchmark_history(history, for_run="limited")
+            self.assertIsNone(inspection["recommended_baseline_in_scan"])
+            self.assertIsNone(inspection["compare_argv"])
+            self.assertEqual(inspection["blocked_runs"][0]["blocked_by"], ["candidate_incomplete_trials"])
+            with self.assertRaises(ValueError):
+                benchmark_history(history, baseline="older", candidate="limited", for_run="limited")
 
     def test_unknown_profile_prevents_comparison_and_limit_is_not_a_wrong_answer(self):
         def fixture(**_):
