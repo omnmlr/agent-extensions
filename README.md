@@ -136,12 +136,19 @@ search for resume questions; it does not infer synonyms or send notes.
 needs only a subset of the task. Use `handoff-brief suggest` to shortlist
 fields before reviewing the export. `handoff-brief startup` turns the exact
 pinned brief into a recipient-bound draft without contacting or launching
-the client. With FFmpeg and ffprobe, the
-[two-role screenshot review](examples/review_screenshot.md) pairs media
+the client. To continue an existing task, [export its saved objective and
+selected work](docs/runtime.md#complete-a-handoff),
+optionally including exact current Memory records. The next client still
+receives only what you select in the reviewed draft.
+
+With FFmpeg and ffprobe, the [two-role screenshot review](examples/review_screenshot.md) pairs media
 evidence with a separately pinned report and refuses sign-off after it changes.
 When a recording has no useful timestamp, build a [resumable navigation
 shortlist](docs/perception.md#build-and-resume-a-navigation-shortlist) first.
-It preserves the measured, pending and failed windows. Once you have a candidate,
+It preserves the measured, pending and failed windows. If you already have
+a reviewed SRT, [caption-guided review](docs/perception.md#choose-visual-review-windows-using-existing-captions)
+can locate short windows by phrase and an explicit offset.
+Once you have a candidate,
 [timeline mode](docs/perception.md) selects before/after frames for local review. Add `--review-pack` with a new `--output` directory
 on a supported host to get a contact sheet and a compact index of exact frame
 times, crops and overlapping audio measurements.
@@ -156,8 +163,14 @@ pinned recognizer and weights.
 
 ### Establish a local model baseline
 
-With an explicitly authorized Codex installation, run a small fixed evaluation
-suite and keep its record on your machine:
+Start by checking the workload without launching a model:
+
+```sh
+agent-extensions benchmark-run --preview --plan lightweight
+```
+
+With an explicitly authorized Codex installation, run that fixed suite and
+keep its record on your machine:
 
 ```sh
 agent-extensions benchmark-run --allow-native --plan lightweight \
@@ -170,7 +183,9 @@ agent-extensions benchmark-history --history ./local-evals
 Read the [benchmark guide](docs/native-benchmark.md) before running. The bundled
 tasks are a descriptive developer check, not a broad model score. A smoke run
 with an unknown model version is not eligible as a historical baseline. The
-guide explains how to make repeat runs comparable. For a later run named
+guide explains how to make repeat runs comparable, including a [Linux
+preflight against a saved baseline](docs/native-benchmark.md#task-family-plans)
+before spending allowance. For a later run named
 `follow-up`, `benchmark-history --history ./local-evals --for-run follow-up`
 shows why older records do or do not qualify and recommends a comparison
 when one is available. It only reads local history; it does not start a model.
