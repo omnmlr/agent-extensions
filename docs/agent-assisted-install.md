@@ -19,17 +19,22 @@ Python directly from the reviewed checkout. Do not change execution policy.
 .\.venv\Scripts\python.exe -I -m agent_extensions capabilities --extensions
 ```
 
-Use the [offline build options](../README.md#try-a-failed-check-and-recovery)
+Use the [offline build options](../README.md#get-started)
 instead when the required build tools are already installed in the environment.
 
 ## What the agent should do
 
 1. Confirm the intended checkout and target project. Inspect the source
    revision and build requirements. Use a private virtual environment and
-   the [source install instructions](../README.md#try-a-failed-check-and-recovery).
+   the [source install instructions](../README.md#get-started).
    If the pinned build tools are already installed, do the offline build.
    Do not download other tooling or sign in to a provider as a side effect.
-2. Verify the installed CLI with `agent-extensions --version` and the
+   Record the absolute path to this environment's Python (not its resolved
+   symlink target). Use it again from the target project or a fresh shell;
+   activation in one terminal or agent tool call does not carry over to another.
+2. With `AE_PY` set to that absolute path, verify the installed CLI with
+   `"$AE_PY" -I -m agent_extensions --version` (PowerShell:
+   `& $AE_PY -I -m agent_extensions --version`) and run the
    [offline recovery example](../examples/resume.py). The CLI is usable
    without agent-specific files. Do not test in the owner's existing state.
 3. If the user wants native shortcuts, confirm the target client, extension
@@ -38,13 +43,16 @@ instead when the required build tools are already installed in the environment.
    On Windows do not infer availability from `null`. Set `--no-opencode-readers`
    only for a user-confirmed Codex or Claude Code project with no OpenCode
    readers, or `--opencode-major 2` for verified v2 readers. Add the same
-   selection to preview and apply. The scoped preview below shows bare
-   macOS/Linux syntax; with unknown readers, stop at preview:
+   selection to preview and apply. From the target project, use the
+   same interpreter for the optional preview. Leave the reader policy unknown
+   until the owner confirms it. For example, on macOS or Linux:
 
    ```sh
-   agent-extensions enable memory --agent codex --show-content --plan-digest
+   "$AE_PY" -I -m agent_extensions setup-plan memory --agent codex --format text
    ```
 
+   On PowerShell replace `"$AE_PY"` with `& $AE_PY`. The plan offers a
+   CLI fallback or, under the verified policy, an exact preview command.
    Show actual paths, the requested actions and any compatibility boundary.
    Apply only approved project changes and pass the reviewed digest using
    [the pinned preview workflow](adapters.md#require-the-same-preview-before-writing).
@@ -91,7 +99,15 @@ client's skills, and it grants no permission to invoke a command.
 
 ## Read the plan as JSON
 
-The preview command already emits machine-readable JSON. Read `applied`,
+The preview command already emits machine-readable JSON. In a `setup-plan`
+receipt, prefer `installed_cli_argv` and `skill_preview.installed_argv` when
+present: they target the same installed interpreter without depending on
+shell activation. The existing `cli_argv` and `skill_preview.argv` still
+describe the console entry point for an activated environment. If a Windows
+interpreter path contains typographic quote characters, text output omits the
+shell command. Use structured argv directly as process arguments rather than
+joining and evaluating it as a shell string, or activate the trusted
+environment first. Read `applied`,
 `requires_confirmation`, `blocked`, `files`, and `plan_sha256` when an
 unblocked preview requested it. With `--show-content`, read `templates`.
 Check the process exit code too. A blocked or partial plan is not a
