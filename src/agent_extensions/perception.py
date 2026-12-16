@@ -1232,6 +1232,8 @@ def _commands(parser):
     register_transcribe(modes)
     from ._perception_index import register as register_index
     register_index(modes)
+    from ._perception_cues import register as register_cues
+    register_cues(modes)
 
 
 def register(subparsers):
