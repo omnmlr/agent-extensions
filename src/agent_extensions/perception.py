@@ -1077,8 +1077,8 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
     if aligned and seconds > _ALIGN_MAX_SECONDS:
         raise MediaError("aligned compare requires --seconds from 0.05 to 20")
     if onset_threshold_dbfs is not None:
-        if mode != "listen" or output is not None:
-            raise MediaError("--onset-threshold-dbfs requires listen without --output")
+        if not ((mode == "listen" and output is None) or review_pack):
+            raise MediaError("--onset-threshold-dbfs requires listen without --output or watch --review-pack")
         if (type(onset_threshold_dbfs) not in (int, float)
                 or not -90 <= onset_threshold_dbfs <= -3):
             raise MediaError("--onset-threshold-dbfs must be from -90 to -3")
@@ -1221,9 +1221,10 @@ def _commands(parser):
             p.add_argument("--sampling-gaps", action="store_true",
                            help="Report gaps between actual sample times, not event coverage.")
             p.add_argument("--output", help="New directory for timestamp-matched PNGs.")
-        if mode == "listen":
+        if mode in ("watch", "listen"):
             p.add_argument("--onset-threshold-dbfs", type=float,
-                           help="Inspect 10 ms RMS upcrossing candidates over up to 8 seconds (-90..-3 dBFS).")
+                           help="Measure 10 ms RMS upcrossings over up to 8 seconds (-90..-3 dBFS); watch requires --review-pack.")
+        if mode == "listen":
             p.add_argument("--audio-stream", metavar="INDEX", type=int,
                            help="Use this global input audio index from inspect --audio-streams.")
             p.add_argument("--output", help="New directory for a 16 kHz mono WAV excerpt.")

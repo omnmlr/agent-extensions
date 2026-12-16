@@ -440,11 +440,15 @@ without changing its video stream, use the already trusted FFmpeg:
 ffmpeg -nostdin -v error -i BROKEN_REPLAY.mkv -f lavfi \
   -i 'aevalsrc=if(between(t\,1.9\,2.01)\,0.4*sin(2*PI*660*t)\,if(between(t\,2.9\,3.03)\,0.4*sin(2*PI*440*t)\,0)):d=4.5:s=16000' \
   -map 0:v:0 -map 1:a:0 -c:v copy -c:a pcm_s16le -shortest example.mkv
-agent-extensions perception watch example.mkv --timeline --start 1 --seconds 3 \
-  --hz 8 --frames 12 --review-pack --output NEW_PRIVATE_REVIEW
-agent-extensions perception listen example.mkv --start 1.5 --seconds 2 \
+agent-extensions perception watch example.mkv --start 1 --seconds 3 \
+  --hz 8 --frames 12 --review-pack --output NEW_PRIVATE_REVIEW \
   --onset-threshold-dbfs=-30
 ```
+
+Give the reviewer the approved frames and the same-clock `review.json` index.
+The optional threshold carries 10 ms RMS onset candidates in `audio.onsets`
+for windows up to eight seconds; no audio file is exported. If the recording
+has no audio stream, the pack reports its absence, not silence.
 
 In an independent local review, Express stayed selected. At 2.15 s the
 panel still said “No quote yet”; at 2.25 s it showed Ground / $8. The first

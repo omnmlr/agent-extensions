@@ -128,6 +128,28 @@ version or publish artifacts until the review decision and explicit release
 approval. There was no open integration PR at the source checkpoint; preserve
 the separate experiment branches and revisit them only for the gates above.
 
+## Offline refinement after the consolidated checkpoint
+
+- [Antigravity’s opt-in local skill bundle](../plugins/antigravity/README.md)
+  adds native entry points for Persistence and Perception without changing
+  project settings, tools or launch authority. Source and template parity
+  are checked offline; native loader and slash discovery remain unqualified.
+- [Claude Code’s native goal and local gate](claude-code-goal.md) and
+  [OpenCode’s operator-owned continuation](opencode-continuation.md) use
+  the receiving client’s authority while keeping toolkit state and review
+  local. Their local checks ran without launching either client. Neither
+  adds a toolkit-managed worker launcher.
+- [Perception’s short review pack](perception.md#answer-a-question-about-sequence)
+  can carry visual brackets and opt-in measured onset bins on the same
+  clock. Identical-picture recordings with opposite cue order produced the
+  expected measurements. Silent input remains distinguishable from quiet
+  measured audio. No model interpretation was exercised.
+- Keep the existing provider binding until a second runtime adapter can
+  prove exact continuation and distinguish not-launched from launch-unknown.
+  No new general-purpose executor, paid integration, release or registry
+  publication is part of this refinement. Live qualification remains
+  separate.
+
 ## Historical checkpoint: after PR #76
 
 Main `dc41b72f607ef35ba2ecd089648e809746d85eb4` (tree `fdf8a0916fecf522d9b8f2c6297f07eab19c5da9`)
