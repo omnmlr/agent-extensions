@@ -486,6 +486,13 @@ def _plan_digest(root, operation, agents, extensions, opencode_major, changes, *
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _protected_root(root: Path) -> bool:
+    home = os.path.expanduser("~")
+    if home == "~" or not windows_path_ok(home):
+        raise _Conflict("Cannot safely check the home directory.")
+    return root.parent == root or root == Path(home).resolve()
+
+
 def _manage(args: argparse.Namespace) -> dict:
     operation = args.install_action
     windows = _windows_policy()
@@ -507,10 +514,7 @@ def _manage(args: argparse.Namespace) -> dict:
         return {"exit_code": 2, "error": "Choose an explicit --agent before --apply."}
     if args.apply:
         try:
-            home = os.path.expanduser("~")
-            if home == "~" or not windows_path_ok(home):
-                raise _Conflict("Cannot safely check the home directory.")
-            protected = root.parent == root or root == Path(home).resolve()
+            protected = _protected_root(root)
         except (OSError, _Conflict, RuntimeError):
             return {"exit_code": 2, "error": "Cannot safely check the local home directory."}
         if protected:
@@ -580,6 +584,120 @@ def _manage(args: argparse.Namespace) -> dict:
     return result
 
 
+def _setup_plan(args: argparse.Namespace) -> dict:
+    """Guide a human or another agent to one read-only, installer-owned preview."""
+    try:
+        project = _root(args.project)
+        if _protected_root(project):
+            return {"exit_code": 2, "error": "Choose a project, not home or the filesystem root."}
+    except (OSError, _Conflict, RuntimeError):
+        return {"exit_code": 2, "error": "Choose an existing, ordinary local project directory."}
+
+    from ._extension_catalog import _ROUTES
+
+    info = capabilities()
+    observed = {name: row["on_path"] for name, row in info["agents"].items()}
+    matches_on_path = [name for name, present in observed.items() if present is True]
+    agent = args.agent or (matches_on_path[0] if len(matches_on_path) == 1 else None)
+    result = {
+        "schema": "ae.setup-plan.v1", "extension": args.extension, "applied": False,
+        "agent": agent, "agent_selection": ("explicit" if args.agent else
+                                           "suggested_from_path" if agent else "none"),
+        "agents_on_path": observed, "dependencies_on_path": info["dependencies"],
+        "reader_policy": args.readers, "reader_policy_inferred": False,
+        "preview_working_directory": "selected-project-root",
+        "cli_argv": ["agent-extensions", *_ROUTES[args.extension][0], "--help"],
+        "notice": ("Only planned skill paths may be read, not client settings or credentials. "
+                   "No host starts. PATH is not proof of version, authorization, or project readers."),
+    }
+    if agent is None:
+        if len(matches_on_path) > 1:
+            message = "More than one host is on PATH. Choose the agent you actually use with --agent."
+        elif all(present is None for present in observed.values()):
+            message = "PATH detection is disabled. Choose the agent you actually use with --agent."
+        else:
+            message = "No supported agent found on PATH. Use the CLI, or explicitly select a known host."
+        return {**result, "decision": "choose_agent", "message": message}
+    if agent == "opencode" and args.readers == "none":
+        return {**result, "decision": "reader_conflict", "exit_code": 2,
+                "message": "OpenCode cannot be the selected skill host when declaring no OpenCode readers."}
+
+    reason = None
+    if args.readers == "unknown":
+        reason = "Verify who can read this checkout before planning project skills."
+    elif args.readers == "v1":
+        reason = "An OpenCode v1 reader can ignore explicit-only metadata. Do not install project skills."
+
+    if reason is None:
+        windows = info.get("path_probe", {}).get("mode") == "disabled_on_windows"
+        no_readers = windows and args.readers == "none"
+        major = "2" if args.readers == "v2" else None
+        preview = _manage(argparse.Namespace(
+            install_action="enable", project=args.project, agent=agent, extension=args.extension,
+            apply=False, show_content=True, plan_digest=True, no_opencode_readers=no_readers,
+            opencode_major=major,
+        ))
+        pin = preview.get("plan_sha256")
+        if pin is not None:
+            preview_argv = ["agent-extensions", "enable", args.extension, "--agent", agent,
+                            "--show-content", "--plan-digest"]
+            if major:
+                preview_argv.extend(("--opencode-major", major))
+            elif no_readers:
+                preview_argv.append("--no-opencode-readers")
+            return {**result, "decision": "review_skill_preview", "skill_preview": {
+                "argv": preview_argv, "plan_sha256": pin, "files": preview["files"],
+                "templates": preview["templates"],
+            }, "message": ("Review the generated contents and exact digest in the selected project. "
+                            "This preview does not grant permission to apply it.")}
+        reason = preview.get("requires_confirmation") or preview.get("error") or (
+            "The installer did not return an eligible preview.")
+        if "blocked" in preview:
+            result["blocked"] = preview["blocked"]
+
+    if agent == "opencode" and args.readers == "unknown":
+        return {**result, "decision": "use_cli", "message": reason + (
+            " The OpenCode MCP schema also depends on version; use the CLI until you know it.")}
+    legacy = agent == "opencode" and args.readers == "v1"
+    mcp = _connect(argparse.Namespace(agent=agent, opencode_v1=legacy))
+    if mcp.get("exit_code") == 2:
+        return {**result, "decision": "use_cli", "message": reason + " " + mcp["error"]}
+    return {**result, "decision": "review_manual_mcp", "message": reason, "mcp_preview": {
+        "format": "toml" if agent == "codex" else "json",
+        "target": mcp["path"], "snippet": mcp["snippet"],
+        "notice": ("Use this preview only with a verified OpenCode v1 target. "
+                   if legacy else "") + mcp["notice"],
+    }}
+
+
+def _emit_setup_plan(args, result, code):
+    if args.format == "json":
+        print(json.dumps(result, allow_nan=False))
+    else:
+        print(result.get("message") or result.get("error"))
+        if "notice" in result:
+            print(result["notice"])
+            print("Host detection: " + ", ".join(
+                f"{name}={'unknown' if seen is None else 'on PATH' if seen else 'not on PATH'}"
+                for name, seen in result["agents_on_path"].items()
+            ))
+            if "blocked" in result:
+                print("Blocked managed paths: " + ", ".join(result["blocked"]))
+            if preview := result.get("skill_preview"):
+                print("From the selected project root: " + " ".join(preview["argv"]))
+                print("Plan SHA-256: " + preview["plan_sha256"])
+                for item in preview["files"]:
+                    print(f"{item['action']}: {item['path']}")
+                for path, contents in preview["templates"].items():
+                    print(f"\nGenerated {path}:\n{contents}")
+            if mcp := result.get("mcp_preview"):
+                print(f"\nManual {mcp['format'].upper()} preview for {mcp['target']}:\n")
+                print(mcp["snippet"].rstrip())
+                print(mcp["notice"])
+            print("Direct CLI help: " + " ".join(result["cli_argv"]))
+    return code
+
+
 def register(subparsers) -> None:
     """Install project-scope commands into the main argparse CLI."""
     options = [*HOSTS, "all"]
@@ -621,3 +739,13 @@ def register(subparsers) -> None:
     connect.add_argument("--agent", choices=list(HOSTS), required=True)
     connect.add_argument("--opencode-v1", action="store_true", help="Legacy OpenCode MCP schema")
     connect.set_defaults(handler=_connect)
+
+    setup = subparsers.add_parser("setup-plan", help="Guide agent setup without writing or launching clients")
+    setup.add_argument("extension", choices=EXTENSIONS)
+    setup.add_argument("--project", default=".", metavar="PATH", help="Existing local project directory")
+    setup.add_argument("--agent", choices=list(HOSTS), help="Select the intended host explicitly")
+    setup.add_argument("--readers", choices=("unknown", "none", "v1", "v2"), default="unknown",
+                       help=("Owner-reviewed OpenCode readers: none, v1 present, all v2, or unknown. "
+                             "This is never inferred from PATH."))
+    setup.add_argument("--format", choices=("json", "text"), default="json")
+    setup.set_defaults(handler=_setup_plan, _ae_emit_result=_emit_setup_plan)
