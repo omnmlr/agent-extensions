@@ -9,6 +9,7 @@ import re
 from statistics import NormalDist, median
 
 from ._input import LABEL, MIB, SHA256, matches, read_file, require, strict_json
+from ._sql_suite import LEGACY_SUITE_SHA256, suite_identity
 
 _NAMES = {"agent", "provider", "model", "model_version", "reasoning"}
 _DIGESTS = {"tools_sha256", "sampler_sha256", "harness_sha256",
@@ -190,6 +191,13 @@ def compare(left: dict, right: dict, *, planned_comparisons: int = 1) -> dict:
         }
     if differences:
         return {**output, "verdict": "incomparable", "mismatches": differences, "exit_code": 2}
+    if left["suite_sha256"] in {LEGACY_SUITE_SHA256, suite_identity()}:
+        complete = base["pass_rate"] is not None and candidate["pass_rate"] is not None
+        output.pop("planned_family", None)
+        return {**output, "verdict": "matched_descriptive" if complete else "incomplete",
+                "exit_code": 0 if complete else 2,
+                "pass_count_delta": candidate["passes"] - base["passes"] if complete else None,
+                "interpretation": "Bundled SQL tasks share one fixture family. Descriptive only; cause unknown."}
     if base["pass_rate"] is None or candidate["pass_rate"] is None:
         return {**output, "verdict": "incomplete", "exit_code": 2}
 
