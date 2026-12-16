@@ -46,6 +46,22 @@ agent-extensions benchmark-history --history ./local-evals \
   --baseline baseline --candidate later
 ```
 
+If you have a later run ID but do not know which older record is compatible:
+
+```sh
+agent-extensions benchmark-history --history ./local-evals --for-run later
+```
+
+This read-only inspection lists eligible older baselines and explains blocked
+pairs (for example, different model settings, incomplete trials, or a run
+recorded in the same second). An `environment_sha256` mismatch can include
+host/runtime or reviewed profile changes; the report does not guess which.
+It recommends the most recent eligible run
+**within the 512-entry scan**, not necessarily the entire directory, and
+returns a copyable `compare_argv` for that pair. Lists show at most 12
+rows per group with counts for the scan. Inspection performs no comparison,
+provider call, statistical inference, or history write.
+
 The existing `detect` also accepts the standalone `report.json`
 from each run. The model revision is an operator-supplied label, not a
 server attestation. Unknown/floating revisions and mismatched inputs do not
