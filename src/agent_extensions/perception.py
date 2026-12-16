@@ -40,7 +40,10 @@ _MAX_STREAMS = 16
 _MAX_SECONDS = 60
 _MAX_FRAMES = 12
 _PREVIEW_EDGE = 960
-_GRID_BYTES = 64 * 36 * 3
+_GRID_WIDTH, _GRID_HEIGHT = 64, 36
+_GRID_BYTES = _GRID_WIDTH * _GRID_HEIGHT * 3
+_TILE_WIDTH, _TILE_HEIGHT = 8, 6
+_LOCAL_THRESHOLD = 0.14
 _RATE = 16000
 _BLOCK = _RATE // 2
 _DEADLINE_S = 45
@@ -399,7 +402,117 @@ def _sampling_gaps(probe_times, selected_times, start, seconds):
     }
 
 
-def _visual(source, start, seconds, hz, count, deadline, *, sampling_gaps=False):
+def _local_change(left, right):
+    """Find the strongest coarse UI region without discarding background context."""
+    sums = {}
+    for y in range(0, _GRID_HEIGHT, _TILE_HEIGHT):
+        for x in range(0, _GRID_WIDTH, _TILE_WIDTH):
+            delta = 0
+            for row in range(y, y + _TILE_HEIGHT):
+                first = (row * _GRID_WIDTH + x) * 3
+                last = first + _TILE_WIDTH * 3
+                delta += sum(abs(a - b) for a, b in zip(left[first:last], right[first:last]))
+            sums[(x, y)] = delta
+    area = 255 * _TILE_WIDTH * _TILE_HEIGHT * 3
+    top = max(sums, key=sums.get)
+    score = sums[top] / area
+    if score < _LOCAL_THRESHOLD:
+        return None
+    # Adjacent hot tiles nearby form a single context region. Threshold against
+    # the peak to avoid joining unrelated weak changes across the viewport.
+    threshold = max(_LOCAL_THRESHOLD, 0.5 * score) * area
+    active = {p for p, total in sums.items() if total >= threshold}
+    queue, connected = [top], {top}
+    while queue:
+        x, y = queue.pop()
+        for point in ((x - _TILE_WIDTH, y), (x + _TILE_WIDTH, y),
+                      (x, y - _TILE_HEIGHT), (x, y + _TILE_HEIGHT)):
+            if point in active and point not in connected:
+                connected.add(point)
+                queue.append(point)
+    xs, ys = zip(*connected)
+    return score, [min(xs), min(ys), max(xs) + _TILE_WIDTH, max(ys) + _TILE_HEIGHT]
+
+
+def _timeline_selection(times, scores, probes, frames, global_candidates):
+    """Budget the first/last frame and replay complete before/after pairs."""
+    global_candidates = set(global_candidates)
+    candidates = []
+    for i, (a, b) in enumerate(zip(probes, probes[1:]), 1):
+        if a == b:
+            continue
+        change = _local_change(a, b)
+        if i not in global_candidates and change is None:
+            continue
+        local, box = change if change is not None else (None, None)
+        candidates.append({
+            "before_probe_index": i - 1, "after_probe_index": i,
+            "after_s": times[i - 1], "observed_s": times[i],
+            "global_candidate": i in global_candidates,
+            "global_score": round(scores[i], 5),
+            "local_peak_score": None if local is None else round(local, 5),
+            "approximate_region_grid": box,
+        })
+    # Localized candidates get priority for UI debugging. Within each class,
+    # prefer a clear signal and deterministic earliest tie-breaks.
+    candidates.sort(key=lambda event: (
+        event["global_candidate"],
+        -(event["global_score"] if event["global_candidate"] else event["local_peak_score"]),
+        event["after_probe_index"],
+    ))
+    selected = {0: "first"}
+    if frames >= 3:
+        selected.setdefault(len(times) - 1, "coverage")
+    for event in candidates:
+        before, after = event["before_probe_index"], event["after_probe_index"]
+        if len(selected.keys() | {before, after}) <= frames:
+            selected.setdefault(before, "before-change")
+            selected.setdefault(after, "after-change")
+    while len(selected) < min(frames, len(times)):
+        i = max(range(len(times)),
+                key=lambda k: min(abs(times[k] - times[j]) for j in selected))
+        selected[i] = "coverage"
+    # Keep chosen pairs ahead of any unpictured cues, then present chronologically.
+    prioritized = sorted(candidates, key=lambda e: not (
+        e["before_probe_index"] in selected and e["after_probe_index"] in selected))
+    ordered = sorted(prioritized[:_MAX_FRAMES], key=lambda e: e["after_probe_index"])
+    return sorted(selected.items()), {
+        "method": "global-brackets-plus-local-grid",
+        "grid_pixels": [_GRID_WIDTH, _GRID_HEIGHT],
+        "region_order": "left-top-right-bottom-exclusive",
+        "candidate_count": len(candidates),
+        "omitted_candidates": len(candidates) - len(ordered),
+        "candidates": ordered,
+    }
+
+
+def _connect_timeline(timeline, visual, signal):
+    frames = {frame["probe_index"]: frame for frame in visual["frames"]}
+    windows = [] if signal is None else signal["windows"]
+    timeline["audio_status"] = (
+        "missing-track" if signal is None else "measured" if windows else "no-samples")
+    for event in timeline["candidates"]:
+        for side in ("before", "after"):
+            index = event[f"{side}_probe_index"]
+            frame = frames.get(index)
+            event[f"{side}_frame"] = None if frame is None else {
+                "probe_index": index, "time_s": frame["time_s"],
+                **({"file": frame["file"]} if "file" in frame else {}),
+            }
+        # Existing windows describe measured blocks, not sound events.
+        # Include only positive overlap, not a block just touching an endpoint.
+        event["overlapping_audio_blocks"] = [
+            {"window_index": index, "start_s": window["start_s"],
+             "end_s_exclusive": end, "rms_dbfs": window["rms_dbfs"],
+             "digital_zero": window["digital_zero"]}
+            for index, window in enumerate(windows)
+            if (end := round(window["start_s"] + window["samples"]
+                            / signal["sample_rate_hz"], 6)) > event["after_s"]
+            and window["start_s"] < event["observed_s"]
+        ]
+
+
+def _visual(source, start, seconds, hz, count, deadline, *, sampling_gaps=False, timeline=False):
     maximum = math.ceil(seconds * hz)
     filters = f"{_grid(seconds, hz)},scale=64:36:flags=area,format=rgb24,{_stamp()}"
     data, times = source.decode(
@@ -414,6 +527,9 @@ def _visual(source, start, seconds, hz, count, deadline, *, sampling_gaps=False)
     for left, right in zip(probes, probes[1:]):
         scores.append(sum(abs(x - y) for x, y in zip(left, right)) / (255 * _GRID_BYTES))
     selected, ranked = _select(times, scores, count)
+    timeline_report = None
+    if timeline:
+        selected, timeline_report = _timeline_selection(times, scores, probes, count, ranked)
     frames = []
     for i, reason in selected:
         rgb = [round(sum(probes[i][c::3]) / (_GRID_BYTES // 3)) for c in range(3)]
@@ -433,6 +549,8 @@ def _visual(source, start, seconds, hz, count, deadline, *, sampling_gaps=False)
         result["sampling_gaps"] = _sampling_gaps(
             times, [frame["time_s"] for frame in frames], start, seconds,
         )
+    if timeline_report is not None:
+        result["timeline"] = timeline_report
     return result
 
 
@@ -547,7 +665,34 @@ def _write_file(destination, name, content):
     return {"file": name, "sha256": hashlib.sha256(content).hexdigest()}
 
 
-def _export(source, start, seconds, hz, frames, destination, deadline):
+def _focus_pair(timeline, by_index, destination):
+    possible = [
+        event for event in timeline["candidates"]
+        if not event["global_candidate"] and event["approximate_region_grid"] is not None
+        and event["before_probe_index"] in by_index and event["after_probe_index"] in by_index
+    ]
+    if not possible:
+        return
+    focus = max(possible, key=lambda event: event["local_peak_score"])
+    left, top, right, bottom = focus["approximate_region_grid"]
+    left, right = max(0, left - _TILE_WIDTH), min(_GRID_WIDTH, right + _TILE_WIDTH)
+    top, bottom = max(0, top - _TILE_HEIGHT), min(_GRID_HEIGHT, bottom + _TILE_HEIGHT)
+    pair = {}
+    for side in ("before", "after"):
+        stamp, w, h, rgba = by_index[focus[f"{side}_probe_index"]]
+        x0, x1 = left * w // _GRID_WIDTH, math.ceil(right * w / _GRID_WIDTH)
+        y0, y1 = top * h // _GRID_HEIGHT, math.ceil(bottom * h / _GRID_HEIGHT)
+        pixels = b"".join(rgba[(row * w + x0) * 4:(row * w + x1) * 4]
+                          for row in range(y0, y1))
+        png = _png(x1 - x0, y1 - y0, pixels)
+        pair[side] = {
+            **_write_file(destination, f"focus-{side}.png", png),
+            "time_s": stamp, "preview_bounds": [x0, y0, x1, y1],
+        }
+    focus["focus_pair"] = pair
+
+
+def _export(source, start, seconds, hz, frames, destination, deadline, *, timeline=None):
     indices = "+".join(f"eq(n\\,{f['probe_index']})" for f in frames)
     pictures = _pictures(
         source, start, seconds, f"{_grid(seconds, hz)},select={indices}",
@@ -561,6 +706,9 @@ def _export(source, start, seconds, hz, frames, destination, deadline):
         name = f"frame-{i:03d}.png"
         png = _png(w, h, rgba)
         frame.update(width=w, height=h, **_write_file(destination, name, png))
+    if timeline is not None:
+        _focus_pair(timeline, {f["probe_index"]: image for f, image in zip(frames, pictures)},
+                    destination)
 
 
 def _compare_pixels(sources, start, seconds, deadline, *, regions, include_mask):
@@ -631,7 +779,7 @@ def _validate_audio_stream_index(index):
 
 def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
                   hz=4, frames=6, output=None, regions=None, mask_output=None,
-                  sampling_gaps=False, audio_stream=None, audio_streams=False) -> dict:
+                  sampling_gaps=False, audio_stream=None, audio_streams=False, timeline=False) -> dict:
     """Return timestamped JSON-compatible evidence. No processing runs on import."""
     if mode not in ("inspect", "watch", "listen", "compare"):
         raise MediaError("unknown perception mode")
@@ -643,6 +791,8 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
         raise MediaError("--regions requires a tile size of 32, 64, 128 or 256 pixels")
     if type(sampling_gaps) is not bool or (sampling_gaps and mode != "watch"):
         raise MediaError("only watch supports --sampling-gaps")
+    if type(timeline) is not bool or (timeline and mode != "watch"):
+        raise MediaError("only watch supports --timeline")
     if type(audio_streams) is not bool or (audio_streams and mode != "inspect"):
         raise MediaError("only inspect supports --audio-streams")
     if audio_stream is not None:
@@ -685,7 +835,7 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
             if "video" not in source.info:
                 raise MediaError("no visual stream; use listen for audio")
             result["visual"] = _visual(
-                source, start, seconds, hz, frames, deadline, sampling_gaps=sampling_gaps,
+                source, start, seconds, hz, frames, deadline, sampling_gaps=sampling_gaps, timeline=timeline,
             )
         if mode == "listen" or (mode == "watch" and "audio" in source.info):
             if "audio" not in source.info:
@@ -698,7 +848,12 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
                     raise MediaError("no audio samples in the requested interval")
                 result["signal"]["warning"] = "no audio samples in the requested interval"
         if mode == "watch" and destination is not None:
-            _export(source, start, seconds, hz, result["visual"]["frames"], destination, deadline)
+            _export(
+                source, start, seconds, hz, result["visual"]["frames"], destination, deadline,
+                timeline=result["visual"].get("timeline"),
+            )
+        if timeline:
+            _connect_timeline(result["visual"]["timeline"], result["visual"], result.get("signal"))
         source.unchanged()
         return result
     except (OSError, RuntimeError) as exc:
@@ -714,6 +869,7 @@ def _handle(args):
             output=getattr(args, "output", None), regions=getattr(args, "regions", None),
             mask_output=getattr(args, "mask_output", None),
             sampling_gaps=getattr(args, "sampling_gaps", False),
+            timeline=getattr(args, "timeline", False),
             audio_stream=getattr(args, "audio_stream", None),
             audio_streams=getattr(args, "audio_streams", False),
         )
@@ -750,6 +906,8 @@ def _commands(parser):
         if mode == "watch":
             p.add_argument("--hz", type=int, default=4, help="Probe buckets per second (1..8).")
             p.add_argument("--frames", type=int, default=6, help="Maximum selected frames (1..12).")
+            p.add_argument("--timeline", action="store_true",
+                           help="Prioritize localized UI changes and pair frames with audio blocks.")
             p.add_argument("--sampling-gaps", action="store_true",
                            help="Report gaps between actual sample times, not event coverage.")
             p.add_argument("--output", help="New directory for timestamp-matched PNGs.")
