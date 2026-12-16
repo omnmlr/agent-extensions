@@ -38,6 +38,9 @@ def _dispatch(args):
     if action == "persist":
         return runtime.persist(args.objective, profile=args.profile)
     tid = args.task_id
+    if action == "agent-evidence":
+        from ._native_evidence import report
+        return report(runtime, tid, against=args.against, limit=args.limit)
     if action in {"agent-run", "agent-status"}:
         from . import _native
         if action == "agent-status":
@@ -130,6 +133,10 @@ def register(subparsers):
     status.add_argument("--before", metavar="TASK", help="list older tasks after next_before")
     status.add_argument("--verify-files", action="store_true", help="re-read accepted file digests")
     command("recheck", "requeue an accepted file job and all dependent work", job=True)
+    evidence = command("agent-evidence", "compare bounded redacted native turn evidence")
+    evidence.add_argument("--against", metavar="TASK", help="second task in the same project")
+    evidence.add_argument("--limit", type=int, default=120, metavar="COUNT",
+                          help="most recent observations per task (1..500)")
     command("agent-status", "inspect saved Codex run evidence without launching an agent")
     native = command("agent-run", "explicitly launch or continue a bounded foreground Codex run")
     native.add_argument("--codex", metavar="ABSOLUTE_EXECUTABLE", required=True)

@@ -1,0 +1,167 @@
+{
+  "architecture": "x86_64",
+  "evidence_class": "synthetic_local_cli_fixture",
+  "fixture": "tests/test_runtime_native_evidence.py::NativeEvidenceProcessTests.test_two_profiles_measure_actual_cli_process_spacing_without_summing_resumed_counters",
+  "limits": "One matched synthetic pair per comparison. Demonstrates local turn admission spacing; no live provider called. Usage values are fixed fixture inputs, not real token costs or throughput.",
+  "python": "3.12.16",
+  "runs": [
+    {
+      "comparison": "faster_vs_normal",
+      "evidence_class": "synthetic_local_cli_fixture",
+      "profiles": {
+        "faster": {
+          "admissions": 2,
+          "artifact_gates_verified_at_run": 1,
+          "confirmed_local_launches": 2,
+          "cross_invocation_inter_turn_gap_seconds": {
+            "max": null,
+            "median": null,
+            "min": null,
+            "samples": 0
+          },
+          "fresh_session_reported_input_tokens": 20,
+          "fresh_session_reported_output_tokens": 5,
+          "fresh_session_reported_tokens_per_active_turn_hour": 415669.83,
+          "fresh_session_timed_usage_turns": 1,
+          "fresh_session_usage_turns": 1,
+          "launched_turns_without_reported_usage": 0,
+          "local_launch_duration_seconds": {
+            "max": 0.230552,
+            "median": 0.22353499999999998,
+            "min": 0.216518,
+            "samples": 2
+          },
+          "native_turns_completed": 2,
+          "omitted_unaligned_gap_samples": 0,
+          "outcomes": {
+            "completed": 2
+          },
+          "resume_usage_reports_excluded_from_aggregates": 1,
+          "same_invocation_inter_turn_gap_seconds": {
+            "max": 0.003,
+            "median": 0.003,
+            "min": 0.003,
+            "samples": 1
+          },
+          "turns_with_reported_usage": 2
+        },
+        "normal": {
+          "admissions": 2,
+          "artifact_gates_verified_at_run": 1,
+          "confirmed_local_launches": 2,
+          "cross_invocation_inter_turn_gap_seconds": {
+            "max": null,
+            "median": null,
+            "min": null,
+            "samples": 0
+          },
+          "fresh_session_reported_input_tokens": 20,
+          "fresh_session_reported_output_tokens": 5,
+          "fresh_session_reported_tokens_per_active_turn_hour": 409977.95,
+          "fresh_session_timed_usage_turns": 1,
+          "fresh_session_usage_turns": 1,
+          "launched_turns_without_reported_usage": 0,
+          "local_launch_duration_seconds": {
+            "max": 0.222085,
+            "median": 0.22080450000000001,
+            "min": 0.219524,
+            "samples": 2
+          },
+          "native_turns_completed": 2,
+          "omitted_unaligned_gap_samples": 0,
+          "outcomes": {
+            "completed": 2
+          },
+          "resume_usage_reports_excluded_from_aggregates": 1,
+          "same_invocation_inter_turn_gap_seconds": {
+            "max": 2.006,
+            "median": 2.006,
+            "min": 2.006,
+            "samples": 1
+          },
+          "turns_with_reported_usage": 2
+        }
+      }
+    },
+    {
+      "comparison": "faster_vs_slower",
+      "evidence_class": "synthetic_local_cli_fixture",
+      "profiles": {
+        "faster": {
+          "admissions": 2,
+          "artifact_gates_verified_at_run": 1,
+          "confirmed_local_launches": 2,
+          "cross_invocation_inter_turn_gap_seconds": {
+            "max": null,
+            "median": null,
+            "min": null,
+            "samples": 0
+          },
+          "fresh_session_reported_input_tokens": 20,
+          "fresh_session_reported_output_tokens": 5,
+          "fresh_session_reported_tokens_per_active_turn_hour": 412730.44,
+          "fresh_session_timed_usage_turns": 1,
+          "fresh_session_usage_turns": 1,
+          "launched_turns_without_reported_usage": 0,
+          "local_launch_duration_seconds": {
+            "max": 0.21806,
+            "median": 0.2179595,
+            "min": 0.217859,
+            "samples": 2
+          },
+          "native_turns_completed": 2,
+          "omitted_unaligned_gap_samples": 0,
+          "outcomes": {
+            "completed": 2
+          },
+          "resume_usage_reports_excluded_from_aggregates": 1,
+          "same_invocation_inter_turn_gap_seconds": {
+            "max": 0.003,
+            "median": 0.003,
+            "min": 0.003,
+            "samples": 1
+          },
+          "turns_with_reported_usage": 2
+        },
+        "slower": {
+          "admissions": 2,
+          "artifact_gates_verified_at_run": 1,
+          "confirmed_local_launches": 2,
+          "cross_invocation_inter_turn_gap_seconds": {
+            "max": null,
+            "median": null,
+            "min": null,
+            "samples": 0
+          },
+          "fresh_session_reported_input_tokens": 20,
+          "fresh_session_reported_output_tokens": 5,
+          "fresh_session_reported_tokens_per_active_turn_hour": 412726.66,
+          "fresh_session_timed_usage_turns": 1,
+          "fresh_session_usage_turns": 1,
+          "launched_turns_without_reported_usage": 0,
+          "local_launch_duration_seconds": {
+            "max": 0.225094,
+            "median": 0.221578,
+            "min": 0.218062,
+            "samples": 2
+          },
+          "native_turns_completed": 2,
+          "omitted_unaligned_gap_samples": 0,
+          "outcomes": {
+            "completed": 2
+          },
+          "resume_usage_reports_excluded_from_aggregates": 1,
+          "same_invocation_inter_turn_gap_seconds": {
+            "max": 10.007,
+            "median": 10.007,
+            "min": 10.007,
+            "samples": 1
+          },
+          "turns_with_reported_usage": 2
+        }
+      }
+    }
+  ],
+  "sqlite": "3.55.0",
+  "system": "Linux"
+}
