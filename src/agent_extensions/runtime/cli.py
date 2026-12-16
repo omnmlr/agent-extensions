@@ -55,13 +55,14 @@ def _dispatch(args):
         from ._collaboration import dispatch
 
         receipt = dispatch(
-            runtime, tid, args.job_id, _read_lease(), worker=args.worker,
+            runtime, tid, args.job_id, None if args.claim_selected else _read_lease(), worker=args.worker,
             worktree=args.worktree, expected_commit=args.expect_commit, executable=args.codex,
             brief_file=args.brief_file, brief_sha256=args.brief_sha256, artifact=args.artifact,
             max_seconds=args.max_seconds, allow_agent=args.allow_agent,
             confirm_reviewed_readable_environment=args.confirm_reviewed_readable_environment,
+            claim_selected=args.claim_selected,
         )
-        return {**receipt, "exit_code": 0 if receipt["submitted"] else 1}
+        return {**receipt, "exit_code": receipt.get("exit_code", 0 if receipt["submitted"] else 1)}
     if action == "status":
         return runtime.status(tid, before=args.before, verify_files=args.verify_files)
     if action == "recheck":
@@ -192,9 +193,11 @@ def register(subparsers):
     command("submit", "submit a result; requires a lease on stdin", job=True).add_argument("result")
     dispatch = command("dispatch", "run one named Codex assignment in a reviewed linked worktree",
                        job=True, allow_abbrev=False)
-    dispatch.epilog = ("Requires a current claim on standard input and explicit approvals. "
+    dispatch.epilog = ("Use a current stdin lease, or explicitly claim the selected queued assignment. "
                        "A linked worktree does not isolate same-user reads. "
                        "A successful dispatch only submits an artifact for independent review.")
+    dispatch.add_argument("--claim-selected", action="store_true",
+                          help="atomically claim this exact named queued job; do not read a stdin lease")
     dispatch.add_argument("--worker", required=True, metavar="NAME")
     dispatch.add_argument("--worktree", required=True, metavar="PATH")
     dispatch.add_argument("--expect-commit", required=True, metavar="FULL_SHA")

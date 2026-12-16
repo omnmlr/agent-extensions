@@ -91,6 +91,35 @@ def _expire(db, tid, now, *, selected=None):
     return count
 
 
+def _dispatch_window(db, t, now):
+    if t["due"] > now:
+        return {"reason": "scheduled", "wait_seconds": t["due"] - now}, 0
+    slots, spacing = PROFILES[t["profile"]]
+    active = db.execute(
+        "SELECT count(*) FROM jobs WHERE task_id=? AND state='running' AND expires>?",
+        (t["task_id"], now),
+    ).fetchone()[0]
+    if active >= slots:
+        return {"reason": "capacity"}, active
+    if t["dispatched"] is not None:
+        wait = t["dispatched"] + spacing - now
+        if wait > 0:
+            return {"reason": "paced", "wait_seconds": wait}, active
+    return None, active
+
+
+def _grant_lease(db, tid, jid, worker, now, expires):
+    token = "ae_lease_" + secrets.token_hex(32)
+    db.execute(
+        "UPDATE jobs SET state='running',worker=?,lease_hash=?,expires=?,"
+        "attempt=attempt+1 WHERE task_id=? AND job_id=?",
+        (worker, _fingerprint(token), expires, tid, jid),
+    )
+    db.execute("UPDATE tasks SET dispatched=? WHERE task_id=?", (now, tid))
+    record(db, tid, now, "claimed", jid, worker)
+    return token
+
+
 def _dependencies(db, tid, jid):
     return [
         r[0]
@@ -373,18 +402,9 @@ class Runtime:
                 return {"claimed": False, "reason": "no_eligible_jobs"}
             if permit is not None:
                 permit.validate(row)
-            slots, spacing = PROFILES[t["profile"]]
-            if t["due"] > now:
-                return {"claimed": False, "reason": "scheduled", "wait_seconds": t["due"] - now}
-            active = db.execute(
-                "SELECT count(*) FROM jobs WHERE task_id=? AND state='running' AND expires>?", (tid, now)
-            ).fetchone()[0]
-            if active >= slots:
-                return {"claimed": False, "reason": "capacity"}
-            if t["dispatched"] is not None:
-                wait = t["dispatched"] + spacing - now
-                if wait > 0:
-                    return {"claimed": False, "reason": "paced", "wait_seconds": wait}
+            refusal, active = _dispatch_window(db, t, now)
+            if refusal is not None:
+                return {"claimed": False, **refusal}
 
             jid = row["job_id"]
             first_detached = False
@@ -397,17 +417,10 @@ class Runtime:
                     return {"claimed": False, "reason": reason}
                 now = fresh
                 first_detached = permit.attachment.claimed(db, jid, row["attempt"] + 1)
-            token = "ae_lease_" + secrets.token_hex(32)
             expires = now + (min(self._lease_seconds, 30) if local else self._lease_seconds)
             if permit is not None:
                 expires = db.execute("SELECT expires FROM residents WHERE task_id=?", (tid,)).fetchone()[0]
-            db.execute(
-                "UPDATE jobs SET state='running',worker=?,lease_hash=?,expires=?,"
-                "attempt=attempt+1 WHERE task_id=? AND job_id=?",
-                (worker, _fingerprint(token), expires, tid, jid),
-            )
-            db.execute("UPDATE tasks SET dispatched=? WHERE task_id=?", (now, tid))
-            record(db, tid, now, "claimed", jid, worker)
+            token = _grant_lease(db, tid, jid, worker, now, expires)
             claim = {
                 "claimed": True, "task_id": tid, "job_id": jid, "worker": worker,
                 "label": row["label"], "kind": row["kind"], "lease": token,
@@ -436,6 +449,23 @@ class Runtime:
                         item["omitted"] = True
                     claim["prerequisites"].append(item)
             return claim
+
+    def _claim_selected_assignment(self, db, t, jid, worker, now):
+        """Grant one exact named queued job inside the caller's admission transaction."""
+        tid = t["task_id"]
+        row = job(db, tid, jid)
+        if row["kind"] != "assignment" or row["assignee"] != worker:
+            return None, {"reason": "not_named_assignment"}
+        if row["state"] != "queued":
+            # Never auto-recover/reclaim an expired or already admitted worker.
+            return None, {"reason": "not_queued"}
+        if any(job(db, tid, dep)["state"] != "accepted" for dep in _dependencies(db, tid, jid)):
+            return None, {"reason": "prerequisite_unaccepted"}
+        refusal, _ = _dispatch_window(db, t, now)
+        if refusal is not None:
+            return None, refusal
+        lease = _grant_lease(db, tid, jid, worker, now, now + self._lease_seconds)
+        return lease, None
 
     def checkpoint(self, task_id, note, *, job_id=None, lease=None):
         note = _text(note)
