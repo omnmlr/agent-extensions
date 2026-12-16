@@ -49,7 +49,7 @@ def _dispatch(args):
             runtime, tid, executable=args.codex, gate_jobs=args.require_check,
             max_turns=args.max_turns, max_seconds=args.max_seconds,
             allow_agent=args.allow_agent, manifest=args.acceptance_manifest,
-            manifest_sha256=args.acceptance_sha256,
+            manifest_sha256=args.acceptance_sha256, observed_token_ceiling=args.observed_token_ceiling,
         )
     if action == "dispatch":
         from ._collaboration import dispatch
@@ -148,6 +148,8 @@ def register(subparsers):
     native.add_argument("--acceptance-manifest", metavar="ABSOLUTE_FILE",
                         help="operator-reviewed ae.verify.v1 manifest outside the worktree")
     native.add_argument("--acceptance-sha256", metavar="DIGEST", help="required SHA-256 of the manifest")
+    native.add_argument("--observed-token-ceiling", type=int, metavar="TOKENS",
+                        help="stop further admissions after local observations reach this ceiling or become uncertain; not a provider cap")
     native.add_argument("--max-turns", type=int, default=3, help="provider turns per invocation (1..16)")
     native.add_argument("--max-seconds", type=float, required=True,
                         help="foreground wall-clock budget (1..86400)")

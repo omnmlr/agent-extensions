@@ -62,12 +62,16 @@ if mode.startswith("structured"):
             '{"sum":200,"status":"PRIVATE_OBSERVED"}' if mode == "structured-range" else
             'not JSON PRIVATE_OBSERVED')
     (root / "answer.json").write_text(text)
-if resumed:
+if mode == "usage-pass" or (resumed and mode != "usage-repeat"):
     (root / "solution.txt").write_text("sum = 12\n")
 else:
     (root / "solution.txt").write_text("sum = 11\n")
 print(json.dumps({"type":"item.completed","item":{"type":"agent_message","text":"Completed! PRIVATE_MARKER"}}))
-print(json.dumps({"type":"turn.completed","usage":{"input_tokens":8,"output_tokens":4}}))
+usage = {"input_tokens": 8, "output_tokens": 4, "cached_input_tokens": 3, "reasoning_output_tokens": 1}
+if mode == "missing-usage":
+    print(json.dumps({"type":"turn.completed"}))
+else:
+    print(json.dumps({"type":"turn.completed","usage":usage}))
 '''
 
 
@@ -278,6 +282,68 @@ class NativeRuntimeTests(unittest.TestCase):
         self.assertEqual(r["acceptance"]["verdict"], "unknown")
         self.assertEqual(r["acceptance"]["checks"][0]["reason"], "missing_artifact")
         self.assertEqual(self.trace(), ["start"])
+
+    def test_observed_ceiling_reaches_at_equality_or_overshoot_without_second_launch(self):
+        self.reject(*self.launch(), "--observed-token-ceiling", "0")
+        self.assertFalse((self.project / "invocations").exists())
+        for ceiling in (12, 11):
+            with self.subTest(ceiling=ceiling):
+                if ceiling == 11:
+                    self.task = self.get("persist", "Implement the sum example", "--profile", "faster")["task_id"]
+                    self.gate = str(self.get("check", self.task, "solution.txt", "--sha256",
+                                             hashlib.sha256(b"sum = 12\n").hexdigest())["job_id"])
+                    (self.project / "invocations").unlink()
+                result = self.get(*self.launch(turns="3"), "--observed-token-ceiling", str(ceiling), code=1)
+                self.assertEqual(result["outcome"], "observed_token_ceiling_reached")
+                self.assertFalse(result["gates"][0]["passed"])
+                self.assertEqual(self.trace(), ["start"])
+                self.assertEqual(result["observed_token_policy"]["qualified_fresh_reported_tokens"], 12)
+                self.assertFalse(result["observed_token_policy"]["billing_enforced"])
+
+    def test_below_ceiling_allows_a_resumed_turn_but_never_sums_its_counters(self):
+        (self.project / "mode").write_text("usage-repeat")
+        result = self.get(*self.launch(turns="3"), "--observed-token-ceiling", "13", code=1)
+        self.assertEqual(result["outcome"], "observed_usage_unqualified")
+        self.assertEqual(self.trace(), ["start", "resume"])
+        self.assertEqual(result["turns"][1]["usage"]["input_tokens"], 8)
+        policy = result["observed_token_policy"]
+        self.assertEqual(policy["qualified_fresh_reported_tokens"], 12)
+        self.assertEqual(policy["unqualified_reason"], "resumed_counter_scope_unknown")
+        self.assertFalse(result["verified"])
+
+    def test_completed_turn_with_no_usage_pauses_admissions_without_a_zero_total(self):
+        (self.project / "mode").write_text("missing-usage")
+        result = self.get(*self.launch(turns="3"), "--observed-token-ceiling", "100", code=1)
+        self.assertEqual(result["outcome"], "observed_usage_unqualified")
+        self.assertEqual(result["turns"][0]["outcome"], "completed")
+        self.assertIsNone(result["turns"][0]["usage"])
+        self.assertEqual(self.trace(), ["start"])
+        policy = result["observed_token_policy"]
+        self.assertIsNone(policy["qualified_fresh_reported_tokens"])
+        self.assertEqual(policy["unqualified_reason"], "missing_or_invalid_report")
+
+    def test_usage_threshold_never_hides_an_independently_verified_artifact(self):
+        (self.project / "mode").write_text("usage-pass")
+        result = self.get(*self.launch(turns="3"), "--observed-token-ceiling", "1")
+        self.assertTrue(result["verified"])
+        self.assertTrue(result["gates"][0]["passed"])
+        self.assertEqual(result["observed_token_policy"]["decision"], "ceiling_reached")
+        self.assertEqual(self.trace(), ["start"])
+
+    def test_new_invocation_resumed_manifest_verifies_without_qualified_usage(self):
+        path, pin = self.acceptance()
+        (self.project / "mode").write_text("structured-range")
+        cmd = self.structured_launch(path, pin)
+        first = self.get(*cmd, code=1)
+        self.assertFalse(first["verified"])
+        self.assertNotIn("observed_token_policy", first)
+        final = self.get(*cmd, "--observed-token-ceiling", "1")
+        self.assertTrue(final["verified"])
+        self.assertEqual(final["acceptance"]["verdict"], "pass")
+        policy = final["observed_token_policy"]
+        self.assertIsNone(policy["qualified_fresh_reported_tokens"])
+        self.assertEqual(policy["unqualified_reason"], "resumed_counter_scope_unknown")
+        self.assertEqual(self.trace(), ["start", "resume"])
 
     def test_requires_opt_in(self):
         self.assertEqual(self.call(*self.launch(consent=False)).returncode, 2)
