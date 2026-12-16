@@ -176,6 +176,46 @@ success receipt. A failed command can leave partial files; do not treat
 them as a complete review. Full previews and crops stay available separately without forcing
 the reviewing agent to consume them all.
 
+## Compare two clips on a manually aligned clock
+
+```sh
+agent-extensions perception compare original.mkv revision.mkv \
+  --aligned --start 0 --offset 0.5 --seconds 3
+```
+
+Give the offset even when it is zero. Positive offset means the comparison
+starts later in the second input (here: 0.0 seconds in the original and
+0.5 seconds in the revision). Offsets can be negative if both resulting
+starts are nonnegative. Keep windows to 20 seconds and use two video inputs
+with the same coded size. Without `--aligned`, `compare` still compares
+the first decoded frame. Aligned mode writes no files and cannot export
+difference masks.
+
+* The visual report pairs 64 × 36 RGB samples from the same quarter-second
+  bucket only when their relative decoded timestamps are at most 62.5 ms
+  apart. It preserves both input times and lists every unpaired bucket.
+  A bracket reports the sample pair that still matched and the next
+  neighboring pair that differed. It does not locate the exact change.
+  Identical coarse samples do not prove frame, video, or content equality;
+  compression, scaling and sub-bucket motion can affect the comparison.
+* Audio measures the default eligible stream as 16 kHz mono. It pairs only
+  complete half-second blocks with matching reported relative boundaries.
+  When decoded PCM frames have up to 2 ms of adjacency jitter, reblocking
+  treats them as one contiguous run. Reported block boundaries are on that
+  run clock, not independent sample-level alignment. No padding or
+  interpolation is used for pairing. RMS difference is
+  second minus first in dB, or null if either block is digitally zero. Unpaired
+  measurements and missing audio are not silence; partial coverage remains
+  explicit. Equal RMS does not prove identical audio.
+* Alignment is supplied by you, not inferred. Neither comparison score nor
+  overlapping visual/audio evidence proves a cause, synchronization, identity,
+  or semantic change. Review the original snippets at both timestamps.
+
+A synthetic control shifts one localized visual transition by 0.25 s after
+alignment and doubles a measured tone's amplitude (+6.02 dB). The same-input
+control has no differing RGB samples and 0 dB delta on nonzero blocks.
+No model, account, or external service is involved.
+
 ## Locate separate screenshot changes
 
 Use two already-rendered screenshots at the same resolution and scale. This does

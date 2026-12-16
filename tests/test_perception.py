@@ -98,6 +98,48 @@ class GuardTests(unittest.TestCase):
                     self.fail("replacement parent accepted")
             self.assertFalse(target.exists())
 
+    def test_invalid_aligned_options_do_not_open_media(self):
+        inputs = {"mode": "compare", "other": "second.mkv"}
+        with patch.object(p, "_probe", side_effect=AssertionError):
+            for overrides in ({"aligned": True}, {"offset": 0}, {"aligned": "yes"},
+                              {"aligned": True, "offset": -1}, {"aligned": True, "offset": float("nan")},
+                              {"aligned": True, "offset": 0, "seconds": 21},
+                              {"aligned": True, "offset": 0, "regions": 32},
+                              {"aligned": True, "offset": 0, "mask_output": "uncreated"}):
+                with self.subTest(overrides=overrides), self.assertRaises(p.MediaError):
+                    p.inspect_media("input.mkv", **inputs, **overrides)
+
+    def test_aligned_ambiguous_pairs_do_not_create_a_visual_bracket(self):
+        black = bytes(p._GRID_BYTES)
+        white = bytes([255]) * p._GRID_BYTES
+        sources = [argparse.Namespace(info={"video": {"width": 160, "height": 90}})] * 2
+        with patch.object(p, "_visual_probes", side_effect=[
+            ([0, 0.25, 0.5, 0.75], [black, black, white, white]),
+            ([1, 1.35, 1.5], [black, black, black]),
+        ]):
+            report = p._aligned_visual(sources, (0, 1), 1, 0)
+        self.assertEqual(report["status"], "partial")
+        self.assertEqual(report["difference_brackets"], [])
+        self.assertEqual([x["reason"] for x in report["unpaired_buckets"]],
+                         ["timestamp-skew", "missing-probe"])
+        self.assertFalse(report["pairs"][1]["sampled_rgb_equal"])
+
+    def test_aligned_audio_does_not_pair_gaps_skew_or_partial_blocks(self):
+        sources = [argparse.Namespace(info={"audio": {"index": 1}})] * 2
+
+        def block(start, count=p._BLOCK):
+            return {"start_s": start, "samples": count, "rms_dbfs": -20, "digital_zero": False}
+
+        with patch.object(p, "_signal", side_effect=[
+            {"windows": [block(0), block(0.5), block(1)], "timing_jumps": 0},
+            {"windows": [block(1), block(1.502), block(2, 100)], "timing_jumps": 1},
+        ]):
+            report = p._aligned_audio(sources, (0, 1), 1.5, 0)
+        self.assertEqual(report["status"], "partial")
+        self.assertEqual([pair["starts_s"] for pair in report["pairs"]], [[0, 1]])
+        self.assertEqual(report["reference"]["unpaired_block_starts_s"], [0.5, 1])
+        self.assertEqual(report["other"]["unpaired_block_starts_s"], [1.502, 2])
+
     def test_typed_error_is_static_and_regular_value_error_is_not_exposed(self):
         parser = argparse.ArgumentParser()
         p.register(parser.add_subparsers(required=True))
@@ -315,6 +357,66 @@ class RealMediaTests(unittest.TestCase):
             pixel = zlib.decompress(data[41:-16])[1:5]
             self.assertGreater(pixel[channel], 245)
             self.assertEqual(pixel[3], 255)
+
+    def test_aligned_video_cli_brackets_local_shift_and_measures_audio(self):
+        def render(name, flip, tone, gain, audio=True):
+            path = self.base / name
+            cmd = [p._tool("ffmpeg"), "-nostdin", "-v", "error",
+                   "-f", "lavfi", "-i", "color=0x202A44:s=160x90:r=20:d=4"]
+            if audio:
+                cue = f"aevalsrc={gain}*gte(t,{tone})*lt(t,{tone + 0.5})*sin(2*PI*500*t):d=4:s=16000"
+                cmd += ["-f", "lavfi", "-i", cue.replace(",", r"\,")]
+            cmd += ["-vf", f"drawbox=x=96:y=45:w=24:h=20:c=yellow:t=fill:enable='gte(t,{flip})'",
+                    "-c:v", "ffv1", "-threads", "1", "-c:a", "pcm_s16le", str(path)]
+            subprocess.run(cmd, check=True, timeout=15)
+            return path
+
+        reference = render("aligned-reference.mkv", 1.0, 1.5, 0.2)
+        other = render("aligned-other.mkv", 1.75, 2.0, 0.4)
+        quiet = render("aligned-no-audio.mkv", 1.0, 0, 0, audio=False)
+
+        def compare(against, offset):
+            run = subprocess.run([
+                sys.executable, "-m", "agent_extensions", "perception", "compare",
+                str(reference), str(against), "--seconds", "3", "--aligned", "--offset", str(offset),
+            ], check=True, text=True, capture_output=True, timeout=30)
+            result = json.loads(run.stdout)
+            self.assertFalse(result["native_model_analysis"])
+            self.assertFalse(result["transcription"])
+            return result["comparison"]
+
+        changed = compare(other, 0.5)
+        self.assertEqual(changed["starts_s"], [0, 0.5])
+        self.assertEqual(changed["visual"]["status"], "paired")
+        differences = [pair for pair in changed["visual"]["pairs"] if not pair["sampled_rgb_equal"]]
+        self.assertEqual([pair["times_s"] for pair in differences], [[1, 1.5]])
+        self.assertIn("approximate_region_grid_xyxy", differences[0])
+        self.assertEqual(changed["visual"]["difference_brackets"], [
+            {"last_matching_times_s": [0.75, 1.25], "first_differing_times_s": [1, 1.5]},
+        ])
+        self.assertEqual(changed["audio"]["status"], "paired")
+        self.assertEqual(changed["audio"]["contiguous_run_tolerance_ms"], 2)
+        louder = [row for row in changed["audio"]["pairs"] if row["digital_zero"] == [False, False]]
+        self.assertEqual(len(louder), 1)
+        self.assertEqual(louder[0]["starts_s"], [1.5, 2])
+        self.assertAlmostEqual(louder[0]["other_minus_reference_db"], 6.02, places=2)
+
+        control = compare(reference, 0)
+        self.assertTrue(all(pair["sampled_rgb_equal"] for pair in control["visual"]["pairs"]))
+        self.assertEqual(control["visual"]["difference_brackets"], [])
+        self.assertTrue(all(pair["digital_zero"] == [True, True] or pair["other_minus_reference_db"] == 0
+                            for pair in control["audio"]["pairs"]))
+
+        absent = compare(quiet, 0)
+        self.assertEqual(absent["audio"]["status"], "unpaired")
+        self.assertEqual(absent["audio"]["pairs"], [])
+        self.assertIsNone(absent["audio"]["other"]["stream_index"])
+
+        no_overlap = compare(reference, 4)
+        self.assertEqual(no_overlap["visual"]["status"], "unpaired")
+        self.assertEqual(no_overlap["visual"]["pairs"], [])
+        self.assertEqual(no_overlap["audio"]["status"], "unpaired")
+        self.assertEqual(len(no_overlap["visual"]["unpaired_buckets"]), 12)
 
     def test_timeline_pairs_local_ui_change_and_measured_audio_on_the_cli(self):
         clip = self.base / "button-error.mkv"
