@@ -512,9 +512,33 @@ def _connect_timeline(timeline, visual, signal):
         ]
 
 
-def _visual(source, start, seconds, hz, count, deadline, *, sampling_gaps=False, timeline=False):
+def _focus_box(value):
+    """A bounded box in per-mille of oriented display width/height; no filter syntax."""
+    if isinstance(value, str):
+        if not re.fullmatch(r"[0-9]{1,4}(,[0-9]{1,4}){3}", value):
+            raise MediaError("--region requires LEFT,TOP,RIGHT,BOTTOM in 0..1000")
+        value = tuple(map(int, value.split(",")))
+    if (not isinstance(value, (tuple, list)) or len(value) != 4
+            or any(type(x) is not int or not 0 <= x <= 1000 for x in value)):
+        raise MediaError("--region requires LEFT,TOP,RIGHT,BOTTOM in 0..1000")
+    left, top, right, bottom = value
+    if right - left < 50 or bottom - top < 50:
+        raise MediaError("--region must span at least 50 units on each axis")
+    return tuple(value)
+
+
+def _visual(source, start, seconds, hz, count, deadline, *, sampling_gaps=False, timeline=False,
+            focus=None):
     maximum = math.ceil(seconds * hz)
-    filters = f"{_grid(seconds, hz)},scale=64:36:flags=area,format=rgb24,{_stamp()}"
+    filters = _grid(seconds, hz)
+    if focus is not None:
+        left, top, right, bottom = focus
+        # Use ceil/floor so small sources still contain at least one visible
+        # pixel. exact=1 prevents chroma alignment shifting the intended ROI.
+        x, y = f"floor(iw*{left}/1000)", f"floor(ih*{top}/1000)"
+        w, h = f"ceil(iw*{right}/1000)-{x}", f"ceil(ih*{bottom}/1000)-{y}"
+        filters += f",crop=w={w}:h={h}:x={x}:y={y}:exact=1"
+    filters += f",scale=64:36:flags=area,format=rgb24,{_stamp()}"
     data, times = source.decode(
         "video", start, seconds, filters,
         ["-fps_mode", "passthrough", "-frames:v", str(maximum), "-f", "rawvideo"],
@@ -530,6 +554,9 @@ def _visual(source, start, seconds, hz, count, deadline, *, sampling_gaps=False,
     timeline_report = None
     if timeline:
         selected, timeline_report = _timeline_selection(times, scores, probes, count, ranked)
+        if focus is not None:
+            timeline_report["probe_focus_per_mille"] = list(focus)
+            timeline_report["score_scope"] = "requested-focus-only"
     frames = []
     for i, reason in selected:
         rgb = [round(sum(probes[i][c::3]) / (_GRID_BYTES // 3)) for c in range(3)]
@@ -666,22 +693,30 @@ def _write_file(destination, name, content):
 
 
 def _focus_pair(timeline, by_index, destination):
+    requested_focus = timeline.get("probe_focus_per_mille")
     possible = [
         event for event in timeline["candidates"]
-        if not event["global_candidate"] and event["approximate_region_grid"] is not None
+        if (requested_focus is not None or
+            (not event["global_candidate"] and event["approximate_region_grid"] is not None))
         and event["before_probe_index"] in by_index and event["after_probe_index"] in by_index
     ]
     if not possible:
         return
-    focus = max(possible, key=lambda event: event["local_peak_score"])
-    left, top, right, bottom = focus["approximate_region_grid"]
+    focus = max(possible, key=lambda event: event["local_peak_score"] or event["global_score"])
+    left, top, right, bottom = focus["approximate_region_grid"] or (0, 0, _GRID_WIDTH, _GRID_HEIGHT)
     left, right = max(0, left - _TILE_WIDTH), min(_GRID_WIDTH, right + _TILE_WIDTH)
     top, bottom = max(0, top - _TILE_HEIGHT), min(_GRID_HEIGHT, bottom + _TILE_HEIGHT)
+    u0, v0, u1, v1 = requested_focus or (0, 0, 1000, 1000)
+
+    def edge(size, start, stop, tick, dimension):
+        return size * (start * dimension + (stop - start) * tick) / (1000 * dimension)
     pair = {}
     for side in ("before", "after"):
         stamp, w, h, rgba = by_index[focus[f"{side}_probe_index"]]
-        x0, x1 = left * w // _GRID_WIDTH, math.ceil(right * w / _GRID_WIDTH)
-        y0, y1 = top * h // _GRID_HEIGHT, math.ceil(bottom * h / _GRID_HEIGHT)
+        x0 = math.floor(edge(w, u0, u1, left, _GRID_WIDTH))
+        x1 = math.ceil(edge(w, u0, u1, right, _GRID_WIDTH))
+        y0 = math.floor(edge(h, v0, v1, top, _GRID_HEIGHT))
+        y1 = math.ceil(edge(h, v0, v1, bottom, _GRID_HEIGHT))
         pixels = b"".join(rgba[(row * w + x0) * 4:(row * w + x1) * 4]
                           for row in range(y0, y1))
         png = _png(x1 - x0, y1 - y0, pixels)
@@ -779,7 +814,8 @@ def _validate_audio_stream_index(index):
 
 def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
                   hz=4, frames=6, output=None, regions=None, mask_output=None,
-                  sampling_gaps=False, audio_stream=None, audio_streams=False, timeline=False) -> dict:
+                  sampling_gaps=False, audio_stream=None, audio_streams=False, timeline=False,
+                  focus=None) -> dict:
     """Return timestamped JSON-compatible evidence. No processing runs on import."""
     if mode not in ("inspect", "watch", "listen", "compare"):
         raise MediaError("unknown perception mode")
@@ -793,6 +829,10 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
         raise MediaError("only watch supports --sampling-gaps")
     if type(timeline) is not bool or (timeline and mode != "watch"):
         raise MediaError("only watch supports --timeline")
+    if focus is not None:
+        if not timeline or mode != "watch":
+            raise MediaError("--region requires watch --timeline")
+        focus = _focus_box(focus)
     if type(audio_streams) is not bool or (audio_streams and mode != "inspect"):
         raise MediaError("only inspect supports --audio-streams")
     if audio_stream is not None:
@@ -836,6 +876,7 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
                 raise MediaError("no visual stream; use listen for audio")
             result["visual"] = _visual(
                 source, start, seconds, hz, frames, deadline, sampling_gaps=sampling_gaps, timeline=timeline,
+                focus=focus,
             )
         if mode == "listen" or (mode == "watch" and "audio" in source.info):
             if "audio" not in source.info:
@@ -869,7 +910,7 @@ def _handle(args):
             output=getattr(args, "output", None), regions=getattr(args, "regions", None),
             mask_output=getattr(args, "mask_output", None),
             sampling_gaps=getattr(args, "sampling_gaps", False),
-            timeline=getattr(args, "timeline", False),
+            timeline=getattr(args, "timeline", False), focus=getattr(args, "focus", None),
             audio_stream=getattr(args, "audio_stream", None),
             audio_streams=getattr(args, "audio_streams", False),
         )
@@ -908,6 +949,8 @@ def _commands(parser):
             p.add_argument("--frames", type=int, default=6, help="Maximum selected frames (1..12).")
             p.add_argument("--timeline", action="store_true",
                            help="Prioritize localized UI changes and pair frames with audio blocks.")
+            p.add_argument("--region", dest="focus", metavar="LEFT,TOP,RIGHT,BOTTOM",
+                           help="Reinspect a display region, in 0..1000 per axis; requires --timeline.")
             p.add_argument("--sampling-gaps", action="store_true",
                            help="Report gaps between actual sample times, not event coverage.")
             p.add_argument("--output", help="New directory for timestamp-matched PNGs.")
