@@ -1,0 +1,7 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "agent-extensions",
+  "displayName": "Agent Extensions",
+  "version": "0.1.0-dev.0",
+  "description": "Agent Extensions flagship workflows: Persistence and Perception."
+}
