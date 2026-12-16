@@ -190,6 +190,12 @@ def run_turn(*, executable, cwd, prompt, session_id, deadline, should_stop,
     with tempfile.TemporaryFile() as source:
         source.write(prompt.encode("utf-8"))
         source.seek(0)
+        # Recheck cancellation and any approved scope fingerprint closest to
+        # Popen, after writing the prompt but before a native process starts.
+        if should_stop():
+            return TurnResult("interrupted", None, current, time.monotonic() - start, None)
+        if time.monotonic() >= deadline:
+            return TurnResult("timeout", None, current, time.monotonic() - start, None)
         try:
             proc = subprocess.Popen(
                 argv, cwd=project, env=env, stdin=source, stdout=subprocess.PIPE,

@@ -140,7 +140,7 @@ def initialize(state_dir: Path, project: Path) -> Path:
     return path
 
 
-def _initialize_schema(db, project):
+def _initialize_schema(db, project, *, native_background=True):
     """Install the original Runtime schema on a caller-checked local store."""
     version = db.execute("PRAGMA user_version").fetchone()[0]
     app_id = db.execute("PRAGMA application_id").fetchone()[0]
@@ -159,7 +159,7 @@ def _initialize_schema(db, project):
         db.execute("ALTER TABLE jobs ADD COLUMN artifact_sha256 TEXT")
         db.execute(f"PRAGMA application_id = {_APP_ID}")
         version = 2
-    elif version not in (2, 3, 4) or app_id != _APP_ID:
+    elif version not in (2, 3, 4, 5) or app_id != _APP_ID:
         raise RuntimeProblem("unsupported runtime database version; update the toolkit")
     if version == 2:
         db.execute(
@@ -184,6 +184,20 @@ def _initialize_schema(db, project):
             receipt TEXT, min_next_turn REAL NOT NULL DEFAULT 0
         )""")
         db.execute("PRAGMA user_version = 4")
+        version = 4
+    if native_background and version == 4:
+        db.execute("""CREATE TABLE native_background_requests (
+            request_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks,
+            plan_hash TEXT NOT NULL UNIQUE, scope TEXT NOT NULL, proof_hash BLOB NOT NULL,
+            issued REAL NOT NULL, expires_steady REAL NOT NULL,
+            phase TEXT NOT NULL DEFAULT 'issued'
+                CHECK(phase IN ('issued','denied','admitted','finished')),
+            supervisor_spawned INTEGER NOT NULL DEFAULT 0,
+            supervisor_pid INTEGER, supervisor_start_ticks TEXT,
+            native_children_started INTEGER NOT NULL DEFAULT 0,
+            outcome TEXT
+        )""")
+        db.execute("PRAGMA user_version = 5")
     if db.execute(
         "SELECT 1 FROM tasks WHERE project != ? LIMIT 1", (str(project),)
     ).fetchone():
