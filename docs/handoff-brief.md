@@ -38,6 +38,25 @@ brief, so the attachment does not carry an identifier for the unselected source.
 A brief is limited to 16 selected items and 8,192 UTF-8 bytes including its heading.
 The command fails rather than silently cutting context.
 
+## Find the next useful context in a longer handoff
+
+When resuming an interrupted task, shortlist fields with a specific question or
+a few distinctive terms before deciding what to read or share:
+
+    agent-extensions handoff-brief suggest task.json --project demo --recipient codex --query "duplicate replay" --limit 4
+    agent-extensions handoff-brief plan task.json --project demo --recipient codex --include remaining:1
+
+Use the selectors from your actual result. Suggestions are read-only: they show
+selectors, a match count and the local source digest, not the source bodies,
+storage tags or any approval to transfer. Compare the source digest to the
+subsequent plan to tell whether the snapshot changed. Only a plan preview of
+explicitly selected fields can be approved for staging. The shortlist ranks
+whole-word coverage, then contiguous phrases, and breaks ties in snapshot order.
+It can miss paraphrases and does not judge whether matching context is current
+or correct. Keep the shortlist local: even without displaying bodies, a
+known-string query can reveal whether that term appears in the snapshot. Search
+terms can appear in shell history; use non-sensitive terms.
+
 ## Optional: include a known Git base
 
 If the recipient needs a starting revision, run this yourself in your

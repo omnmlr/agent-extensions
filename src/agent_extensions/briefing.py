@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+import re
 import stat
 import tempfile
+import unicodedata
 from pathlib import Path
 
 from ._paths import is_link, windows_path_ok
@@ -96,6 +98,40 @@ def plan(source: Path, *, project: str, recipient: str, selected=()) -> dict:
     return {**info, "warning": f"{_NOTICE} Review in a private terminal before staging."}
 
 
+
+def _search_words(value: str) -> list[str]:
+    normalized = unicodedata.normalize("NFC", value)
+    return re.findall(r"[^\W_]+", unicodedata.normalize("NFC", normalized.casefold()))
+
+
+def suggest(source: Path, *, project: str, recipient: str, query: str, limit: int = 6) -> dict:
+    """Rank existing snapshot selectors without including their contents."""
+    project = label(project, project=True)
+    if recipient not in CLIENTS:
+        raise ValueError("Choose a supported local client.")
+    if len(query) > 256 or not 1 <= limit <= MAX_SELECTIONS:
+        raise ValueError("Use a query up to 256 characters and a limit of 1–16.")
+    words = _search_words(query)
+    if not 1 <= len(words) <= 16:
+        raise ValueError("Provide one to sixteen search words.")
+    wanted = set(words)
+    phrase = " ".join(words)
+    snapshot = Memory.preview_handoff(_local(source))
+    scored = []
+    for key, value in _choices(snapshot["handoff"]).items():
+        tokens = _search_words(value)
+        count = len(wanted.intersection(tokens))
+        if count:
+            contiguous = f" {phrase} " in f" {' '.join(tokens)} "
+            scored.append((count, contiguous, key))
+    # Python's stable sort retains the snapshot slot order for ties.
+    scored.sort(key=lambda item: item[:2], reverse=True)
+    return {
+        "project": project, "recipient": recipient, "source_sha256": snapshot["sha256"],
+        "suggested": [key for _, _, key in scored[:limit]], "match_count": len(scored),
+        "warning": "Suggestions only. Explicitly select and review the full fields using plan.",
+    }
+
 def _directory(path: Path, *, allow_worktree: bool) -> Path:
     path = _local(path)
     initial = path.lstat()
@@ -182,6 +218,9 @@ def verify(path: Path, expected_digest: str) -> dict:
 def _handle(args) -> dict:
     if args.brief_action == "verify":
         return verify(args.file, args.sha256)
+    if args.brief_action == "suggest":
+        return suggest(args.file, project=args.project, recipient=args.recipient,
+                       query=args.query, limit=args.limit)
     params = {"project": args.project, "recipient": args.recipient, "selected": args.include}
     if args.brief_action == "plan":
         return plan(args.file, **params)
@@ -199,6 +238,7 @@ def register(subparsers):
     brief = subparsers.add_parser("handoff-brief", help="Prepare selected, reviewed context for a local client")
     operations = brief.add_subparsers(dest="brief_action", required=True)
     for action, purpose in {
+        "suggest": "Find relevant field references without displaying their contents",
         "plan": "List field references or preview exactly the selected context",
         "prepare": "Stage a digest-approved projection in an explicitly chosen work directory",
         "verify": "Check staged bytes without displaying the brief body",
@@ -212,6 +252,10 @@ def register(subparsers):
             continue
         parser.add_argument("--project", required=True, help="Explicit task label, not an access boundary")
         parser.add_argument("--recipient", required=True, choices=tuple(CLIENTS))
+        if action == "suggest":
+            parser.add_argument("--query", required=True, help="Non-sensitive search words")
+            parser.add_argument("--limit", type=int, default=6)
+            continue
         parser.add_argument("--include", action="append", default=[], required=action == "prepare",
                             help="Repeat with field reference from the plan (for example remaining:1)")
         if action == "prepare":
