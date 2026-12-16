@@ -1,7 +1,8 @@
 # Install with your coding agent
 
-An existing Claude Code, Codex or OpenCode session can help prepare an
-installation. It does not need any Agent Extensions feature or a new
+An existing Claude Code, Google Antigravity, OpenCode or Codex session
+can help prepare a CLI-first installation wherever it has an eligible
+shell, Python environment and access to the intended files. It does not need any Agent Extensions feature or a new
 account to do so. Nothing is published to a package registry yet.
 
 You can start by asking your agent:
@@ -21,6 +22,44 @@ Python directly from the reviewed checkout. Do not change execution policy.
 
 Use the [offline build options](../README.md#get-started)
 instead when the required build tools are already installed in the environment.
+
+## Ask for the outcome
+
+> Use Agent Extensions from the reviewed checkout. Start Persistence for
+> this task with the slower profile. Save the objective, agree on the
+> stop condition, and verify the result independently. Tell me whether
+> this client can continue the work or only keep its state.
+
+> Use Agent Extensions to watch this recording and tell me where the
+> result goes wrong. Give me timestamped evidence, distinguish what you
+> saw or heard from what you inferred, and say what you would check next.
+
+The agent chooses the underlying commands. Start with the installed CLI and
+use the optional project skill only when this client discovers it and the
+user approves it. No prompt here by itself approves new provider usage,
+background execution, or a media upload. [Client routes and their current
+limits](adapters.md#flagship-routes-by-client) distinguish installation,
+host-native continuation, and toolkit native orchestration.
+
+## Choose the route for your client
+
+- **Claude Code:** Preview `persistence` or `perception` for
+  `--agent claude-code`. When installed and visible, request
+  `/ae-persistence` or `/ae-perception` explicitly. Otherwise use the
+  reviewed CLI in the current session and its own approved native controls.
+- **Google Antigravity:** Use the reviewed CLI and the above prompt in the
+  App, IDE, CLI, or remote repository environment if it has prerequisites.
+  Do not select Codex just to place files in a shared skill folder. The
+  installer does not currently target Antigravity or change its config.
+- **OpenCode:** For verified v2 readers, preview a specific flagship with
+  `setup-plan perception --agent opencode --readers v2 --format text`.
+  Use `@ae-perception` or `@ae-persistence` if discovered. With v1 or unknown
+  readers choose direct CLI. Execute on the server's host when using the
+  browser client; media paths refer to that filesystem.
+- **Codex:** Preview a chosen flagship with `--agent codex` and use the
+  discovered skill explicitly. In Desktop or Cloud, use the environment
+  that owns the checkout and media. Do not infer that a working cloud shell
+  can launch a nested Codex CLI.
 
 ## What the agent should do
 

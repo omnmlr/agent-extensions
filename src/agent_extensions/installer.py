@@ -45,7 +45,17 @@ _CODEX_POLICY = (
 )
 # Only signed-off, path-specific hashes of earlier shipped templates belong here.
 # A repository-provided marker or manifest must not authorize replacement.
-_PRIOR_DIGESTS: dict[str, frozenset[str]] = {}
+_PRIOR_FLAGSHIP_SKILLS = {
+    # Exact LF bytes emitted by the shipped template used through the
+    # preceding flagship version. No supporting-template bytes changed.
+    "perception": "d22c5d2fd68beba3be512a98e3145aab1691e944f9d53ceac7e374494a010559",
+    "persistence": "24b300262e6be21a4aebcab561b1964a1c089f720909fc7371780c372e6b9f01",
+}
+_PRIOR_DIGESTS: dict[str, frozenset[str]] = {
+    f"{host.skills}/ae-{extension}/SKILL.md": frozenset({digest})
+    for host in HOSTS.values()
+    for extension, digest in _PRIOR_FLAGSHIP_SKILLS.items()
+}
 _MAX_BYTES = 16 * 1024
 _DIR_FD = os.name == "posix" and os.open in os.supports_dir_fd
 _WARNING = (

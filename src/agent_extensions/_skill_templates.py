@@ -2,31 +2,62 @@
 
 EXTENSIONS = {
     "perception": (
-        "Inspect local audiovisual evidence, timestamps, or visual differences.",
-        "Use authorized local files only. Confirm trusted FFmpeg and ffprobe on PATH. "
-        "Inspect first. Choose intervals, sampling density and a new output folder "
-        "with the user. For video, inspect the actual returned PNGs if the client "
-        "supports it. Ground claims at sample timestamps. A gap is not proof that "
-        "nothing happened. Levels and waveform data are not speech recognition.",
+        "Answer a question about a recording, sound, or two edits with timestamped evidence.",
+        "In a fresh shell without the console command, reuse the reviewed installed "
+        "interpreter with '-I -m agent_extensions'.\n\n"
+        "**Watch or listen.** Start from the question, not from a list of extracts. "
+        "Confirm trusted FFmpeg/ffprobe and inspect the authorized local file first. "
+        "Choose a short window likely to answer it; for a long clip with no cue, "
+        "use the existing resumable navigation index or reviewed captions to shortlist windows. "
+        "Use the timestamped contact sheet, then inspect the original before/after PNGs "
+        "with approved vision in the current client. For two edits, compare corresponding "
+        "windows only after checking their alignment.\n\n"
+        "**Connect what you saw and heard.** Reinspect the same clock with listen "
+        "for a short audio window. If the client can actually hear the approved clip, "
+        "identify audible details cautiously; measured levels or onsets alone cannot identify "
+        "sounds or speech. Use an existing reviewed transcript or explicitly approved local ASR "
+        "only if helpful. Never automatically upload a frame, excerpt, or source file.\n\n"
+        "**Answer the question.** Lead with the finding. Give two or three timestamps "
+        "or brackets, what changed, what you infer, and a check that would resolve uncertainty. "
+        "A sampling gap is not proof nothing happened. Sequence is not causation. "
+        "If the client cannot see or hear the evidence, say what was measured and what "
+        "still needs review. For a visible app defect, trace the likely source and verify a fix "
+        "against a failing-then-passing independent check; do not infer root cause from pixels alone.",
         (
             "perception inspect recording.mp4",
-            "perception watch recording.mp4 --start 2 --seconds 12 --frames 6 --output review",
-            "perception listen recording.mp4 --start 2 --seconds 4 --output excerpt",
+            "perception watch recording.mp4 --timeline --start 2 --seconds 12 --frames 6 --review-pack --output NEW_REVIEW",
+            "perception listen recording.mp4 --start 2 --seconds 4 --onset-threshold-dbfs=-30",
             "perception compare before.png after.png",
         ),
     ),
     "persistence": (
-        "Checkpoint, pause, or resume a durable local task.",
-        "Use only the authorized task ID, never an unscoped listing. Agree on a concrete "
-        "objective, acceptance condition and stop conditions. Save a short next "
-        "action, not a chat transcript. On resumption, check events and recompute "
-        "evidence. A scheduled check does not imply a background service.",
+        "Keep a coding objective working across turns, interruptions, and independent checks.",
+        "In a fresh shell without the console command, reuse the reviewed installed "
+        "interpreter with '-I -m agent_extensions'.\n\n"
+        "**Start and bound the work.** Capture the objective, independent acceptance "
+        "check, time or turn budget, and stop condition. Save its task ID and a short "
+        "next action, not a transcript. Use only that authorized task and project. "
+        "Normal is the default; slower and faster change eligible workload dispatch "
+        "and pacing, not a model's speed or reasoning.\n\n"
+        "**Use the right execution path.** If the current trusted client already supports "
+        "continuing a goal, use its authorized native workflow with the durable task and an "
+        "independent Agent Extensions check. On an eligible, separately approved Linux Codex "
+        "host, use the reviewed bounded agent-run workflow with an independent SHA-256 "
+        "or acceptance manifest. Never start a provider just because a task was saved, "
+        "and do not retry around a host or usage refusal. Verify the result against the "
+        "original requirement; a worker's claim is not completion.\n\n"
+        "**Pause or continue.** Pause fences work; resume makes it eligible but does not "
+        "start a process. Inspect status first, then use the current client or repeat "
+        "the exact approved native invocation to reuse a saved session. Stop and report "
+        "on an uncertain launch. A scheduled check does not imply a background service; "
+        "a detached native run needs its own reviewed finite plan.",
         (
+            "runtime persist OBJECTIVE --profile normal",
             "runtime status TASK",
-            "runtime checkpoint TASK NOTE",
+            "runtime profile TASK slower",
             "runtime pause TASK",
             "runtime resume TASK",
-            "runtime events TASK",
+            "runtime agent-run --help",
         ),
     ),
     "memory": (
