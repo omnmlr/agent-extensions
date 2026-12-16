@@ -122,11 +122,11 @@ class NativeBackgroundTests(unittest.TestCase):
     def approve(self, options):
         options.confirm_plan = self.result(options)["plan_sha256"]
 
-    def launch(self, options):
+    def launch(self, options, *, child=_CHILD):
         env = dict(self.env, PYTHONPATH=str(Path(_native_background.__file__).resolve().parents[2]))
         p = subprocess.run(
             [sys.executable, "-B", "-c", _PARENT, str(self.system), str(self.state),
-             str(self.project), _CHILD, json.dumps(vars(options))],
+             str(self.project), child, json.dumps(vars(options))],
             env=env, cwd=self.project, stdin=subprocess.DEVNULL, capture_output=True, timeout=4, text=True,
         )
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
@@ -181,6 +181,103 @@ class NativeBackgroundTests(unittest.TestCase):
         opts.acceptance_manifest = str(path)
         opts.acceptance_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
         return opts, path
+
+    def test_reviewed_deferred_start_waits_then_launches_once(self):
+        due = self.runtime.schedule(self.task, after=3)["due"]
+        opts = self.options()
+        with self.assertRaisesRegex(ValueError, "scheduled for later"):
+            self.result(opts)
+        opts.defer_until_due = True
+        review = self.result(opts)
+        self.assertEqual(review["plan"]["schema"], "ae.native-background.v3")
+        self.assertEqual(review["plan"]["due"], due)
+        opts.confirm_plan = review["plan_sha256"]
+        self.launch(opts)
+        early = self.wait_for(opts, {"waiting"})
+        self.assertEqual((early["recorded_phase"], early["native_children_started"]), ("issued", 0))
+        self.assertEqual(early["proof_state"], "not_reusable")
+        self.assertFalse((self.project / "trace").exists())
+        with self.assertRaisesRegex(ValueError, "already used"):
+            self.result(opts, confirmed=opts.confirm_plan)
+        done = self.wait_for(opts, {"finished", "denied"})
+        self.assertEqual(done["outcome"], "verified")
+        self.assertEqual(done["native_children_started"], 1)
+        self.assertEqual(done["approved_due_s"], due)
+        self.assertGreaterEqual(time.time(), due)
+        self.assertEqual(self.trace(), ["start"])
+
+    def test_deferred_pause_resume_revokes_approved_wait(self):
+        self.runtime.schedule(self.task, after=3)
+        opts = self.options()
+        opts.defer_until_due = True
+        self.approve(opts)
+        self.launch(opts)
+        self.wait_for(opts, {"waiting"})
+        self.runtime.pause(self.task)
+        self.runtime.resume(self.task)
+        done = self.wait_for(opts, {"finished", "denied"})
+        self.assertEqual((done["phase"], done["native_children_started"]), ("denied", 0))
+        self.assertFalse((self.project / "trace").exists())
+
+    def test_deferred_profile_change_restored_between_polls_still_revokes(self):
+        self.runtime.schedule(self.task, after=3)
+        opts = self.options()
+        opts.defer_until_due = True
+        self.approve(opts)
+        self.launch(opts)
+        self.wait_for(opts, {"waiting"})
+        self.runtime.profile(self.task, "normal")
+        self.runtime.profile(self.task, "faster")
+        done = self.wait_for(opts, {"finished", "denied"})
+        self.assertEqual((done["phase"], done["native_children_started"]), ("denied", 0))
+        self.assertFalse((self.project / "trace").exists())
+
+    def test_deferred_refuses_first_native_launch_after_slow_preverification(self):
+        child = _CHILD.replace("raise SystemExit", """
+import time
+from agent_extensions.runtime import _native
+bg._DUE_GRACE = 0.5
+real_inspect = _native.inspect_file
+def slow_inspect(*args, **kwargs):
+    time.sleep(0.8)
+    return real_inspect(*args, **kwargs)
+_native.inspect_file = slow_inspect
+raise SystemExit""")
+        self.runtime.schedule(self.task, after=3)
+        opts = self.options()
+        opts.defer_until_due = True
+        self.approve(opts)
+        self.launch(opts, child=child)
+        done = self.wait_for(opts, {"finished", "denied"})
+        self.assertEqual((done["phase"], done["outcome"], done["native_children_started"]),
+                         ("finished", "interrupted", 0))
+        self.assertFalse((self.project / "trace").exists())
+
+    def test_deferred_structured_pin_rechecked_before_admission(self):
+        self.runtime.schedule(self.task, after=3)
+        opts, path = self.structured_options()
+        opts.defer_until_due = True
+        self.approve(opts)
+        self.launch(opts)
+        self.wait_for(opts, {"waiting"})
+        path.write_bytes(path.read_bytes() + b"\n")
+        done = self.wait_for(opts, {"finished", "denied"})
+        self.assertEqual((done["phase"], done["native_children_started"]), ("denied", 0))
+        self.assertFalse((self.project / "trace").exists())
+
+    def test_deferred_uses_both_clocks_and_refuses_late_or_discontinuous_wake(self):
+        issue = {"issued": 900.0, "expires_steady": 120.0}
+        policy = _native_background._defer_remaining
+        self.assertAlmostEqual(policy(issue, 903, (903, 102.9, 92.9)), 0.1)
+        self.assertEqual(policy(issue, 903, (903, 103, 93)), 0)
+        for clocks, armed in [
+            ((901, 103, 93), None),  # wall rollback
+            ((905, 103, 93), None),  # wall advance
+            ((909, 109, 99), None),  # late wake
+            ((903, 103, 92), (901, 101, 91)),  # suspend while armed
+        ]:
+            with self.subTest(clocks=clocks), self.assertRaises(ValueError):
+                policy(issue, 903, clocks, armed)
 
     def test_detached_structured_correction_requires_new_proof_and_reuses_session(self):
         prior = self.result(self.options())["plan"]

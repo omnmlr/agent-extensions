@@ -662,6 +662,31 @@ artifact bytes; a saved `verified` outcome describes the historical check.
 Inspect the receipt and worktree before resuming if an outcome is unavailable. This prototype does not claim
 actual provider inference from executable fixtures.
 
+### Schedule one reviewed background invocation (experimental)
+
+An ordinary `rt schedule "$task" --after 60` only changes the task's
+eligibility. To arm one finite native invocation, add `--defer-until-due`
+to **both** the reviewed plan and its confirmed start above while the
+task is due within the next 120 seconds. The plan pins the exact due
+time, task, executable, gate and finite budgets. Otherwise, nothing
+starts automatically when the task becomes due.
+
+Use the same receipt ID to inspect the waiting supervisor. A `waiting`
+receipt is not an admission and has started zero native subprocesses.
+Waiting holds no worktree lock; the selected worker is revalidated
+before admission at the due time. Pause or stop the task to prevent
+admission; resuming a paused task does not re-arm its old receipt.
+Changes to the reviewed task, executable or manifest can cancel the
+run. Editing the due time or profile invalidates waiting even if you
+restore its prior value. The first native subprocess must be ready
+within the five-second due window; a slow pre-check can end the
+invocation without a native turn. No catch-up or retry occurs if clocks diverge, the wake is late,
+the supervisor is lost, or the machine reboots. `waiting_unobserved`
+means the current waiting state could not be confirmed, not a request
+to retry; inspect the same receipt and workspace. The run can use
+your existing provider allowance after admission. No daemon or
+recurring model calls are installed.
+
 ### Compare native execution profiles with local evidence
 
 ```sh
