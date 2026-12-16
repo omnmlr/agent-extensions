@@ -77,6 +77,38 @@ def transfer(source, root, records):
             "repeat_import_created": repeat["created"], "bytes": path.stat().st_size}
 
 
+
+def resume_questions(root):
+    source = Memory(root / "resume-state", "trusted-project")
+    other = Memory(root / "resume-state", "other-project")
+    probes = []
+    for service, (topic, _, _) in product(SERVICES, AREAS):
+        old = source.remember(f"{service} {topic} recovery: use the old policy.", kind="decision")
+        current = source.revise_decision(old["id"], f"{service} {topic}: checkpoint work before delivery.")
+        other.remember(f"{service} {topic} recovery: this is a different project.", kind="decision")
+        probes.append((service, topic, current["id"], old["id"]))
+    for service in SERVICES:
+        source.remember(f"{service}: schedule a design meeting to pick colors.", kind="decision")
+
+    modes = {mode: {"top_one": 0, "queries_without_match": 0, "misses_by_topic": {}}
+             for mode in ("recent_only", "exact_lexical", "context_overlap")}
+    for service, topic, expected, archived in probes:
+        question = f"Could you tell me what we decided for {service} {topic} recovery?"
+        for mode, result in modes.items():
+            query = "" if mode == "recent_only" else question
+            rows = source.recall(query, kind="decision", limit=1, max_chars=96,
+                                 context=mode == "context_overlap")["records"]
+            if any(row["id"] == archived or len(row["text"]) > 96 for row in rows):
+                raise RuntimeError("Resume query exposed an archived note or exceeded budget.")
+            result["queries_without_match"] += int(not rows)
+            hit = bool(rows) and rows[0]["id"] == expected
+            result["top_one"] += int(hit)
+            if not hit:
+                misses = result["misses_by_topic"]
+                misses[topic] = misses.get(topic, 0) + 1
+    return {"synthetic_questions": len(probes), "max_note_body_chars": 96,
+            "archived_versions": len(probes), "other_project_distractors": len(probes), "results": modes}
+
 def main():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -90,6 +122,7 @@ def main():
             "recent_only": evaluate(source, probes, search=False),
             "lexical": evaluate(source, probes, search=True),
             "transfer": transfer(source, root, records),
+            "resume_questions": resume_questions(root),
         }, indent=2))
 
 
