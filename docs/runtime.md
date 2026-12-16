@@ -59,6 +59,31 @@ Do not share the full status, a claim, or a claim with just its lease removed:
 objectives, notes and prerequisite results may still be private. The transfer
 does not claim the job or give the recipient any local authority.
 
+To carry an existing task to another client without retyping its objective,
+use the same project directory and runtime state that own the task. In a
+private terminal, export a new file outside the repository:
+
+```sh
+umask 077
+scratch=$(mktemp -d)
+rt handoff "$task" "$scratch/task.json" --include-checkpoint --include-job "$job"
+agent-extensions handoff preview "$scratch/task.json"
+```
+
+By default only the saved objective is included. Omit `--include-checkpoint`
+if no checkpoint exists or it should stay private. Repeat `--include-job` for
+the exact assignment labels you want, not file-check jobs. The export only
+records each selected assignment's saved state; it is not fresh verification
+or evidence that the task is ready to close. Lease, native session, full
+status, worker notes, results and review feedback are excluded. You may
+supply an already reviewed Git revision with `--revision`; no repository
+files are read or attached. Use the [brief plan and recipient-specific
+startup](handoff-brief.md) to select and review the exact content for the next
+client. Nothing here launches or contacts a client.
+
+The portable format refuses text outside its size or safety limits instead of
+truncating it; use a separately reviewed manual summary if needed.
+
 If you are the operator submitting a result, claim from a dedicated **Bash**
 terminal, not a client tool conversation or logged session. Keep tracing off
 until the claim is cleared. The check below shows only the two selected fields

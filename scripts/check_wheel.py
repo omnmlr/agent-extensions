@@ -22,7 +22,7 @@ _MODULES = {
     "": "__init__ __main__ _extension_catalog _mcp_verification _paths _perception_index _perception_output _perception_pack _regions _skill_templates briefing installer mcp perception skill_inspect transcription",
     "evidence": "__init__ __main__ _benchmark_plans _input _sql_suite benchmark detection native_benchmark planning usage verification",
     "memory": "__init__ _content _handoff _store",
-    "runtime": "__init__ __main__ _background _background_cli _background_launch _background_wait _checks _collaboration _evidence _native _native_background _native_evidence _native_turn "
+    "runtime": "__init__ __main__ _background _background_cli _background_launch _background_wait _checks _collaboration _evidence _handoff _native _native_background _native_evidence _native_turn "
                "_queue _resident _runner _store cli",
 }
 _SOURCES = tuple(

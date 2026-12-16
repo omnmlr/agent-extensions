@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from hashlib import sha256
 
 from agent_extensions.runtime import Runtime
 
@@ -92,6 +93,99 @@ class RuntimeProcessTests(unittest.TestCase):
                 message = self.call(*args, cwd=src, expected=2)
                 self.assertIn("unknown task", message)
                 self.assertNotIn("Private", message)
+
+    def test_paused_task_exports_only_selected_context_into_reviewed_startup(self):
+        def ae(*args):
+            result = subprocess.run(
+                [sys.executable, "-P", "-m", "agent_extensions", "--state-dir", str(self.state),
+                 *map(str, args)],
+                cwd=self.root, env=self.env, text=True, capture_output=True, timeout=15, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        objective = "Repair the synthetic parcel total."
+        checkpoint = "Use acceptance cases for a parcel over ten kilograms."
+        tid = self.call("persist", objective, "--profile", "faster")["task_id"]
+        self.call("checkpoint", tid, checkpoint)
+        self.call("delegate", tid, "Collect the reference totals", "--worker", "first-worker")
+        lease = self.call("claim", tid, "first-worker")["lease"]
+        self.call("checkpoint", tid, "Worker progress only", "--job", 1, stdin=lease)
+        self.call("submit", tid, 1, "Private result text", stdin=lease)
+        self.call("review", tid, 1, 1, "first-reviewer", "Private review feedback", "--accept")
+        self.call("delegate", tid, "Add a table-driven regression", "--worker", "second-worker", "--after", 1)
+        self.call("delegate", tid, "Visible only locally. password=demo-placeholder")
+        self.call("pause", tid)
+        before = self.call("status", tid)
+        db = next((self.state / "runtime").glob("*.sqlite3"))
+        digest = sha256(db.read_bytes()).hexdigest()
+        path, plain = self.root / "handoff.json", self.root / "objective-only.json"
+        receipt = self.call("handoff", tid, path, "--revision", "a1b2c3d",
+                            "--include-checkpoint", "--include-job", 2, "--include-job", 1)
+        self.call("handoff", tid, plain)
+        self.assertEqual(sha256(db.read_bytes()).hexdigest(), digest)
+        self.assertEqual(self.call("status", tid), before)
+        self.assertEqual(receipt["sha256"], sha256(path.read_bytes()).hexdigest())
+        self.assertEqual(json.loads(plain.read_bytes())["evidence"], [])
+        self.assertEqual(json.loads(plain.read_bytes())["completed"], [])
+        self.assertEqual(json.loads(plain.read_bytes())["remaining"], [])
+        snapshot = ae("handoff", "preview", path)["handoff"]
+        self.assertEqual(snapshot["objective"], objective)
+        self.assertEqual(snapshot["evidence"], [checkpoint])
+        self.assertEqual(snapshot["revision"], "a1b2c3d")
+        self.assertEqual(snapshot["completed"], ["Assignment 1 (recorded accepted): Collect the reference totals"])
+        self.assertEqual(snapshot["remaining"], ["Assignment 2 (recorded queued): Add a table-driven regression"])
+        for excluded in (tid, lease, "first-worker", "second-worker", "first-reviewer",
+                         "Worker progress only", "Private result text", "Private review feedback",
+                         "demo-placeholder"):
+            self.assertNotIn(excluded, path.read_text())
+
+        # Use the resulting ordinary snapshot to prepare context for another client.
+        projection = ("--project", "parcel-demo", "--recipient", "opencode",
+                      "--include", "objective", "--include", "remaining:1", "--include", "evidence:1")
+        plan = ae("handoff-brief", "plan", path, *projection)
+        stage = ae("handoff-brief", "prepare", path, *projection,
+                   "--reviewed-digest", plan["brief_sha256"], "--source-sha256", receipt["sha256"],
+                   "--work-dir", self.root, "--allow-worktree")
+        startup = ae("handoff-brief", "startup", self.root / stage["relative_path"],
+                     "--sha256", plan["brief_sha256"], "--recipient", "opencode")
+        self.assertFalse(startup["transmitted"])
+        self.assertIn(objective, startup["draft"])
+        self.assertIn("Add a table-driven regression", startup["draft"])
+        self.assertIn(checkpoint, startup["draft"])
+        self.assertNotIn("Collect the reference totals", startup["draft"])
+
+    def test_handoff_refuses_foreign_unavailable_or_sensitive_context_before_writing(self):
+        one, two = self.root / "one", self.root / "two"
+        one.mkdir()
+        two.mkdir()
+        dest = self.root / "snapshot.json"
+        tid = self.call("persist", "Repair the synthetic parcel total.", cwd=one)["task_id"]
+        self.call("check", tid, "parcel.json", "--valid-json", cwd=one)
+        self.call("delegate", tid, "user: private fixture note", cwd=one)
+        self.call("delegate", tid, "Visible ordinary assignment", cwd=one)
+        count = list((self.state / "runtime").iterdir())
+        self.assertIn("unknown task", self.call("handoff", tid, dest, cwd=two, expected=2))
+        self.assertEqual(list((self.state / "runtime").iterdir()), count)
+        for options, error in (
+                (("--include-job", 1), "existing assignments"),
+                (("--include-job", 2), "Possible credential"),
+                (("--include-job", 3, "--include-job", 3), "distinct assignment IDs"),
+                (("--include-job", 4), "existing assignments"),
+                (("--include-checkpoint",), "no task checkpoint"),
+                (("--revision", "invalid"), "Revision")):
+            with self.subTest(options=options):
+                failure = self.call("handoff", tid, dest, *options, cwd=one, expected=2)
+                self.assertIn(error, failure)
+                self.assertNotIn("private fixture note", failure)
+                self.assertFalse(dest.exists())
+        self.call("checkpoint", tid, "password=private-placeholder", cwd=one)
+        failure = self.call("handoff", tid, dest, "--include-checkpoint", cwd=one, expected=2)
+        self.assertNotIn("private-placeholder", failure)
+        self.assertFalse(dest.exists())
+        dest.write_text("untouched")
+        self.call("handoff", tid, dest, "--include-job", 3, cwd=one, expected=2)
+        self.assertEqual(dest.read_text(), "untouched")
 
     def test_explicit_partial_preflight_before_manual_work(self):
         tid = self.call("persist", "Preflight", "--profile", "faster")["task_id"]
