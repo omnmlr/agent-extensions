@@ -455,11 +455,16 @@ outside the writable worktree in a trusted, operator-controlled directory:
 {"schema":"ae.verify.v1","checks":[{"id":"bounded-score","file":"result.json","at":["score"],"number_range":{"min":70,"max":100}}]}
 ```
 
-Compute the digest independently from those reviewed bytes. Put the output
-filename and instructions the agent should know in the objective. Pass the
-same canonical manifest path, exact digest and any SHA job IDs on every run:
+Compute the digest independently from those reviewed bytes. Create a fresh
+task for this example, with the output filename and directions the agent
+needs in the objective. Choose either Manifest-only or Manifest plus exact
+SHA job IDs before the first native invocation: even a zero-turn verified
+task keeps its original gate set. Pass the same canonical manifest path,
+exact digest, and any SHA job IDs on every run:
 
 ```sh
+rt persist 'Write result.json with a numeric score between 70 and 100.'
+task=PASTE_NEW_TASK_ID_HERE
 rt agent-run "$task" --codex /absolute/path/to/codex --allow-agent \
   --acceptance-manifest /absolute/operator-owned/acceptance.json \
   --acceptance-sha256 "$TRUSTED_MANIFEST_DIGEST" --max-turns 3 --max-seconds 900
@@ -494,8 +499,10 @@ call and after each completed turn. Mismatches are fed into the next turn,
 without putting the expected digest into the agent prompt or interpreting
 model-generated command text as runtime instructions. The agent's completion text never satisfies a gate. The
 `verified` result applies to the selected artifacts, not unrelated queue
-jobs. The ordinary `runtime close` remains a separate operator action and
-enforces its own checks and review decisions.
+jobs, and it does not close the task. The ordinary `runtime close` remains a
+separate operator action that enforces its own checks and review decisions,
+including at least one accepted queue job. A Manifest-only task with no queue
+jobs stays active even after a native verification passes.
 
 Run `runtime pause TASK` from a second terminal to interrupt the native
 process group and fence the task, or use Ctrl+C to interrupt just this runner.
@@ -594,6 +601,13 @@ rt agent-background start "$task" --receipt-id "$rid" \
   --confirm-plan "$REVIEWED_PLAN_SHA256"
 rt agent-background receipt "$rid"
 ```
+
+Use the same worktree, state directory, and receipt ID while observing.
+`issued` or `admitted` does not mean the artifact passed. A `finished` status
+can still report an unverified outcome such as `turn_limit`. Only an outcome
+of `verified` means the invocation's artifact snapshot passed. To check the
+current files without starting a worker, use `agent-extensions verify` with
+the reviewed manifest, the current worktree as `--root`, and the same `--pin`.
 
 For independently pinned structured acceptance, pass
 `--acceptance-manifest /absolute/operator-owned/acceptance.json` and
