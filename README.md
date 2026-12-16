@@ -50,21 +50,19 @@ offline.
 
 | Extension | Use it to |
 | --- | --- |
-| [Persistence](docs/runtime.md) | Save an objective, checkpoint progress and recover unfinished work. Run bounded Codex turns against independent completion checks on the native Linux path. |
-| [Perception](docs/perception.md) | Find moments worth inspecting in a local recording, compare screenshots or clips, and ground observations in timestamps. |
-| [Memory](docs/memory.md) | Recall a previous decision without carrying the whole conversation forward. Export selected notes and constraints for a different client. |
-| [Collaboration](docs/runtime.md#complete-a-handoff) | Assign scoped work, record submissions and keep approval with a separate reviewer. This queue coordinates participating workers; it does not automatically launch a cross-provider team. |
-| [Verification](docs/evidence.md) | Check an artifact against a manifest you own instead of accepting an agent's completion message. |
-| [Observability](docs/evidence.md) | Read usage from supplied client logs and compare matched evaluation records with uncertainty. An observed regression does not establish why a model changed. |
+| [Persistence](docs/runtime.md) | Save an objective, checkpoint progress and recover unfinished work. Run bounded Codex turns against independent completion checks, and start one reviewed Linux run in the background. |
+| [Perception](docs/perception.md) | Find moments worth inspecting in a local recording, compare screenshots or explicitly aligned clips, and export a timestamped review pack. |
+| [Memory](docs/memory.md) | Recall current decisions without carrying the whole conversation forward. Revise decisions and export selected notes for a different client. |
+| [Collaboration](docs/collaboration-worker.md) | Dispatch a reviewed assignment to a scoped Codex worktree and keep approval with a separate reviewer. Cross-provider dispatch is not yet supported. |
+| [Verification](docs/evidence.md) | Use a manifest you own to verify artifacts and tell a bounded native run what needs correction. |
+| [Observability](docs/native-benchmark.md) | Run opt-in Codex evaluations, save local records and compare matched runs. An observed change does not establish why a model changed. |
 | [Interoperability](docs/adapters.md) | Preview, install or repair selected project skills, inspect a skill header before installation and discover local MCP tools. |
 
 ### Run bounded native work
 
-In a dedicated, reviewed Linux worktree, use an already authorized Codex CLI
-and an independent expected checksum for the output. Keep the state directory
-and the chosen Codex executable outside the worktree. Replace the example path
-and obtain the expected digest from a trusted source, not from the agent that
-will produce the artifact.
+In a dedicated, reviewed Linux worktree, use an already authorized Codex CLI.
+Keep the state directory and chosen executable outside the worktree. For a
+known output, pin the expected digest independently of the worker:
 
 ```sh
 rt() { agent-extensions --state-dir "$HOME/.ae-state" runtime "$@"; }
@@ -76,46 +74,112 @@ rt agent-run "$task" --codex /absolute/path/to/codex --allow-agent \
 rt agent-status "$task"
 ```
 
+When the output isn't known byte-for-byte, define your own
+[structured acceptance rules](docs/runtime.md#continue-an-objective-with-codex).
+Start a separate task and keep its reviewed manifest outside the worktree.
+Pin the exact manifest, not the agent's output. Describe the expected fields
+in the objective; the runner does not share the manifest with the agent:
+
+```sh
+rt persist 'Write result.json with a status string and a count from 0 to 10.' --profile normal
+task_with_reviewed_manifest=PASTE_NEW_TASK_ID_HERE
+manifest=/absolute/path/to/reviewed-acceptance.json
+pin=$(sha256sum "$manifest" | cut -d ' ' -f 1)
+rt agent-run "$task_with_reviewed_manifest" --codex /absolute/path/to/codex \
+  --allow-agent --acceptance-manifest "$manifest" --acceptance-sha256 "$pin" \
+  --max-turns 2 --max-seconds 120
+```
+
+Use the same manifest path and digest when resuming a saved session.
+Structured acceptance currently works in the foreground, not as a detached
+plan. An interrupted run can retain a historical observation, not a current
+verdict. The [offline SQL walkthrough](examples/live_qualification/STRUCTURED-FIXTURE.md)
+shows the first fixture turn failing and the resumed turn passing without
+a provider call. The same page also rehearses [selected job dispatch](examples/live_qualification/STRUCTURED-FIXTURE.md#try-the-same-task-through-selected-worker-dispatch)
+and shows why submission and approval stay separate.
+
 The foreground runner rechecks the artifact after a completed turn, feeds
 mismatches into the next turn, and can resume the saved native session.
 `slower`, `normal` and `faster` change the delay between native turns, not the
 model's reasoning effort or subscription limit. Native execution is opt-in and
-may use your provider allowance. Linux process and recovery tests use
-executable fixtures; live inference and native agent background execution are
-not qualified here. The [native runner guide](docs/runtime.md#continue-an-objective-with-codex)
+may use your provider allowance. Linux foreground, background and recovery checks use executable fixtures;
+live model inference is not qualified here. The [native runner guide](docs/runtime.md#continue-an-objective-with-codex)
 covers policy prerequisites, interruption and exact verification boundaries.
 Workspace write restrictions are not filesystem read isolation. Do not run the
 agent where it can read data you have not approved for the selected provider.
 
-The [Linux background checker](docs/background-checks.md) is a separate
-workflow for specifically approved finite **file checks**; it never starts a
-model.
+Inspect observed turn spacing and recorded usage separately with
+`rt agent-evidence "$task"`. Missing or non-comparable measurements stay
+unknown. The receipt reports local executable events, not provider billing
+or the effect of profile pacing on model quality.
+
+The [Linux native background workflow](docs/runtime.md#start-one-reviewed-native-run-in-the-background-experimental)
+binds one finite execution to an explicitly reviewed plan. The separate
+[background checker](docs/background-checks.md) runs approved file checks
+only and never starts a model.
 
 ### Carry context and verify results
 
 ```sh
 agent-extensions remember "Write the checkpoint before acknowledging a job." --kind decision --project demo
 agent-extensions recall "checkpoint" --project demo --max-chars 500
+agent-extensions recall "Which checkpoint do we write before acknowledging a job?" \
+  --context --project demo --max-chars 500
 agent-extensions verify examples/evidence/manifest.json --root examples/evidence/output
 agent-extensions usage examples/evidence/codex.jsonl --format codex
 ```
+
+Strict lookup remains the default. `--context` is an opt-in local word-overlap
+search for resume questions; it does not infer synonyms or send notes.
 
 [Prepare a reviewed handoff brief](docs/handoff-brief.md) when the next agent
 needs only a subset of the task. Use `handoff-brief suggest` to shortlist relevant
 fields before reviewing the exact export. With FFmpeg and ffprobe, the
 [two-role screenshot review](examples/review_screenshot.md) pairs media
 evidence with a separately pinned report and refuses sign-off after it changes.
-For your own screen recording, [timeline mode](docs/perception.md) selects
-before/after frames for localized changes and points to overlapping audio
-measurements. Perception builds timestamped evidence, not continuous video
-understanding;
+When a recording has no useful timestamp, build a [resumable navigation
+shortlist](docs/perception.md#build-and-resume-a-navigation-shortlist) first.
+It preserves the measured, pending and failed windows. Once you have a candidate,
+[timeline mode](docs/perception.md) selects before/after frames for local review. Add `--review-pack` with a new `--output` directory
+on a supported host to get a contact sheet and a compact index of exact frame
+times, crops and overlapping audio measurements.
+For two same-size clips, [aligned comparison](docs/perception.md#compare-two-clips-on-a-manually-aligned-clock)
+samples matching windows with an explicit offset, including zero. It does
+not infer synchronization. The [parcel quote example](examples/perception-parcel/README.md)
+uses a local replay to narrow a visible mismatch, trace the cause, and repeat
+the independent behavior check after a fix. Perception builds evidence for
+review, not continuous video understanding;
 [optional local transcription](docs/perception-asr.md) needs an explicitly
 pinned recognizer and weights.
+
+### Establish a local model baseline
+
+With an explicitly authorized Codex installation, run a small fixed evaluation
+suite and keep its record on your machine:
+
+```sh
+agent-extensions benchmark-run --allow-native --plan lightweight \
+  --git-exec /absolute/path/to/git --codex-exec /absolute/path/to/codex \
+  --history ./local-evals --run smoke --model YOUR_MODEL_ID \
+  --model-version unknown --reasoning low
+agent-extensions benchmark-history --history ./local-evals
+```
+
+Read the [benchmark guide](docs/native-benchmark.md) before running. The bundled
+tasks are a descriptive developer check, not a broad model score. A smoke run
+with an unknown model version is not eligible as a historical baseline. The
+guide explains how to make repeat runs comparable. For a later run named
+`follow-up`, `benchmark-history --history ./local-evals --for-run follow-up`
+shows why older records do or do not qualify and recommends a comparison
+when one is available. It only reads local history; it does not start a model.
 
 ## Optional project shortcuts
 
 The CLI works without installing anything into your client. To add a project
-skill, preview its paths and content from a trusted local project:
+skill, preview its paths and content from a trusted local project. In a fresh
+shell, use the [setup guide](docs/agent-assisted-install.md) to reuse the
+reviewed virtual-environment interpreter without relying on activation.
+With the virtual environment activated, the shorter commands below also work:
 
 ```sh
 agent-extensions doctor
