@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 from statistics import NormalDist, median
 
+from ._benchmark_plans import family_summary, known_plan
 from ._input import LABEL, MIB, SHA256, matches, read_file, require, strict_json
 from ._sql_suite import LEGACY_SUITE_SHA256, suite_identity
 
@@ -198,6 +199,21 @@ def compare(left: dict, right: dict, *, planned_comparisons: int = 1) -> dict:
                 "exit_code": 0 if complete else 2,
                 "pass_count_delta": candidate["passes"] - base["passes"] if complete else None,
                 "interpretation": "Bundled SQL tasks share one fixture family. Descriptive only; cause unknown."}
+    plan = known_plan(left)
+    if plan is not None and plan.name != "sql":
+        lfamilies, rfamilies = family_summary(left, plan), family_summary(right, plan)
+        families = {}
+        for name, a in lfamilies.items():
+            b = rfamilies[name]
+            complete = not (a["unknown"] or b["unknown"] or a["limited"] or b["limited"])
+            families[name] = {"baseline": a, "candidate": b,
+                              "pass_count_delta": b["pass"] - a["pass"] if complete else None}
+        complete = all(x["pass_count_delta"] is not None for x in families.values())
+        output.pop("planned_family", None)  # No inference for these public and dependent cases.
+        return {**output, "plan": plan.name, "families": families,
+                "verdict": "matched_descriptive" if complete else "incomplete",
+                "exit_code": 0 if complete else 2,
+                "interpretation": "Public related tasks; per-family deltas only. No significance or provider attribution."}
     if base["pass_rate"] is None or candidate["pass_rate"] is None:
         return {**output, "verdict": "incomplete", "exit_code": 2}
 
