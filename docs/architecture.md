@@ -9,7 +9,8 @@ Developer or authorized host
     ├─ agent-extensions COMMAND ──► registered handler ──► JSON + exit status
     │                                    ├─ selected files or media
     │                                    ├─ private local state
-    │                                    └─ project skills, only on explicit apply
+    │                                    ├─ project skills, only on explicit apply
+    │                                    └─ native client, only on explicit approval
     └─ agent-extensions mcp ─────► ae_capabilities (default)
                                  └► ae_verify_pinned (operator opt-in snapshot)
 ```
@@ -21,8 +22,8 @@ Developer or authorized host
 | [Interoperability](adapters.md) | Inspects available executables and known project skill paths. Prints configuration previews. Writes managed project skills on explicit apply. | Review the destination and template. Keep the checkout stable. The host controls discovery and permissions. |
 | [Persistence and collaboration](runtime.md) | A project-specific SQLite database stores objectives, job state, attempts, checkpoints and review decisions. Local checks read selected files. | A lease controls a job attempt, not a person's identity. Workers join explicitly. An ordinary status read does not recheck files; use `status TASK --verify-files`. |
 | [Memory](memory.md) | A separate SQLite database stores selected notes by project label. Reviewed JSON files carry handoffs. | Import requires the reviewed digest. Imported records are excluded from ordinary recall. Confirmation does not authenticate the source or authorize actions. |
-| [Verification and observability](evidence.md) | Reads a manifest or plan and selected artifacts, or one exported usage log. Reports results without keeping a history. | Set criteria separately from outputs. A valid report does not prove the producer's identity, the truth of its inputs or a provider's intent. |
-| [Perception](perception.md) | Runs local FFmpeg tools on explicit media and can write excerpts into a new directory. | Samples can miss events. Decode only with trusted binaries; the process limits are not a sandbox. |
+| [Verification and observability](evidence.md) | Reads a manifest or plan and selected artifacts, or one exported usage log. Reports artifact and log findings without storing them by default. Explicit native benchmarks save reports in a selected private history directory. | Set criteria separately from outputs. A valid report does not prove the producer's identity, the truth of its inputs or a provider's intent. |
+| [Perception](perception.md) | Runs local FFmpeg tools on explicit media and can write timestamped review artifacts to a new directory. | Samples can miss events. Decode only with trusted binaries; the process limits are not a sandbox. |
 | [MCP](mcp.md) | Returns startup command and executable presence; optional [pinned hash counts](mcp-verification.md). | No tool-call paths, task access or command execution. Operator selects the sole optional artifact folder before startup. The host may forward results. |
 
 State defaults to `~/.agent-extensions`. Select a private root with
@@ -35,6 +36,33 @@ reviewed, finite file-check plan. It does not launch a provider. A separate
 [explicit Linux foreground command](runtime.md#continue-an-objective-with-codex)
 can start or resume native Codex with bounded turns and pinned artifact checks;
 it is not enabled by installation or ordinary queue dispatch.
+
+### What lets a native task finish
+
+```mermaid
+flowchart LR
+    A["Reviewed objective and profile"] --> B["Admit one bounded native turn"]
+    B --> C{"Recorded turn completed?"}
+    C -->|"Yes"| D{"Independent artifact gate"}
+    C -->|"No or unknown"| F["Inspect and recover"]
+    D -->|"Unmet, exact session and approved budget remain"| B
+    D -->|"Passes"| E["Verified artifact"]
+    D -->|"Otherwise"| F
+```
+
+The runtime records admission, observed process launch, and gate verdict
+separately. It feeds a failed check into the next eligible exact-session
+turn. A completion message is not verification. When an admission may have
+started but no session ID was saved, the runner refuses a new session rather
+than silently issuing another turn. An already matching artifact can pass a
+gate without establishing that a native turn ran.
+
+[Native background plans](runtime.md#start-one-reviewed-native-run-in-the-background-experimental)
+are finite, independently confirmed before launch and remain distinct from
+the file-check background supervisor. [Scoped worker dispatch](collaboration-worker.md)
+can submit an artifact from a named linked worktree, but approval remains
+with a separate reviewer. A linked worktree isolates edits, not same-user
+reads. Neither launch path switches providers or handles sign-in.
 
 The adapter templates request explicit invocation. Client versions matter:
 OpenCode v2 discovery respected explicit selection in the tested build.
