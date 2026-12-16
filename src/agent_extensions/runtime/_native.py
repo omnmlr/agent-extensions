@@ -1,9 +1,12 @@
 """Opt-in foreground native agent runs over existing task control and gates."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import stat
+import tempfile
 import time
 
 from ..evidence._input import SHA256, matches
@@ -151,9 +154,65 @@ def _observe_completed_usage(policy, turn, *, resumed):
     return None
 
 
+_MAX_IMAGE_BYTES = 8 * 1024 * 1024
+
+
+def _read_reviewed_png(path, pin):
+    if not isinstance(path, str) or not path.startswith("/") or any(
+            part in ("", ".", "..") for part in path.split("/")[1:]):
+        raise RuntimeProblem("use an absolute, literal PNG path without aliases")
+    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_NONBLOCK"):
+        raise RuntimeProblem("reviewed image opening requires POSIX no-follow support")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        fd = os.open("/", flags)
+        try:
+            *parents, leaf = path.split("/")[1:]
+            for name in parents:
+                child = os.open(name, flags, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            with os.fdopen(os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                   dir_fd=fd), "rb") as source:
+                before = os.fstat(source.fileno())
+                if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
+                        or not 33 <= before.st_size <= _MAX_IMAGE_BYTES):
+                    raise RuntimeProblem("use one ordinary PNG within the 8 MiB attachment limit")
+                data = source.read(_MAX_IMAGE_BYTES + 1)
+                after = os.fstat(source.fileno())
+            attrs = lambda f: (f.st_size, f.st_nlink, f.st_mtime_ns, f.st_ctime_ns)
+            if len(data) != before.st_size or attrs(before) != attrs(after):
+                raise RuntimeProblem("reviewed image changed during the snapshot")
+        finally:
+            os.close(fd)
+    except RuntimeProblem:
+        raise
+    except (OSError, ValueError):
+        raise RuntimeProblem("could not open the reviewed image without following links") from None
+    if sha256(data).hexdigest() != pin:
+        raise RuntimeProblem("reviewed image digest does not match")
+    if data[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR":
+        raise RuntimeProblem("the reviewed attachment must have a PNG header")
+    width, height = (int.from_bytes(data[start:start + 4], "big") for start in (16, 20))
+    if not 1 <= width <= 4096 or not 1 <= height <= 4096 or width * height > 8_000_000:
+        raise RuntimeProblem("PNG dimensions exceed the reviewed attachment limit")
+    return data
+
+
+@contextmanager
+def _stage_image(runtime, path, pin):
+    data = _read_reviewed_png(path, pin)
+    with tempfile.TemporaryDirectory(prefix="reviewed-image-", dir=runtime._path.parent) as folder:
+        staged = Path(folder) / "reviewed.png"
+        with staged.open("xb") as target:
+            os.fchmod(target.fileno(), 0o400)
+            target.write(data)
+        yield staged, pin
+
+
 def execute(runtime, tid, *, executable, gate_jobs, max_turns, max_seconds, allow_agent,
             admit=None, launched=None, scope_current=None, manifest=None, manifest_sha256=None,
-            observed_token_ceiling=None):
+            observed_token_ceiling=None, images=(), image_pins=(), allow_image_upload=False):
     if not allow_agent:
         raise RuntimeProblem("native runs can consume model usage; explicitly pass --allow-agent")
     if not isinstance(max_turns, int):
@@ -164,6 +223,12 @@ def execute(runtime, tid, *, executable, gate_jobs, max_turns, max_seconds, allo
         _number(observed_token_ceiling, 1, 2**53 - 1)
         if any(item is not None for item in (admit, launched, scope_current)):
             raise RuntimeProblem("observed token ceiling is only available for reviewed foreground runs")
+    wants_image = bool(images or image_pins or allow_image_upload)
+    if wants_image and (len(images) != 1 or len(image_pins) != 1
+                        or not matches(SHA256, image_pins[0]) or allow_image_upload is not True
+                        or max_turns != 1 or any(f is not None for f in (admit, launched, scope_current))):
+        raise RuntimeProblem("image input requires one --image, one --image-sha256, "
+                             "--allow-image-upload and --max-turns 1 in a foreground run")
     _number(max_turns, 1, 16)
     _number(max_seconds, 1, 86400)
     _, executable, env = review_workspace(runtime.project, executable)
@@ -177,14 +242,16 @@ def execute(runtime, tid, *, executable, gate_jobs, max_turns, max_seconds, allo
     packed = json.dumps(_gate_binding(ids, manifest_binding))
     with transaction(runtime._path, write=False) as db:
         task(db, tid, active=True)
-    with _lock(runtime) as fd:
+    attachment = _stage_image(runtime, images[0], image_pins[0]) if wants_image else nullcontext()
+    with _lock(runtime) as fd, attachment as image:
         return _run(runtime, tid, executable, env["CODEX_HOME"], ids, max_turns, max_seconds, fd,
                     packed=packed, prepared=prepared, admit=admit, launched=launched, scope_current=scope_current,
-                    observed_token_ceiling=observed_token_ceiling)
+                    observed_token_ceiling=observed_token_ceiling, image=image)
 
 
 def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, *,
-         packed, prepared, admit=None, launched=None, scope_current=None, observed_token_ceiling=None):
+         packed, prepared, admit=None, launched=None, scope_current=None, observed_token_ceiling=None,
+         image=None):
     deadline = time.monotonic() + max_seconds
     with transaction(runtime._path) as db:
         original = task(db, tid, active=True)
@@ -194,6 +261,8 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, 
         if any(c["kind"] != "sha256" or not c["expected"] for c in checks):
             raise RuntimeProblem("native completion requires existing pinned SHA-256 jobs")
         native = _row(db, tid)
+        if image is not None and native is not None and native["session_id"] is not None:
+            raise RuntimeProblem("reviewed image input requires a fresh native session")
         if admit is not None:
             admit(db)
         if native is None:
@@ -353,6 +422,10 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, 
                     # Leave the prior receipt untouched, including when it was absent.
                     return {**result, "outcome": "recovery_required",
                             "recovery": _RECOVERY_GUIDANCE, "exit_code": 2}
+                if image is not None:
+                    if native["session_id"] is not None:
+                        raise RuntimeProblem("reviewed image input requires a fresh native session")
+                    _read_reviewed_png(str(image[0]), image[1])
                 db.execute("UPDATE native_runs SET turns_admitted=turns_admitted+1 WHERE task_id=?", (tid,))
                 ordinal = _row(db, tid)["turns_admitted"]
                 now = runtime._clock()
@@ -364,6 +437,7 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, 
                 session_id=native["session_id"], deadline=deadline,
                 should_stop=stopped, on_session=save_session, lock_fd=fd, on_launch=save_launch,
                 expected_home=codex_home,
+                **({"image": image[0]} if image is not None else {}),
             )
             result["turns"].append({
                 "profile": current["profile"], "outcome": turn.outcome,
