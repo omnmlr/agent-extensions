@@ -530,8 +530,7 @@ def _focus_box(value):
     return tuple(value)
 
 
-def _visual(source, start, seconds, hz, count, deadline, *, sampling_gaps=False, timeline=False,
-            focus=None):
+def _visual_probes(source, start, seconds, hz, deadline, focus=None, *, allow_empty=False):
     maximum = math.ceil(seconds * hz)
     filters = _grid(seconds, hz)
     if focus is not None:
@@ -547,9 +546,15 @@ def _visual(source, start, seconds, hz, count, deadline, *, sampling_gaps=False,
         ["-fps_mode", "passthrough", "-frames:v", str(maximum), "-f", "rawvideo"],
         maximum * _GRID_BYTES, deadline,
     )
-    if not times or len(data) != len(times) * _GRID_BYTES:
+    if (not times and not allow_empty) or len(data) != len(times) * _GRID_BYTES:
         raise MediaError("no reliable video frame in this interval; check --start")
     probes = [data[i:i + _GRID_BYTES] for i in range(0, len(data), _GRID_BYTES)]
+    return times, probes
+
+
+def _visual(source, start, seconds, hz, count, deadline, *, sampling_gaps=False, timeline=False,
+            focus=None):
+    times, probes = _visual_probes(source, start, seconds, hz, deadline, focus)
     scores = [0.0]
     for left, right in zip(probes, probes[1:]):
         scores.append(sum(abs(x - y) for x, y in zip(left, right)) / (255 * _GRID_BYTES))
@@ -837,6 +842,116 @@ def _compare(sources, start, seconds, deadline, *, regions=None, mask_output=Non
     return result
 
 
+_ALIGN_HZ = 4
+_ALIGN_SKEW_MS = 62.5
+_ALIGN_MAX_SECONDS = 20
+
+
+def _aligned_visual(sources, starts, seconds, deadline):
+    if any("video" not in source.info for source in sources):
+        raise MediaError("aligned compare requires two visual streams")
+    sizes = [(source.info["video"]["width"], source.info["video"]["height"]) for source in sources]
+    if sizes[0] != sizes[1]:
+        raise MediaError("aligned compare requires equal input video dimensions")
+    buckets = []
+    for source, start in zip(sources, starts):
+        times, probes = _visual_probes(source, start, seconds, _ALIGN_HZ, deadline, allow_empty=True)
+        bucket_map = {}
+        for t, pixels in zip(times, probes):
+            bucket = math.floor((round(t - start, 6) + 0.0000005) * _ALIGN_HZ)
+            if bucket in bucket_map:
+                raise MediaError("ambiguous aligned video bucket")
+            bucket_map[bucket] = (t, pixels)
+        buckets.append(bucket_map)
+    unpaired = []
+    pairs = []
+    beginnings = []
+    previous = None
+    for bucket in range(math.ceil(seconds * _ALIGN_HZ)):
+        values = [probe.get(bucket) for probe in buckets]
+        times = [item[0] if item is not None else None for item in values]
+        skew = 0
+        if None not in times:
+            skew = round(1000 * ((times[1] - starts[1]) - (times[0] - starts[0])), 3)
+        if None in times or abs(skew) > _ALIGN_SKEW_MS:
+            unpaired.append({"bucket": bucket, "times_s": times,
+                             "reason": "missing-probe" if None in times else "timestamp-skew"})
+            previous = None
+            continue
+        left, right = (item[1] for item in values)
+        different = left != right
+        score = sum(abs(a - b) for a, b in zip(left, right)) / (_GRID_BYTES * 255)
+        local = _local_change(left, right) if different else None
+        entry = {"bucket": bucket, "times_s": times, "skew_ms": skew,
+                 "sampled_rgb_equal": not different, "mean_absolute_rgb_delta": round(score, 6)}
+        if local is not None:
+            entry["approximate_region_grid_xyxy"] = local[1]
+        pairs.append(entry)
+        if different and previous is not None and previous["sampled_rgb_equal"]:
+            beginnings.append({"last_matching_times_s": previous["times_s"],
+                               "first_differing_times_s": times})
+        previous = entry
+    return {
+        "method": "paired-sampled-rgb", "grid": [_GRID_WIDTH, _GRID_HEIGHT],
+        "max_probes_per_second": _ALIGN_HZ, "max_pair_skew_ms": _ALIGN_SKEW_MS,
+        "status": "paired" if pairs and not unpaired else "partial" if pairs else "unpaired",
+        "pairs": pairs, "unpaired_buckets": unpaired, "difference_brackets": beginnings,
+    }
+
+
+def _aligned_audio(sources, starts, seconds, deadline):
+    signals = [_signal(source, start, seconds, deadline, None) if "audio" in source.info else None
+               for source, start in zip(sources, starts)]
+    sides = []
+    windows = []
+    for source, start, signal in zip(sources, starts, signals):
+        measured = signal["windows"] if signal else []
+        sides.append({"stream_index": source.info.get("audio", {}).get("index"),
+                      "measured_block_count": len(measured),
+                      "timing_jumps": signal["timing_jumps"] if signal else None})
+        # Match exact measured starts and complete block lengths only. No interpolation.
+        full = {}
+        for window in measured:
+            if window["samples"] != _BLOCK:
+                continue
+            key = round((window["start_s"] - start) * 1_000_000)
+            if key in full:
+                raise MediaError("ambiguous aligned audio block")
+            if key >= 0 and key + 500_000 <= round(seconds * 1_000_000):
+                full[key] = window
+        windows.append(full)
+    common = sorted(windows[0].keys() & windows[1].keys())
+    for side, signal, start in zip(sides, signals, starts):
+        side["unpaired_block_starts_s"] = [
+            window["start_s"] for window in signal["windows"]
+            if (window["samples"] != _BLOCK or
+                round((window["start_s"] - start) * 1_000_000) not in common)
+        ] if signal else []
+    pairs = []
+    for key in common:
+        left, right = (mapping[key] for mapping in windows)
+        a, b = left["rms_dbfs"], right["rms_dbfs"]
+        pairs.append({"starts_s": [left["start_s"], right["start_s"]],
+                      "duration_s": 0.5, "rms_dbfs": [a, b],
+                      "other_minus_reference_db": round(b - a, 2) if None not in (a, b) else None,
+                      "digital_zero": [left["digital_zero"], right["digital_zero"]]})
+    all_blocks_accounted = all(not side["unpaired_block_starts_s"] and side["timing_jumps"] == 0
+                               for side in sides)
+    covers_window = (len(pairs) * 0.5 == seconds
+                     and common == list(range(0, round(seconds * 1_000_000), 500_000)))
+    status = "unpaired" if not pairs else "paired" if covers_window and all_blocks_accounted else "partial"
+    return {"method": "aligned-mono-pcm-rms", "status": status, "sample_rate_hz": _RATE,
+            "contiguous_run_tolerance_ms": _AUDIO_JITTER_MS,
+            "reference": sides[0], "other": sides[1], "pairs": pairs}
+
+
+def _compare_aligned(sources, starts, seconds, deadline):
+    return {"method": "manual-clock-alignment", "starts_s": list(starts),
+            "other_clock_offset_s": round(starts[1] - starts[0], 6),
+            "visual": _aligned_visual(sources, starts, seconds, deadline),
+            "audio": _aligned_audio(sources, starts, seconds, deadline)}
+
+
 def _validate_audio_stream_index(index):
     if index is not None and (type(index) is not int or not 0 <= index < _MAX_STREAMS):
         raise MediaError(f"--audio-stream requires a global input stream index from 0 to {_MAX_STREAMS - 1}")
@@ -845,7 +960,7 @@ def _validate_audio_stream_index(index):
 def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
                   hz=4, frames=6, output=None, regions=None, mask_output=None,
                   sampling_gaps=False, audio_stream=None, audio_streams=False, timeline=False,
-                  focus=None, review_pack=False) -> dict:
+                  focus=None, review_pack=False, aligned=False, offset=None) -> dict:
     """Return timestamped JSON-compatible evidence. No processing runs on import."""
     if mode not in ("inspect", "watch", "listen", "compare"):
         raise MediaError("unknown perception mode")
@@ -881,6 +996,17 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
     if (type(hz) is not int or type(frames) is not int
             or not 1 <= hz <= 8 or not 1 <= frames <= _MAX_FRAMES):
         raise MediaError("--hz must be 1..8 and --frames must be 1..12")
+    if type(aligned) is not bool or (aligned and mode != "compare"):
+        raise MediaError("only compare supports --aligned")
+    if offset is not None and not aligned:
+        raise MediaError("--offset requires compare --aligned")
+    if aligned and (regions is not None or mask_output is not None):
+        raise MediaError("aligned compare does not export masks or use screenshot regions")
+    if aligned and (type(offset) not in (int, float) or not -86400 <= offset <= 86400 or
+                    not 0 <= start + offset <= 86400):
+        raise MediaError("aligned compare requires explicit --offset and a valid second start")
+    if aligned and seconds > _ALIGN_MAX_SECONDS:
+        raise MediaError("aligned compare requires --seconds from 0.05 to 20")
     start, seconds = round(start, 6), round(seconds, 6)
     deadline = time.monotonic() + _DEADLINE_S
     try:
@@ -904,9 +1030,14 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
         if mode == "compare":
             second = _probe(other, deadline)
             result["other_media"] = second.info
-            result["comparison"] = _compare(
-                (source, second), start, seconds, deadline, regions=regions, mask_output=destination,
-            )
+            if aligned:
+                result["comparison"] = _compare_aligned(
+                    (source, second), (start, round(start + offset, 6)), seconds, deadline,
+                )
+            else:
+                result["comparison"] = _compare(
+                    (source, second), start, seconds, deadline, regions=regions, mask_output=destination,
+                )
             second.unchanged()
         if mode == "watch":
             if "video" not in source.info:
@@ -956,6 +1087,8 @@ def _handle(args):
             sampling_gaps=getattr(args, "sampling_gaps", False),
             timeline=getattr(args, "timeline", False), focus=getattr(args, "focus", None),
             review_pack=getattr(args, "review_pack", False),
+
+            aligned=getattr(args, "aligned", False), offset=getattr(args, "offset", None),
             audio_stream=getattr(args, "audio_stream", None),
             audio_streams=getattr(args, "audio_streams", False),
         )
@@ -969,7 +1102,7 @@ def _commands(parser):
         "inspect": "Probe media metadata only.",
         "watch": "Sample images or video, detect changes and measure audio.",
         "listen": "Measure audio levels in half-second blocks; not transcription.",
-        "compare": "Compare the first decoded frame of two equal-size inputs.",
+        "compare": "Compare two equal-size frames or opt in to aligned clip samples.",
     }
     for mode, description in descriptions.items():
         p = modes.add_parser(mode, help=description, description=description)
@@ -978,6 +1111,10 @@ def _commands(parser):
         if mode == "compare":
             p.allow_abbrev = False
             p.add_argument("media_other", metavar="OTHER")
+            p.add_argument("--aligned", action="store_true",
+                           help="Compare aligned visual samples and measured audio blocks (up to 20s).")
+            p.add_argument("--offset", type=float,
+                           help="Required with --aligned: OTHER clock minus FILE clock in seconds.")
             p.add_argument("--regions", type=int, choices=TILE_SIZES,
                            help="Group changes by shared-edge tiles at this size in pixels.")
             p.add_argument("--mask-output", metavar="NEW_DIR",
