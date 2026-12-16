@@ -553,6 +553,19 @@ class RealMediaTests(unittest.TestCase):
         self.assertLessEqual(hi - 2.08, 0.011)
         self.assertLess(hi, transition["after_s"])
 
+        if out.pinned_outputs_supported():
+            pack = self.base / "cue-sequence"
+            combined = run("watch", positive, "--seconds", "3", "--hz", "8",
+                           "--review-pack", "--output", str(pack), "--onset-threshold-dbfs=-30")
+            index = json.loads((pack / "review.json").read_bytes())
+            self.assertEqual(index["audio"]["origin"], "media-start")
+            self.assertEqual(index["audio"]["onsets"], combined["signal"]["onsets"])
+            self.assertEqual(index["audio"]["onsets"]["candidates"][0]["first_at_or_above_bin_s"],
+                             [2.08, 2.09])
+            self.assertEqual(index["observations"][0]["last_before_s"], transition["after_s"])
+            self.assertFalse(any(item.suffix == ".wav" for item in pack.iterdir()))
+
+
         silence = recheck(render("silent", "0"))
         steady = recheck(render("steady", "0.5"))
         ambiguous = recheck(render("two-cues", f"({tone}+0.5*gte(t,2.32)*lt(t,2.35))"))

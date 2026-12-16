@@ -115,7 +115,8 @@ def make_manifest(result, overview, tiles, frame_ids, focus_ids):
         "audio": {"status": timeline["audio_status"], "origin": "media-start",
                   "stream_index": result["media"].get("audio", {}).get("index"),
                   "timing_jumps": signal.get("timing_jumps"),
-                  "sample_rate_hz": signal.get("sample_rate_hz")},
+                  "sample_rate_hz": signal.get("sample_rate_hz"),
+                  **({"onsets": signal["onsets"]} if "onsets" in signal else {})},
         "limitations": [
             "Thumbnail previews are sampled, not continuous; check original frames for detail.",
             "Visible changes are candidates; regions are approximate.",
