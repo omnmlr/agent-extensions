@@ -102,8 +102,8 @@ alone don't tell you what a sound means or whether it caused a visible event.
 <img src="assets/readme/perception.svg" width="440" alt="Video, audio and images become timestamped frames, audio measurements and a timeline. A person or capable agent interprets that evidence to make grounded observations.">
 
 **Try it:** Ask “Where does this screen recording first show the wrong result?”
-Inspect one short window with Watch, narrow the time range if needed, and
-use Listen to check whether a measured cue falls before or after the change.
+Inspect a short window with Watch. The same review pack can include
+measured audio onsets so you can compare a sound’s timing with a visible change.
 [Follow the worked example →](docs/perception.md#answer-a-question-about-sequence)
 
 ## Additional extensions
@@ -123,7 +123,7 @@ use Listen to check whether a measured cue falls before or after the change.
 | Agent | Available route |
 | --- | --- |
 | **Claude Code** | Shared CLI, project skills and explicit local MCP setup. No toolkit-managed native launcher. |
-| **Google Antigravity** | Shared CLI on an eligible host; no toolkit-managed native setup or execution yet. |
+| **Google Antigravity** | Shared CLI and an [opt-in local skill bundle](plugins/antigravity/README.md). Native discovery is not yet qualified; no toolkit-managed launcher. |
 | **OpenCode** | Shared CLI, project skills for verified reader configurations and local MCP. Toolkit-managed launch is research only, not included. |
 | **Codex** | Shared CLI and project skills; opt-in native runner on eligible Linux hosts. Provider-backed qualification is pending. |
 
