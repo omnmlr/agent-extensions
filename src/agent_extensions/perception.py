@@ -911,7 +911,7 @@ _ALIGN_SKEW_MS = 62.5
 _ALIGN_MAX_SECONDS = 20
 
 
-def _aligned_visual(sources, starts, seconds, deadline):
+def _aligned_visual(sources, starts, seconds, deadline, *, focus=None):
     if any("video" not in source.info for source in sources):
         raise MediaError("aligned compare requires two visual streams")
     sizes = [(source.info["video"]["width"], source.info["video"]["height"]) for source in sources]
@@ -919,7 +919,9 @@ def _aligned_visual(sources, starts, seconds, deadline):
         raise MediaError("aligned compare requires equal input video dimensions")
     buckets = []
     for source, start in zip(sources, starts):
-        times, probes = _visual_probes(source, start, seconds, _ALIGN_HZ, deadline, allow_empty=True)
+        times, probes = _visual_probes(
+            source, start, seconds, _ALIGN_HZ, deadline, focus=focus, allow_empty=True,
+        )
         bucket_map = {}
         for t, pixels in zip(times, probes):
             bucket = math.floor((round(t - start, 6) + 0.0000005) * _ALIGN_HZ)
@@ -955,12 +957,15 @@ def _aligned_visual(sources, starts, seconds, deadline):
             beginnings.append({"last_matching_times_s": previous["times_s"],
                                "first_differing_times_s": times})
         previous = entry
-    return {
+    report = {
         "method": "paired-sampled-rgb", "grid": [_GRID_WIDTH, _GRID_HEIGHT],
         "max_probes_per_second": _ALIGN_HZ, "max_pair_skew_ms": _ALIGN_SKEW_MS,
         "status": "paired" if pairs and not unpaired else "partial" if pairs else "unpaired",
         "pairs": pairs, "unpaired_buckets": unpaired, "difference_brackets": beginnings,
     }
+    if focus is not None:
+        report.update(probe_focus_per_mille=list(focus), score_scope="requested-focus-only")
+    return report
 
 
 def _aligned_audio(sources, starts, seconds, deadline):
@@ -1009,10 +1014,10 @@ def _aligned_audio(sources, starts, seconds, deadline):
             "reference": sides[0], "other": sides[1], "pairs": pairs}
 
 
-def _compare_aligned(sources, starts, seconds, deadline):
+def _compare_aligned(sources, starts, seconds, deadline, *, focus=None):
     return {"method": "manual-clock-alignment", "starts_s": list(starts),
             "other_clock_offset_s": round(starts[1] - starts[0], 6),
-            "visual": _aligned_visual(sources, starts, seconds, deadline),
+            "visual": _aligned_visual(sources, starts, seconds, deadline, focus=focus),
             "audio": _aligned_audio(sources, starts, seconds, deadline)}
 
 
@@ -1038,10 +1043,6 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
         raise MediaError("only watch supports --sampling-gaps")
     if type(timeline) is not bool or (timeline and mode != "watch"):
         raise MediaError("only watch supports --timeline")
-    if focus is not None:
-        if not timeline or mode != "watch":
-            raise MediaError("--region requires watch --timeline")
-        focus = _focus_box(focus)
     if type(review_pack) is not bool or (review_pack and
             (mode != "watch" or not timeline or output is None)):
         raise MediaError("--review-pack requires watch --timeline --output")
@@ -1062,6 +1063,10 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
         raise MediaError("--hz must be 1..8 and --frames must be 1..12")
     if type(aligned) is not bool or (aligned and mode != "compare"):
         raise MediaError("only compare supports --aligned")
+    if focus is not None:
+        if not ((mode == "watch" and timeline) or (mode == "compare" and aligned)):
+            raise MediaError("--region requires watch --timeline or compare --aligned")
+        focus = _focus_box(focus)
     if offset is not None and not aligned:
         raise MediaError("--offset requires compare --aligned")
     if aligned and (regions is not None or mask_output is not None):
@@ -1105,6 +1110,7 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
             if aligned:
                 result["comparison"] = _compare_aligned(
                     (source, second), (start, round(start + offset, 6)), seconds, deadline,
+                    focus=focus,
                 )
             else:
                 result["comparison"] = _compare(
@@ -1189,6 +1195,9 @@ def _commands(parser):
                            help="Compare aligned visual samples and measured audio blocks (up to 20s).")
             p.add_argument("--offset", type=float,
                            help="Required with --aligned: OTHER clock minus FILE clock in seconds.")
+            p.add_argument("--region", dest="focus", metavar="LEFT,TOP,RIGHT,BOTTOM",
+                           help="Compare the same display region in each clip (0..1000 per axis); "
+                                "requires --aligned.")
             p.add_argument("--regions", type=int, choices=TILE_SIZES,
                            help="Group changes by shared-edge tiles at this size in pixels.")
             p.add_argument("--mask-output", metavar="NEW_DIR",
