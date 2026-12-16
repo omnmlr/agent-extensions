@@ -16,12 +16,12 @@ import tempfile
 import time
 
 from .._paths import is_link, windows_path_ok
-from . import _sql_suite as suite
+from . import _benchmark_plans as plans, _sql_suite
 from ._input import InputError, MIB, SHA256, matches, read_file, require, strict_json
 from .detection import compare, validate_report
 
 _RUN = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
-_SCOPE = "six public, related SQLite synthesis tasks; not a general model capability test"
+_SCOPE = "public developer tasks; compare only identical plan and model settings"
 
 
 def _digest(value):
@@ -84,6 +84,7 @@ def benchmark_history(path, baseline=None, candidate=None):
     reports = sorted(_history_results(root), key=lambda r: (r["recorded_at"], r["run"]), reverse=True)
     return {"scope": _SCOPE, "history": [
         {"run": r["run"], "recorded_at": r["recorded_at"], "kind": r["kind"],
+         "plan": plan.name if (plan := plans.known_plan(r)) else "unknown",
          "model": r["settings"]["model"], "model_version": r["settings"]["model_version"],
          "outcomes": dict(Counter(t["status"] for c in r["cases"] for t in c["trials"]))}
         for r in reports
@@ -161,7 +162,7 @@ def _write(path, payload):
 
 
 def run_benchmark(path, run, model, model_version, reasoning, repeats, seconds, *,
-                  allow_native, executable=None, git_exec=None, profile_sha256=None, turn=None):
+                  allow_native, executable=None, git_exec=None, profile_sha256=None, plan_name="sql", turn=None):
     """Private test seam: injected turn callback is always labeled fixture."""
     require(allow_native is True, "native benchmark requires --allow-native")
     require(_RUN.fullmatch(run), "use a lowercase, portable run name")
@@ -170,6 +171,13 @@ def run_benchmark(path, run, model, model_version, reasoning, repeats, seconds, 
             "invalid model-version label")
     require(reasoning in ("minimal", "low", "medium", "high", "xhigh"),
             "unsupported reasoning effort")
+    require(plan_name in plans.PLANS, "unknown bundled benchmark plan")
+    plan = plans.PLANS[plan_name]
+    if plan.name != "sql":
+        require(repeats is None and seconds is None, "named family plans have fixed limits")
+        repeats, seconds = plan.repetitions, plan.turn_seconds
+    else:
+        repeats, seconds = 1 if repeats is None else repeats, 30 if seconds is None else seconds
     require(type(repeats) is int and 1 <= repeats <= 3, "repetitions must be 1–3")
     require(type(seconds) is int and 5 <= seconds <= 120, "turn seconds must be 5–120")
     require(sys.platform.startswith("linux"), "native benchmark execution is currently Linux-only")
@@ -209,7 +217,7 @@ def run_benchmark(path, run, model, model_version, reasoning, repeats, seconds, 
         directory.mkdir(mode=0o700)
     except OSError:
         raise InputError("run directory already exists or is inaccessible; choose a new name") from None
-    suite_hash = suite.suite_identity()
+    suite_hash = plan.identity
     report = {
         "schema": "ae.eval.v1", "kind": "fixture" if fixture else "measurement", "run": run,
         "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -222,19 +230,20 @@ def run_benchmark(path, run, model, model_version, reasoning, repeats, seconds, 
             "environment_sha256": _digest([platform.system(), platform.release(), platform.machine(),
                                           platform.python_version(), sqlite3.sqlite_version,
                                           profile_sha256 or ["unknown-profile", run, str(root.resolve())]]),
-            "limits_sha256": _digest([seconds, repeats, len(suite.CASES)]),
-            "grader_sha256": _code_digest(suite),
+            "limits_sha256": _digest([seconds, repeats, len(plan.tasks)]),
+            "grader_sha256": _code_digest(_sql_suite, plans),
         },
         "cases": [{
-            "id": c.name, "prompt_sha256": _digest(c.prompt), "context_sha256": _digest(suite.SAMPLE),
+            "id": c.name, "prompt_sha256": _digest(c.prompt),
+            "context_sha256": _digest(c.input_text if plan.name == "sql" else [c.input_name, c.input_text]),
             "trials": [{"status": "unknown", "elapsed_ms": None} for _ in range(repeats)],
-        } for c in suite.CASES],
+        } for c in plan.tasks],
     }
     validate_report(report)
     metrics = []
     try:
         for index in range(repeats):
-            for case, result_case in zip(suite.CASES, report["cases"]):
+            for case, result_case in zip(plan.tasks, report["cases"]):
                 with tempfile.TemporaryDirectory(prefix="ae-benchmark-case-") as temp:
                     cwd = Path(temp).resolve()
                     started = time.monotonic()
@@ -242,7 +251,7 @@ def run_benchmark(path, run, model, model_version, reasoning, repeats, seconds, 
                         if git_fingerprint != _file_identity(git.stat()):
                             raise OSError("changed Git executable")
                         _setup_git(git, cwd)
-                        (cwd / "sample.sql").write_text(suite.SAMPLE, encoding="utf-8")
+                        case.setup(cwd)
                         if not fixture and fingerprint != _file_identity(executable.stat()):
                             raise OSError("changed executable")
                         result = turn(executable=executable, cwd=cwd, prompt=case.prompt,
@@ -255,7 +264,7 @@ def run_benchmark(path, run, model, model_version, reasoning, repeats, seconds, 
                         raise _StopRun from None
                     elapsed = round((time.monotonic() - started) * 1000)
                     if result.outcome == "completed" and result.returncode == 0:
-                        verdict, reason = suite.grade(case, cwd)
+                        verdict, reason = case.grade(cwd)
                     else:
                         verdict = "limited" if result.outcome in {"timeout", "output_limit"} else "unknown"
                         reason = result.outcome
@@ -270,7 +279,12 @@ def run_benchmark(path, run, model, model_version, reasoning, repeats, seconds, 
     validate_report(report)
     counts = Counter(t["status"] for c in report["cases"] for t in c["trials"])
     outcome = {
-        "schema": "ae.native-benchmark.result.v1", "scope": _SCOPE, "native_cli": version,
+        "schema": "ae.native-benchmark.result.v1", "scope": plan.scope, "native_cli": version,
+        "plan": {"name": plan.name, "suite_sha256": suite_hash,
+                 "repetitions": repeats, "turn_seconds": seconds,
+                 "tasks": [{"id": t.name, "family": t.family, "rule": t.rule,
+                            "task_sha256": _digest(t.identity)} for t in plan.tasks]},
+        "families": plans.family_summary(report, plan),
         "model_version_source": "operator-supplied; provider revision not independently verified",
         "profile_matching": ("operator-reviewed fingerprint" if profile_sha256 else
                              "profile unknown; comparisons disabled"),

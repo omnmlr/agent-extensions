@@ -57,3 +57,30 @@ For bundled SQL reports, history and `detect` report descriptive pass-count
 deltas only, without a significance verdict. Previously stored reports remain
 readable and trial records are not rewritten. An observed difference does not
 establish that a provider changed a model.
+
+## Task-family plans
+
+Use `--plan lightweight` for three fresh sessions (one task per family,
+one attempt per task, 30 seconds per attempt; up to 90 seconds of native
+turn time). Use `--plan standard` for twelve sessions (two tasks per
+family, two attempts each, 60 seconds per attempt; up to 12 minutes of
+native turn time). Workspace setup and cleanup add small overhead. These
+plans do not accept custom repetitions or turn limits; use the original
+`--plan sql` with those options for the single-family suite.
+
+- **SQL:** synthesize queries, graded on three datasets using read-only SQLite.
+- **Configuration:** repair a typed production configuration and resolve a
+  layered staging config. Grading checks exact JSON semantics, not formatting.
+- **API contracts:** reason about request idempotency and lease fencing. The
+  runner compares typed JSON to fixed reviewed answers; it does not run
+  submitted code or trust what the agent says it achieved.
+
+The family plans are fixed before launch; no favorable task subset is picked
+after execution. The local report fingerprints the plan, task inputs, family
+membership, grading rules, and limits. The history and `detect` commands
+compare like-for-like runs and show descriptive deltas by family; a limited
+or unknown trial isn't a wrong answer and withholds the corresponding delta.
+No significance or general regression claim is made for these public,
+related cases. Previous SQL reports remain readable, but a changed harness
+hash blocks cross-version matches. A small observed difference is a prompt
+to investigate, not evidence of provider intent or a representative model score.
