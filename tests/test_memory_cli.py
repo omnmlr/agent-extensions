@@ -37,6 +37,39 @@ class MemoryCliTests(unittest.TestCase):
         self.assertNotIn("Traceback", run.stderr)
         return run.stderr + run.stdout
 
+    def test_context_recall_recovers_current_decision_in_a_fresh_process(self):
+        project = ("--project", "delivery")
+        decision = ("--kind", "decision")
+        def store(body, scope=project):
+            return self.cli("remember", body, *scope, *decision)["id"]
+
+        old = store("Delivery queue checkpoint deployment: acknowledge before saving.")
+        current = self.cli("revise-decision", old, "Save the delivery queue checkpoint before acknowledging.",
+                           *project)["id"]
+        noisy = store("Queue queue queue rehearsal: schedule a meeting.")
+        lower_overlap = store("Queue checkpoint infrastructure is under separate review.")
+        unrelated = store("Decide how to paint the public demo.")
+        other = store("Deployment delivery queue checkpoint policy: discard duplicate records.",
+                      ("--project", "another"))
+        query = "Could you tell me what we decided for delivery queue checkpoint deployment?"
+        exact = self.cli("recall", query, *project, *decision)
+        self.assertEqual(exact["records"], [])
+        recent = self.cli("recall", *project, *decision, "--limit", "1")
+        self.assertEqual([r["id"] for r in recent["records"]], [unrelated])
+        result = self.cli("recall", query, "--context", *project, *decision, "--max-chars", "55")
+        self.assertEqual([r["id"] for r in result["records"]], [current])
+        self.assertLessEqual(result["shown_chars"], 55)
+        self.assertEqual(result["next_offset"], 1)
+        page = self.cli("recall", query, "--context", *project, *decision, "--offset", "1")
+        self.assertEqual([r["id"] for r in page["records"]], [lower_overlap])
+        self.assertFalse({old, noisy, other, unrelated} & {r["id"] for r in (*result["records"], *page["records"])})
+        self.assertFalse((self.cwd / "wrong-state").exists())
+        decision_with_accents = store("Déjà queue behavior is a distinct decision.")
+        chosen = self.cli("recall", "De\u0301ja\u0300 queue?", "--context", *project, *decision)
+        self.assertEqual([r["id"] for r in chosen["records"]], [decision_with_accents])
+        self.cli("recall", "could you?", "--context", *project, expect_success=False)
+        self.cli("recall", query, "--context", "--excerpt", *project, expect_success=False)
+
     def test_cli_revises_v1_decision_preserves_local_history_and_respects_deletion(self):
         first = self.cli("remember", "Deliver directly", "--project", "dev", "--kind", "decision",
                          "--tag", "routing")["id"]
