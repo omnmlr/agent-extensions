@@ -47,6 +47,17 @@ def _dispatch(args):
             max_turns=args.max_turns, max_seconds=args.max_seconds,
             allow_agent=args.allow_agent,
         )
+    if action == "dispatch":
+        from ._collaboration import dispatch
+
+        receipt = dispatch(
+            runtime, tid, args.job_id, _read_lease(), worker=args.worker,
+            worktree=args.worktree, expected_commit=args.expect_commit, executable=args.codex,
+            brief_file=args.brief_file, brief_sha256=args.brief_sha256, artifact=args.artifact,
+            max_seconds=args.max_seconds, allow_agent=args.allow_agent,
+            confirm_reviewed_readable_environment=args.confirm_reviewed_readable_environment,
+        )
+        return {**receipt, "exit_code": 0 if receipt["submitted"] else 1}
     if action == "status":
         return runtime.status(tid, before=args.before, verify_files=args.verify_files)
     if action == "recheck":
@@ -98,8 +109,9 @@ def register(subparsers):
     from ._background_cli import register as register_background
     register_background(actions)
 
-    def command(name, description, *, job=False):
-        node = actions.add_parser(name, help=description, description=description)
+    def command(name, description, *, job=False, allow_abbrev=True):
+        node = actions.add_parser(name, help=description, description=description,
+                                  allow_abbrev=allow_abbrev)
         node.set_defaults(handler=_handle)
         if name == "status":
             node.add_argument("task_id", nargs="?")
@@ -165,6 +177,23 @@ def register(subparsers):
     note.add_argument("note")
     note.add_argument("--job", dest="job_id", type=int)
     command("submit", "submit a result; requires a lease on stdin", job=True).add_argument("result")
+    dispatch = command("dispatch", "run one named Codex assignment in a reviewed linked worktree",
+                       job=True, allow_abbrev=False)
+    dispatch.epilog = ("Requires a current claim on standard input and explicit approvals. "
+                       "A linked worktree does not isolate same-user reads. "
+                       "A successful dispatch only submits an artifact for independent review.")
+    dispatch.add_argument("--worker", required=True, metavar="NAME")
+    dispatch.add_argument("--worktree", required=True, metavar="PATH")
+    dispatch.add_argument("--expect-commit", required=True, metavar="FULL_SHA")
+    dispatch.add_argument("--codex", required=True, metavar="ABSOLUTE_EXECUTABLE")
+    dispatch.add_argument("--brief-file", required=True, metavar="PATH")
+    dispatch.add_argument("--brief-sha256", required=True, metavar="SHA256")
+    dispatch.add_argument("--artifact", required=True, metavar="FLAT_NAME")
+    dispatch.add_argument("--max-seconds", type=float, required=True, help="foreground budget, 1..600")
+    dispatch.add_argument("--allow-agent", action="store_true", required=True,
+                          help="authorize one native turn with the reviewed brief and worktree")
+    dispatch.add_argument("--confirm-reviewed-readable-environment", action="store_true", required=True,
+                          help="confirm readable data is approved or OS read isolation was independently verified")
     review = command("review", "review a specific submission attempt", job=True)
     review.add_argument("attempt", type=int)
     review.add_argument("reviewer")

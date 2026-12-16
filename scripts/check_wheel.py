@@ -22,7 +22,7 @@ _MODULES = {
     "": "__init__ __main__ _extension_catalog _mcp_verification _paths _regions _skill_templates briefing installer mcp perception skill_inspect transcription",
     "evidence": "__init__ __main__ _input benchmark detection planning usage verification",
     "memory": "__init__ _content _handoff _store",
-    "runtime": "__init__ __main__ _background _background_cli _background_launch _background_wait _checks _evidence _native _native_turn "
+    "runtime": "__init__ __main__ _background _background_cli _background_launch _background_wait _checks _collaboration _evidence _native _native_turn "
                "_queue _resident _runner _store cli",
 }
 _SOURCES = tuple(
@@ -30,7 +30,7 @@ _SOURCES = tuple(
     for package, modules in _MODULES.items() for stem in modules.split()
 )
 _TESTS = (
-    "array_length background_checks background_wait briefing detection_planning evidence foundation installer mcp mcp_pinned memory memory_cli perception perception_regions runtime runtime_cli runtime_native runtime_worker skill_inspect transcription transcription_benchmark transcription_fixture windows_paths"
+    "array_length background_checks background_wait briefing detection_planning evidence foundation installer mcp mcp_pinned memory memory_cli perception perception_regions runtime runtime_cli runtime_collaboration runtime_native runtime_worker skill_inspect transcription transcription_benchmark transcription_fixture windows_paths"
 ).split()
 _EXAMPLES = (
     "examples/resume.py", "benchmarks/transcription.py", "benchmarks/transcription_fixture.py",
