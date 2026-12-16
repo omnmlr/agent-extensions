@@ -1,7 +1,28 @@
-# Development qualification
+# Qualification and public beta status
 
-Agent Extensions is a development build. This page records what was measured,
-not a release, security certification or promise of hosted model access.
+Agent Extensions is available as a source-installed public beta. This page
+records measured evidence, not a security certification or promise of hosted
+model access.
+
+## Public beta baseline — December 16, 2026
+
+[PR #92](https://github.com/omnmlr/agent-extensions/pull/92), candidate
+`c31b46a75a7dbcc9de44f3a9b43e775e8b0a3eb0`, passed all nine
+[hosted checks](https://github.com/omnmlr/agent-extensions/actions/runs/49814602212)
+and was merged into main at `7418eec71a869f8d1df91a5285614d13683a8300`.
+The candidate adds native goal handoff strategies for Claude Code and
+Antigravity, timestamp-preserving media detail inspection and reversible
+Antigravity project skills. Controlled fixture execution is not live agent
+qualification. Native continuation and model interpretation in Claude Code,
+Antigravity and OpenCode still need community testing. OpenCode continuation
+is operator-mediated. The native Codex Linux runner remains **Experimental**.
+The host owns continuation, permissions and stopping; goal cutoffs are advisory.
+
+The maintainer has elected to invite public beta feedback rather than require
+additional live provider tests before making the source available. Report
+host-specific results via [GitHub Issues](https://github.com/omnmlr/agent-extensions/issues)
+without including private media, credentials or task state. The remaining
+historical measurements below apply to their stated revisions.
 
 ## Toolchain coverage
 

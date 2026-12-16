@@ -11,6 +11,12 @@ Built for the agent you already use.
 
 **Public beta · Free · Open source · MIT · Local-first**
 
+[![Watch the Agent Extensions launch film](assets/readme/launch-preview.jpg)](assets/readme/launch-film.mp4)
+
+**[Watch the launch film](assets/readme/launch-film.mp4)** · [Download MP4](https://raw.githubusercontent.com/omnmlr/agent-extensions/main/assets/readme/launch-film.mp4) · 41 seconds
+
+<sub>Illustrative demonstrations based on local engineering fixtures and verified media evidence, not live provider qualification.</sub>
+
 [Get started](#get-started) · [Supported agents](#supported-agents) · [Documentation](#documentation-and-contributing)
 
 <table>
@@ -31,8 +37,7 @@ Built for the agent you already use.
 </table>
 
 > **Public beta:** Available to try from source. Automated checks passed on Linux,
-> macOS and Windows; live agent integrations are still being validated by the
-> community. Behavior varies by client. [Compatibility](docs/adapters.md#flagship-routes-by-client) · [Report a problem](https://github.com/omnmlr/agent-extensions/issues/new)
+> macOS and Windows; live agent integrations need community testing. Behavior varies by client. [Compatibility](docs/adapters.md#flagship-routes-by-client) · [Report a problem](https://github.com/omnmlr/agent-extensions/issues/new)
 
 ## Get started
 

@@ -18,7 +18,7 @@ expected behavior, observed impact and a minimal example with synthetic data.
 Remove credentials, leases, personal paths, conversations and user media. Do
 not include a real task database or agent export.
 
-This project is in development. Report findings against the affected commit;
+This project is in public beta. Report findings against the affected commit;
 there is no published stable support window or guaranteed response time.
 
 ## Use the toolkit safely
