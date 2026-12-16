@@ -446,6 +446,49 @@ rt agent-run "$task" --codex /absolute/path/to/codex --allow-agent \
 rt agent-status "$task"
 ```
 
+For structured outputs whose bytes do not have to match exactly, use an
+operator-reviewed [`ae.verify.v1` manifest](evidence.md) instead of
+`--require-check`, or combine both to require both. For example, save this
+outside the writable worktree in a trusted, operator-controlled directory:
+
+```json
+{"schema":"ae.verify.v1","checks":[{"id":"bounded-score","file":"result.json","at":["score"],"number_range":{"min":70,"max":100}}]}
+```
+
+Compute the digest independently from those reviewed bytes. Put the output
+filename and instructions the agent should know in the objective. Pass the
+same canonical manifest path, exact digest and any SHA job IDs on every run:
+
+```sh
+rt agent-run "$task" --codex /absolute/path/to/codex --allow-agent \
+  --acceptance-manifest /absolute/operator-owned/acceptance.json \
+  --acceptance-sha256 "$TRUSTED_MANIFEST_DIGEST" --max-turns 3 --max-seconds 900
+```
+
+The file must be regular and non-linked. Its bounded, validated snapshot is
+pinned for one invocation; the next invocation rereads it and refuses a
+different path or pin, including removal of the manifest. Background
+admission does not support manifest gates. The structured receipt reports
+an unavailable/missing artifact as unknown, malformed or mismatching data
+as failed, and a conforming snapshot as passed. Every structured verdict
+describes a historical snapshot. The receipt identifies whether it was read
+before the first turn or after a completed turn in that invocation and how
+many turns had completed at that point. A timeout, failed process, or
+interrupted verification may leave an earlier observation in the receipt;
+neither the saved verdict nor the snapshot implies those bytes are still
+present. The child receives at most
+eight unsatisfied manifest rule IDs and reason codes, not the private
+manifest path, expected values, or observed content. Choose shareable IDs.
+This is prompt minimization and write separation, not a filesystem read
+restriction for a same-user Codex process. Do not rely on the manifest
+location to conceal otherwise readable information.
+Rules on the same structured artifact share one captured snapshot; different
+artifacts and separate SHA job checks are sequential, not a cross-file
+transaction. Verify in a quiescent worktree if cross-file consistency matters.
+A passing check certifies artifact conformance, not program correctness or
+the truth of a statement in the artifact. No candidate commands run as
+part of verification.
+
 The configured checks are re-read from the original worktree before a model
 call and after each completed turn. Mismatches are fed into the next turn,
 without putting the expected digest into the agent prompt or interpreting

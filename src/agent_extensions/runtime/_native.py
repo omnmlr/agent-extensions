@@ -3,7 +3,11 @@
 from contextlib import contextmanager
 import json
 import os
+from pathlib import Path
 import time
+
+from ..evidence._input import SHA256, matches
+from ..evidence.verification import prepare_manifest, verify_prepared
 
 from . import _native_evidence
 from ._checks import inspect_file
@@ -76,7 +80,8 @@ def status(runtime, tid):
     with transaction(runtime._path, write=False) as db:
         task_row = task(db, tid)
         native = _row(db, tid)
-        return {
+        scope = json.loads(native["gate_jobs"]) if native else []
+        result = {
             "task_id": tid, "task_state": task_row["state"], "profile": task_row["profile"],
             "provider": "codex" if native is not None else None,
             "native_turns_admitted": native["turns_admitted"] if native is not None else 0,
@@ -84,13 +89,35 @@ def status(runtime, tid):
             "native_session_saved": bool(native and native["session_id"]),
             "last_native_admission_phase": _admission_phase(db, tid, native),
             "native_fresh_start_blocked": _fresh_start_blocked(db, tid, native),
-            "required_sha256_jobs": json.loads(native["gate_jobs"]) if native else [],
+            "required_sha256_jobs": scope["sha256_jobs"] if isinstance(scope, dict) else scope,
             "last_native_receipt": json.loads(native["receipt"]) if native and native["receipt"] else None,
         }
 
+        if isinstance(scope, dict):
+            result["required_manifest_sha256"] = scope["manifest_sha256"]
+        return result
+
+
+def _manifest_scope(project, filename, pin):
+    if filename is None and pin is None:
+        return None, None
+    if filename is None or not matches(SHA256, pin):
+        raise RuntimeProblem("acceptance requires an absolute manifest and its lowercase SHA-256 pin")
+    path = Path(filename)
+    if not path.is_absolute() or path.is_relative_to(project):
+        raise RuntimeProblem("acceptance manifest must be outside the writable worktree")
+    try:
+        # Refuse aliases so the durable binding always uses the exact reviewed path.
+        if path != path.resolve(strict=True):
+            raise RuntimeProblem("acceptance manifest must use a canonical non-link path")
+        prepared = prepare_manifest(path, pin, trusted_parent=True)
+    except (OSError, ValueError, RuntimeError):
+        raise RuntimeProblem("acceptance manifest unavailable, unsafe, invalid, or pin mismatch") from None
+    return str(path), prepared
+
 
 def execute(runtime, tid, *, executable, gate_jobs, max_turns, max_seconds, allow_agent,
-            admit=None, launched=None, scope_current=None):
+            admit=None, launched=None, scope_current=None, manifest=None, manifest_sha256=None):
     if not allow_agent:
         raise RuntimeProblem("native runs can consume model usage; explicitly pass --allow-agent")
     if not isinstance(max_turns, int):
@@ -102,17 +129,23 @@ def execute(runtime, tid, *, executable, gate_jobs, max_turns, max_seconds, allo
     if runtime._path.is_relative_to(runtime.project):
         raise RuntimeProblem("native run storage must be outside the agent's writable workspace")
     ids = sorted(set(gate_jobs))
-    if not 1 <= len(ids) <= 16:
-        raise RuntimeProblem("pin one to sixteen separately trusted SHA-256 jobs")
+    if len(ids) > 16 or (not ids and manifest is None):
+        raise RuntimeProblem("pin one to sixteen separately trusted SHA-256 jobs or a structured manifest")
+    if manifest is not None and any(item is not None for item in (admit, launched, scope_current)):
+        raise RuntimeProblem("structured acceptance is only available for foreground native runs")
+    path, prepared = _manifest_scope(runtime.project, manifest, manifest_sha256)
+    packed = json.dumps(ids if path is None else {
+        "sha256_jobs": ids, "manifest_path": path, "manifest_sha256": manifest_sha256,
+    })
     with transaction(runtime._path, write=False) as db:
         task(db, tid, active=True)
     with _lock(runtime) as fd:
         return _run(runtime, tid, executable, env["CODEX_HOME"], ids, max_turns, max_seconds, fd,
-                    admit=admit, launched=launched, scope_current=scope_current)
+                    packed=packed, prepared=prepared, admit=admit, launched=launched, scope_current=scope_current)
 
 
 def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, *,
-         admit=None, launched=None, scope_current=None):
+         packed, prepared, admit=None, launched=None, scope_current=None):
     deadline = time.monotonic() + max_seconds
     with transaction(runtime._path) as db:
         original = task(db, tid, active=True)
@@ -121,7 +154,6 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, 
         checks = [dict(job(db, tid, jid)) for jid in ids]
         if any(c["kind"] != "sha256" or not c["expected"] for c in checks):
             raise RuntimeProblem("native completion requires existing pinned SHA-256 jobs")
-        packed = json.dumps(ids)
         native = _row(db, tid)
         if admit is not None:
             admit(db)
@@ -153,14 +185,30 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, 
         if stopped() or time.monotonic() >= deadline:
             raise LostLease("native verification interrupted")
 
-    def verify():
+    def verify(*, after_completed_turn=False):
         results = []
         for check in checks:
             passed, reason, _ = inspect_file(runtime.project, check, guard)
             results.append({"job_id": check["job_id"], "path": check["label"],
                             "passed": passed, "reason": reason})
+        acceptance = None
+        if prepared is not None:
+            acceptance = verify_prepared(prepared, runtime.project, guard=guard, distinguish_missing=True)
+            acceptance.update(
+                scope="historical_artifact_snapshot",
+                phase="after_completed_turn" if after_completed_turn else "before_turn",
+                completed_turns_at_snapshot=len(result["turns"]) if after_completed_turn else 0,
+            )
         guard()
-        return results
+        # Replace both observations only after the whole sampling pass survives
+        # the final fence. A failed/interrupted pass keeps its prior provenance.
+        result["gates"] = results
+        if acceptance is not None:
+            result["acceptance"] = acceptance
+
+    def accepted():
+        return (all(g["passed"] for g in result["gates"])
+                and (prepared is None or result["acceptance"]["verdict"] == "pass"))
 
     def save_session(sid):
         with transaction(runtime._path) as db:
@@ -215,8 +263,8 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, 
 
     try:
         # Check once before charging a turn and after each completed turn.
-        result["gates"] = verify()
-        if all(g["passed"] for g in result["gates"]):
+        verify()
+        if accepted():
             return finish("verified")
         for index in range(max_turns):
             while True:
@@ -233,6 +281,11 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, 
                     break
                 time.sleep(min(0.2, remaining, wait))
             needs = [f"{g['path']}: {g['reason']}" for g in result["gates"] if not g["passed"]]
+            if prepared is not None:
+                failed = [check for check in result["acceptance"]["checks"] if check["verdict"] != "pass"]
+                needs.extend(f"Rule {check['id']}: {check['reason']}" for check in failed[:8])
+                if len(failed) > 8:
+                    needs.append(f"{len(failed) - 8} additional rules were not satisfied.")
             work = (
                 "Continue this local coding objective. Inspect existing work before repeating it. "
                 "Use only the reviewed workspace and respect all restrictions. "
@@ -275,8 +328,8 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, 
             save_receipt(result, finished_turn=turn)
             if turn.outcome != "completed":
                 return finish(turn.outcome)
-            result["gates"] = verify()
-            if all(g["passed"] for g in result["gates"]):
+            verify(after_completed_turn=True)
+            if accepted():
                 return finish("verified", after_turn=True)
             with transaction(runtime._path) as db:
                 _native_evidence.gated(db, tid, runtime._clock(), ordinal, False)

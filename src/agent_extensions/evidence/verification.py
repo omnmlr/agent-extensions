@@ -132,13 +132,10 @@ def _artifact_receipt(hashes: dict[str, str], expected: int, not_found: int) -> 
             "unavailable": expected - observed - not_found}
 
 
-def verify(manifest: Path, root: Path, pin: str | None = None, *, evidence_digest: bool = False,
-           expect_evidence_sha256: str | None = None) -> dict:
-    """No commands, remote operations, directory traversal or other executable checks."""
-    if expect_evidence_sha256 is not None:
-        require(matches(SHA256, expect_evidence_sha256), "expected lowercase SHA-256 for the artifact snapshot")
-        require(matches(SHA256, pin), "expected evidence requires a valid manifest --pin")
-    raw = read_file(manifest, MIB)
+def prepare_manifest(manifest: Path, pin: str | None, *, trusted_parent: bool = False):
+    """Pin and validate a bounded immutable-in-use manifest snapshot before reading artifacts."""
+    raw = (read_file(Path(manifest.name), MIB, root=manifest.parent)
+           if trusted_parent else read_file(manifest, MIB))
     digest = sha256(raw).hexdigest()
     if pin is not None:
         require(matches(SHA256, pin) and pin == digest, "manifest pin mismatch")
@@ -153,18 +150,39 @@ def verify(manifest: Path, root: Path, pin: str | None = None, *, evidence_diges
         by_file.setdefault(item["file"], []).append(item)
     require(len({item["id"] for item in checks}) == len(checks), "duplicate check id")
 
+    return digest, pin is not None, checks, by_file
+
+
+def verify(manifest: Path, root: Path, pin: str | None = None, *, evidence_digest: bool = False,
+           expect_evidence_sha256: str | None = None) -> dict:
+    """No commands, remote operations, directory traversal or other executable checks."""
+    if expect_evidence_sha256 is not None:
+        require(matches(SHA256, expect_evidence_sha256), "expected lowercase SHA-256 for the artifact snapshot")
+        require(matches(SHA256, pin), "expected evidence requires a valid manifest --pin")
+    return verify_prepared(prepare_manifest(manifest, pin), root, evidence_digest=evidence_digest,
+                           expect_evidence_sha256=expect_evidence_sha256)
+
+
+def verify_prepared(prepared, root: Path, *, evidence_digest: bool = False,
+                    expect_evidence_sha256: str | None = None, guard=None,
+                    distinguish_missing: bool = False) -> dict:
+    digest, pinned, checks, by_file = prepared
     results = {}
     hashes = {} if evidence_digest or expect_evidence_sha256 is not None else None
     not_found = 0
     allowance = _MAX_TOTAL
     for name, items in by_file.items():
+        if guard is not None:
+            guard()
         try:
             data = read_file(Path(name), min(_MAX_ARTIFACT, allowance), root=root)
         except InputError as error:
             if hashes is not None and isinstance(error, ArtifactNotFound):
                 not_found += 1
+            reason = ("missing_artifact" if distinguish_missing and isinstance(error, ArtifactNotFound)
+                      else "unavailable_or_unsafe")
             for item in items:
-                results[item["id"]] = ("unknown", "unavailable_or_unsafe")
+                results[item["id"]] = ("unknown", reason)
             continue
         allowance -= len(data)
         artifact_hash = sha256(data).hexdigest()
@@ -177,6 +195,8 @@ def verify(manifest: Path, root: Path, pin: str | None = None, *, evidence_diges
             for item, verdict in zip(items, _verdicts(items, data, artifact_hash), strict=True):
                 results[item["id"]] = verdict
         del data
+    if guard is not None:
+        guard()
     rows = [{"id": item["id"], "verdict": results[item["id"]][0],
              "reason": results[item["id"]][1]} for item in checks]
     states = {row["verdict"] for row in rows}
@@ -198,7 +218,7 @@ def verify(manifest: Path, root: Path, pin: str | None = None, *, evidence_diges
                 evidence_match = "mismatch"
                 verdict = "fail"
     result = {"verdict": verdict, "checks": rows, "manifest_sha256": digest,
-              "manifest_pinned": pin is not None, "exit_code": {"pass": 0, "fail": 1, "unknown": 2}[verdict]}
+              "manifest_pinned": pinned, "exit_code": {"pass": 0, "fail": 1, "unknown": 2}[verdict]}
     if receipt is not None:
         result["evidence"] = receipt
     if evidence_match is not None:

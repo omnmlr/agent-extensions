@@ -48,7 +48,8 @@ def _dispatch(args):
         return _native.execute(
             runtime, tid, executable=args.codex, gate_jobs=args.require_check,
             max_turns=args.max_turns, max_seconds=args.max_seconds,
-            allow_agent=args.allow_agent,
+            allow_agent=args.allow_agent, manifest=args.acceptance_manifest,
+            manifest_sha256=args.acceptance_sha256,
         )
     if action == "dispatch":
         from ._collaboration import dispatch
@@ -142,7 +143,10 @@ def register(subparsers):
     native.add_argument("--codex", metavar="ABSOLUTE_EXECUTABLE", required=True)
     native.add_argument("--allow-agent", action="store_true",
                         help="authorize native CLI execution in this reviewed workspace")
-    native.add_argument("--require-check", type=int, action="append", required=True, metavar="JOB")
+    native.add_argument("--require-check", type=int, action="append", default=[], metavar="JOB")
+    native.add_argument("--acceptance-manifest", metavar="ABSOLUTE_FILE",
+                        help="operator-reviewed ae.verify.v1 manifest outside the worktree")
+    native.add_argument("--acceptance-sha256", metavar="DIGEST", help="required SHA-256 of the manifest")
     native.add_argument("--max-turns", type=int, default=3, help="provider turns per invocation (1..16)")
     native.add_argument("--max-seconds", type=float, required=True,
                         help="foreground wall-clock budget (1..86400)")
