@@ -6,9 +6,11 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
 import stat
+import unicodedata
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -147,6 +149,42 @@ def _rank(query: str):
         if phrase in body or phrase in labels:
             return 3
         return 2 if all(word in body or word in labels for word in words) else 0
+
+    return rank
+
+
+# A small fixed set of question/filler words, not a language or stemming model.
+_CONTEXT_FILLER = frozenset((
+    "a", "an", "and", "are", "can", "could", "did", "do", "does", "for", "how",
+    "i", "in", "is", "it", "me", "of", "on", "or", "please", "should", "tell",
+    "that", "the", "to", "was", "we", "were", "what", "when", "where", "which",
+    "who", "why", "with", "would", "you",
+))
+_CONTEXT_WORD = re.compile(r"[^\W_]+")
+
+
+def _context_words(value: str):
+    folded = unicodedata.normalize("NFC", unicodedata.normalize("NFC", value).casefold())
+    return _CONTEXT_WORD.findall(folded)
+
+
+def _context_rank(query: str):
+    terms = set(_context_words(query)) - _CONTEXT_FILLER
+    if not terms:
+        raise ValueError("--context requires at least one non-filler search term.")
+    floor = min(2, len(terms))
+
+    def rank(text, tags):
+        if _withhold(text, tags):
+            return 0
+        body_matches = terms.intersection(_context_words(text))
+        tag_matches = terms.intersection(_context_words(" ".join(json.loads(tags))))
+        distinct = len(body_matches | tag_matches)
+        if distinct < floor:
+            return 0
+        # One more distinct match always outweighs the entire body-match
+        # tiebreak. No repetition boost.
+        return distinct * (len(terms) + 1) + len(body_matches)
 
     return rank
 
@@ -395,12 +433,15 @@ class Memory:
     def recall(self, query: str = "", *, limit: int = 8, max_chars: int = 3000,
                offset: int = 0, kind: str | None = None, tag: str | None = None,
                record_id: str | None = None, include_imported: bool = False,
-               handoff: str | None = None, excerpt: bool = False) -> dict:
+               handoff: str | None = None, excerpt: bool = False, context: bool = False) -> dict:
         if type(excerpt) is not bool or (excerpt and query == ""):
             raise ValueError("--excerpt requires a nonblank query.")
+        if type(context) is not bool or (context and excerpt):
+            raise ValueError("--context cannot be combined with an exact-query excerpt.")
         _retrieval_bounds(limit, max_chars, offset)
         if query != "":
             query = clean(query, 256)
+        rank = _context_rank(query) if context else _rank(query)
         excerpt_phrase = query.casefold() if excerpt else ""
         clauses = ["project = ?"]
         params = [self.project]
@@ -428,7 +469,7 @@ class Memory:
             if db is not None:
                 if _has_revisions(db):
                     clauses.append(_ACTIVE)
-                db.create_function("relevance", 2, _rank(query))
+                db.create_function("relevance", 2, rank)
                 sql = f"""
                     SELECT *, relevance(text, tags) AS score FROM notes
                      WHERE {' AND '.join(clauses)} AND relevance(text, tags) > 0
