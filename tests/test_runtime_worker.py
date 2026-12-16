@@ -422,10 +422,11 @@ class WorkerProcessTests(unittest.TestCase):
         (self.root / "b").write_text("{}")
         self.call("check", self.tid, "a", "--valid-json")
 
-    def call(self, *argv, code=0):
+    def call(self, *argv, code=0, timeout=15):
         result = subprocess.run([*self.cli, *argv], env=self.env, cwd=self.root,
-                                check=False, timeout=15, text=True, capture_output=True)
-        self.assertEqual(result.returncode, code, result.stderr)
+                                check=False, timeout=timeout, text=True, capture_output=True)
+        self.assertEqual(result.returncode, code,
+                         f"{argv[0]}: stdout={result.stdout!r}; stderr={result.stderr!r}")
         if code == 2:
             self.assertNotIn("Traceback", result.stderr)
             return result.stderr
@@ -480,30 +481,42 @@ class WorkerProcessTests(unittest.TestCase):
 
     def test_real_cli_schedule_singleton_kill_and_recovery(self):
         self.call("schedule", self.tid, "--after", "60")
-        argv = ["worker", self.tid, "--job", "1", "--max-seconds", "4.5"]
+        # Keep singleton checks independent of the worker's own dispatch
+        # deadline. After an actual kill, the heartbeat lease still expires.
+        argv = ["worker", self.tid, "--job", "1", "--max-seconds", "30"]
         with subprocess.Popen([*self.cli, *argv], env=self.env, cwd=self.root,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as child:
             try:
-                until = time.monotonic() + 4
-                while time.monotonic() < until:
+                until = time.monotonic() + 15
+                while True:
                     worker = self.call("status", self.tid)["worker"]
-                    if worker and worker["state"] == "waiting":
+                    if child.poll() is not None:
+                        out, err = child.communicate()
+                        self.fail(f"first worker exited before kill: stdout={out!r}; stderr={err!r}")
+                    if worker and (worker["state"], worker["reason"]) == ("waiting", "scheduled"):
                         break
-                self.assertIsNotNone(worker)
-                self.assertEqual(worker["state"], "waiting")
+                    if time.monotonic() >= until:
+                        self.fail(f"first worker did not reach the scheduled wait: {worker!r}")
+                    time.sleep(0.05)
                 self.assertIn("already holds", self.call(*argv, code=2))
                 self.assertEqual(self.call("run", self.tid, code=1)["exit_reason"], "resident_active")
                 self.call("check", self.tid, "b", "--valid-json")
+                self.assertIsNone(child.poll(), "first worker did not stay alive until abrupt kill")
             finally:
-                child.kill()
+                if child.poll() is None:
+                    child.kill()
                 child.wait(timeout=5)
-        until = time.monotonic() + 6
-        while self.call("status", self.tid)["worker"]["state"] != "expired":
+        until = time.monotonic() + 15
+        while True:
+            worker = self.call("status", self.tid)["worker"]
+            if worker and worker["state"] == "expired":
+                self.assertEqual((worker["generation"], worker["reason"]), (1, "lease_expired"))
+                break
             if time.monotonic() >= until:
-                self.fail("worker lease did not expire")
+                self.fail(f"worker lease did not expire: {worker!r}")
             time.sleep(0.1)
         due = self.call("schedule", self.tid, "--after", "0.4")["due"]
-        result = self.call(*argv)
+        result = self.call(*argv, timeout=40)
         self.assertEqual(result["reason"], "drained")
         self.assertEqual(result["generation"], 2)
         jobs = self.call("status", self.tid)["jobs"]
