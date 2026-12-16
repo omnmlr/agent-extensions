@@ -4,10 +4,14 @@ from pathlib import Path
 
 from ..memory import _handoff
 from ..memory._content import MAX_ITEMS, clean
+from ..memory._store import Memory
 from ._store import _MAX_JOBS, RuntimeProblem, local_path, read_project
 
 
-def export(state_dir, task_id, output, *, checkpoint=False, job_ids=(), revision=None):
+def export(state_dir, task_id, output, *, checkpoint=False, job_ids=(), revision=None,
+           memory_project=None, memory_record_ids=()):
+    if (memory_project is not None) != bool(memory_record_ids):
+        raise RuntimeProblem("use --memory-project together with --include-memory-record")
     if (len(job_ids) > MAX_ITEMS or len(set(job_ids)) != len(job_ids)
             or any(type(jid) is not int or not 1 <= jid <= _MAX_JOBS for jid in job_ids)):
         raise RuntimeProblem("select at most sixteen distinct assignment IDs between 1 and 256")
@@ -35,8 +39,11 @@ def export(state_dir, task_id, output, *, checkpoint=False, job_ids=(), revision
             state = selected["state"]
             field = completed if state == "accepted" else remaining
             field.append(f"Assignment {jid} (recorded {state}): " + clean(selected["label"]))
-        data = _handoff.encode(
-            objective=record["objective"], records=[], revision=revision,
-            remaining=remaining, completed=completed, evidence=evidence,
-        )
+        objective = record["objective"]
+    # The runtime and Memory stores have separate read snapshots; no provider
+    # launches here and no local Memory label or IDs enter the portable packet.
+    records = (Memory(state_dir, memory_project).select_handoff_records(memory_record_ids)
+               if memory_project is not None else [])
+    data = _handoff.encode(objective=objective, records=records, revision=revision,
+                           remaining=remaining, completed=completed, evidence=evidence)
     return _handoff.write(output, data)

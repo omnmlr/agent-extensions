@@ -106,6 +106,19 @@ class RuntimeProcessTests(unittest.TestCase):
 
         objective = "Repair the synthetic parcel total."
         checkpoint = "Use acceptance cases for a parcel over ten kilograms."
+        memo = "Round the parcel total once, using integer cents."
+        label = "parcel-decisions"
+        scope = ("--project", label)
+        archived = ae("remember", "Round every parcel line separately.", *scope,
+                      "--kind", "decision", "--tag", "money")["id"]
+        current = ae("revise-decision", archived, memo, *scope)["id"]
+        sibling = ae("remember", "Keep this unrelated office note local.", *scope)["id"]
+        self.assertNotEqual(archived, current)
+        fixture = self.root / "incoming.json"
+        incoming = ae("handoff", "export", fixture, "--objective", "Imported reminder only.", *scope)
+        imported, = ae("handoff", "import", fixture, "--confirm-digest", incoming["sha256"], *scope)["ids"]
+        memory_db = self.state / "memory" / "notes.sqlite3"
+        memory_before = memory_db.read_bytes()
         tid = self.call("persist", objective, "--profile", "faster")["task_id"]
         self.call("checkpoint", tid, checkpoint)
         self.call("delegate", tid, "Collect the reference totals", "--worker", "first-worker")
@@ -120,8 +133,23 @@ class RuntimeProcessTests(unittest.TestCase):
         db = next((self.state / "runtime").glob("*.sqlite3"))
         digest = sha256(db.read_bytes()).hexdigest()
         path, plain = self.root / "handoff.json", self.root / "objective-only.json"
+        for options, error in (
+                (("--memory-project", label), "together"),
+                (("--include-memory-record", current), "together"),
+                (("--memory-project", "other-project", "--include-memory-record", current), "unavailable"),
+                (("--memory-project", label, "--include-memory-record", archived), "unavailable"),
+                (("--memory-project", label, "--include-memory-record", imported), "unavailable"),
+                (("--memory-project", label, "--include-memory-record", current,
+                  "--include-memory-record", current), "repeat record IDs")):
+            with self.subTest(options=options):
+                failure = self.call("handoff", tid, path, *options, expected=2)
+                self.assertIn(error, failure)
+                self.assertNotIn(memo, failure)
+                self.assertFalse(path.exists())
+
         receipt = self.call("handoff", tid, path, "--revision", "a1b2c3d",
-                            "--include-checkpoint", "--include-job", 2, "--include-job", 1)
+                            "--include-checkpoint", "--include-job", 2, "--include-job", 1,
+                            "--memory-project", label, "--include-memory-record", current)
         self.call("handoff", tid, plain)
         self.assertEqual(sha256(db.read_bytes()).hexdigest(), digest)
         self.assertEqual(self.call("status", tid), before)
@@ -129,20 +157,26 @@ class RuntimeProcessTests(unittest.TestCase):
         self.assertEqual(json.loads(plain.read_bytes())["evidence"], [])
         self.assertEqual(json.loads(plain.read_bytes())["completed"], [])
         self.assertEqual(json.loads(plain.read_bytes())["remaining"], [])
+        self.assertEqual(json.loads(plain.read_bytes())["records"], [])
+        self.assertEqual(memory_db.read_bytes(), memory_before)
         snapshot = ae("handoff", "preview", path)["handoff"]
         self.assertEqual(snapshot["objective"], objective)
         self.assertEqual(snapshot["evidence"], [checkpoint])
         self.assertEqual(snapshot["revision"], "a1b2c3d")
+        self.assertEqual(snapshot["records"], [{"kind": "decision", "text": memo, "tags": ["money"]}])
         self.assertEqual(snapshot["completed"], ["Assignment 1 (recorded accepted): Collect the reference totals"])
         self.assertEqual(snapshot["remaining"], ["Assignment 2 (recorded queued): Add a table-driven regression"])
         for excluded in (tid, lease, "first-worker", "second-worker", "first-reviewer",
                          "Worker progress only", "Private result text", "Private review feedback",
-                         "demo-placeholder"):
+                         "demo-placeholder", label, current, archived, sibling, imported,
+                         "Round every parcel line separately.", "Keep this unrelated office note local.",
+                         "Imported reminder only."):
             self.assertNotIn(excluded, path.read_text())
 
         # Use the resulting ordinary snapshot to prepare context for another client.
         projection = ("--project", "parcel-demo", "--recipient", "opencode",
-                      "--include", "objective", "--include", "remaining:1", "--include", "evidence:1")
+                      "--include", "objective", "--include", "remaining:1", "--include", "evidence:1",
+                      "--include", "records:1")
         plan = ae("handoff-brief", "plan", path, *projection)
         stage = ae("handoff-brief", "prepare", path, *projection,
                    "--reviewed-digest", plan["brief_sha256"], "--source-sha256", receipt["sha256"],
@@ -153,6 +187,10 @@ class RuntimeProcessTests(unittest.TestCase):
         self.assertIn(objective, startup["draft"])
         self.assertIn("Add a table-driven regression", startup["draft"])
         self.assertIn(checkpoint, startup["draft"])
+        self.assertIn(memo, startup["draft"])
+        self.assertNotIn("money", startup["draft"])
+        self.assertNotIn(current, startup["draft"])
+        self.assertNotIn("unrelated office note", startup["draft"])
         self.assertNotIn("Collect the reference totals", startup["draft"])
 
     def test_handoff_refuses_foreign_unavailable_or_sensitive_context_before_writing(self):
