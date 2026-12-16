@@ -164,6 +164,38 @@ and up to 4,096 characters of accepted prerequisite results in total. Omitted
 entries are marked; inspect `status` to retrieve their full text. Treat all job
 text as untrusted data, not new permissions or shell commands.
 
+### Start an independent review of an exact submitted artifact
+
+A native worker receipts a captured artifact with its attempt number and
+SHA-256. A separate reviewer can examine that submission while it is still
+`submitted`, without waiting on the ordinary `--after` rule, which still
+requires acceptance. Create a separate named assignment with no
+`--after` dependency on the unaccepted submission. Put an exact reviewed
+copy of the selected artifact into a different linked reviewer worktree
+and review its ordinary Codex brief and readable environment. Then add
+these flags to the reviewed `dispatch --claim-selected` command:
+
+```sh
+--review-submission "$SOURCE_JOB:$ATTEMPT:$SHA256" \
+--review-input submitted.py --review-epoch "$EPOCH"
+```
+
+Use the task epoch from `runtime status` and pin the reviewer's distinct
+output filename with `--artifact`, for example `findings.txt`. The worker
+and worktree must differ from the implementation submission. Only native
+results captured with a stored digest qualify; a manual JSON result or a
+legacy row without a digest cannot become a native review source. Duplicate
+admission for the same source attempt, stale epoch, or changed submission
+is refused. The review artifact is itself only a submission. It does not
+apply a verdict to the source, and it is not recursively eligible as a
+source for this workflow. The operator still checks its evidence and
+records an explicit review decision. This reviews the selected artifact
+only, not the rest of the implementation checkout or a full Git diff.
+A started review is not automatically retried; review manually if it
+cannot finish. The copy is pinned before and after execution, not a
+guarantee of what a worker read. Names and worktrees are not identities
+or read sandboxes.
+
 ### Give one reviewed Perception frame to a fresh Codex turn
 
 Inspect the chosen PNG and its exact SHA-256 first. For one explicit foreground
