@@ -1,6 +1,7 @@
 """Compare externally specified requirements to immutable-in-memory artifact snapshots."""
 
 from collections.abc import Iterable, Iterator
+from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
 
@@ -13,13 +14,20 @@ _MAX_ARRAY_LENGTH = (MIB - 1) // 2
 _ARTIFACT_SCHEME = "ae.verify.artifacts.v1"
 
 
+def _is_number(value: object) -> bool:
+    # JSON integers are int and fractional/exponent forms are Decimal. A
+    # bool or a string containing digits is not a numeric observation.
+    return type(value) is int or (type(value) is Decimal and value.is_finite())
+
+
 def validate_check(item: dict) -> None:
     require(isinstance(item, dict) and matches(LABEL, item.get("id")),
             "each check needs a valid id")
     require(matches(LABEL, item.get("file")), "each check needs a flat filename")
     keys = item.keys() - {"id", "file"}
-    require(keys == {"sha256"} or keys - {"sha256"} in ({"at", "equals"}, {"at", "array_length"}),
-            "use sha256 and/or at with exactly one of equals or array_length")
+    require(keys == {"sha256"} or keys - {"sha256"} in (
+        {"at", "equals"}, {"at", "array_length"}, {"at", "number_range"},
+    ), "use sha256 and/or at with exactly one of equals, array_length or number_range")
     if "sha256" in item:
         require(matches(SHA256, item["sha256"]), "expected lowercase SHA-256")
     if "at" in item:
@@ -32,6 +40,13 @@ def validate_check(item: dict) -> None:
             length = item["array_length"]
             require(type(length) is int and 0 <= length <= _MAX_ARRAY_LENGTH,
                     "array_length must be a nonnegative integer within the JSON size limit")
+        elif "number_range" in item:
+            bounds = item["number_range"]
+            require(isinstance(bounds, dict) and bool(bounds) and
+                    bounds.keys() <= {"min", "max"} and all(map(_is_number, bounds.values())),
+                    "number_range requires finite numeric min, max or both")
+            require(not ({"min", "max"} <= bounds.keys()) or bounds["min"] <= bounds["max"],
+                    "number_range min must not exceed max")
         else:
             require(not isinstance(item["equals"], (dict, list)), "equals must be a JSON scalar")
 
@@ -49,6 +64,14 @@ def _assert_json(check: dict, value: object) -> tuple[str, str]:
             return "fail", "not_array"
         if len(value) != check["array_length"]:
             return "fail", "array_length_mismatch"
+    elif "number_range" in check:
+        if not _is_number(value):
+            return "fail", "not_number"
+        bounds = check["number_range"]
+        if "min" in bounds and value < bounds["min"]:
+            return "fail", "number_below_min"
+        if "max" in bounds and value > bounds["max"]:
+            return "fail", "number_above_max"
     else:
         expected = check["equals"]
         if type(value) is not type(expected) or value != expected:

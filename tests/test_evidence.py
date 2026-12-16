@@ -375,6 +375,73 @@ class VerificationTests(TempCase):
         self.write('{"answer":[0.10000000000000001]}', "record.json")
         self.assertEqual(self.evaluate(self.rule(equals=0.1))["verdict"], "fail")
 
+    def test_pinned_number_range_rejects_false_completion_then_accepts_correction(self):
+        artifacts = self.root / "artifacts"
+        artifacts.mkdir()
+        path = artifacts / "metrics.json"
+        manifest = self.write({"schema": "ae.verify.v1", "checks": [
+            {"id": "state", "file": "metrics.json", "at": ["claimed_complete"], "equals": True},
+            {"id": "failure-budget", "file": "metrics.json", "at": ["metrics", "failure_rate"],
+             "number_range": {"min": 0, "max": 0.05}},
+        ]})
+        pin = sha256(manifest.read_bytes()).hexdigest()
+        args = ("verify", manifest, "--root", artifacts, "--pin", pin, "--evidence-digest")
+        path.write_bytes(b'{"claimed_complete":true,"metrics":{"failure_rate":0.050000000000000001},'
+                         b'"private":"do-not-print"}')
+        rejected = cli(*args)
+        self.assertTrue(rejected["manifest_pinned"])
+        self.assertEqual((rejected["verdict"], rejected["exit_code"]), ("fail", 1))
+        self.assertEqual(rejected["checks"], [
+            {"id": "state", "verdict": "pass", "reason": "matched"},
+            {"id": "failure-budget", "verdict": "fail", "reason": "number_above_max"},
+        ])
+        report = json.dumps(rejected)
+        for private_value in ("do-not-print", "0.050000000000000001", "failure_rate",
+                              "metrics.json", str(artifacts)):
+            self.assertNotIn(private_value, report)
+        path.write_bytes(b'{"claimed_complete":true,"metrics":{"failure_rate":5e-2}}')
+        corrected = cli(*args)
+        self.assertEqual((corrected["verdict"], corrected["exit_code"]), ("pass", 0))
+        self.assertEqual(corrected["manifest_sha256"], rejected["manifest_sha256"])
+        self.assertNotEqual(corrected["evidence"]["sha256"], rejected["evidence"]["sha256"])
+        path.unlink()
+        unavailable = cli(*args)
+        self.assertEqual((unavailable["verdict"], unavailable["exit_code"]), ("unknown", 2))
+
+    def test_number_range_accepts_exact_endpoints_and_one_sided_bounds(self):
+        for raw, bounds, verdict, reason in [
+            ("2.0", {"min": 2}, "pass", "matched"),
+            ("2", {"max": 2.0}, "pass", "matched"),
+            ("1", {"min": 2}, "fail", "number_below_min"),
+            ("3", {"max": 2}, "fail", "number_above_max"),
+            ("true", {"min": 0, "max": 2}, "fail", "not_number"),
+            ('"1"', {"min": 0}, "fail", "not_number"),
+            ("null", {"min": 0}, "fail", "not_number"),
+            ("[]", {"min": 0}, "fail", "not_number"),
+            ("{}", {"min": 0}, "fail", "not_number"),
+            ("Infinity", {"min": 0}, "fail", "invalid_json"),
+        ]:
+            with self.subTest(raw=raw, bounds=bounds):
+                self.write(raw, "record.json")
+                rule = {"id": "range", "file": "record.json", "at": [], "number_range": bounds}
+                self.assertEqual(self.evaluate(rule)["checks"], [
+                    {"id": "range", "verdict": verdict, "reason": reason},
+                ])
+
+    def test_bad_number_ranges_fail_before_reading_any_artifacts(self):
+        malformed = ({}, [], None, True, {"min": True}, {"max": "1"}, {"min": []},
+                     {"min": 2, "max": 1}, {"min": 1, "exclusive": True})
+        for bounds in malformed:
+            with self.subTest(bounds=bounds):
+                rule = {"id": "range", "file": "record.json", "at": [], "number_range": bounds}
+                with (patch("agent_extensions.evidence.verification.read_file",
+                            wraps=_input.read_file) as reads, self.assertRaises(_input.InputError)):
+                    self.evaluate(self.rule(), rule)
+                self.assertEqual(reads.call_count, 1)  # manifest only
+        with self.assertRaises(_input.InputError):
+            self.evaluate({"id": "range", "file": "record.json", "at": [],
+                           "number_range": {"min": 0}, "equals": 1})
+
     def test_invalid_or_missing_readback_never_passes(self):
         for raw in ['{"answer":[true],"answer":[true]}', "{}", '{"answer":[NaN]}',
                     "null", "[]", "[" * 2000 + "]" * 2000]:

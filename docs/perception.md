@@ -56,6 +56,92 @@ For these four commands `native_model_analysis` and `transcription` are both
 `false`. Only [`transcribe`](perception-asr.md) invokes a local recognizer,
 using a separate result schema and withholding words by default.
 
+## Investigate a small UI change in a recording
+
+Whole-frame change detection can miss a banner, button state, or status icon on
+an otherwise static screen. Use **timeline mode** to give a reviewing agent a
+before/after pair instead of scanning unrelated frames:
+
+```sh
+agent-extensions perception watch recording.mkv --start 0 --seconds 12 \
+  --hz 4 --frames 6 --timeline --output timeline-evidence > timeline.json
+```
+
+1. Look in `visual.timeline.candidates` for a bracket with both
+   `before_frame` and `after_frame`. Read them in time order. Coordinates in
+   `approximate_region_grid` refer to the 64 × 36 analysis grid, not the screen.
+2. For a localized change, start with the `focus_pair` if present. Its two
+   lossless PNGs crop the exported previews around the strongest paired
+   localized change, with one tile of surrounding context. The parent
+   previews and crop bounds let you relate it back to the whole screen.
+3. `overlapping_audio_blocks` indexes the already-measured downmix windows
+   that overlap each bracket. Replay the original if the question depends on
+   the kind of sound or exact onset. A nonzero block can include sound
+   outside the bracket; this is alignment evidence, not proof of causation.
+4. Separately verify what should have happened in the application and trace
+   the visible component or status text to the code. A region or a tone alone
+   cannot identify a root cause. Ask a reviewer or the user's authorized
+   vision agent to inspect the selected frames and report timestamps; sharing
+   the files is not automatic.
+
+Timeline mode keeps the normal probe budget and preserves the first frame
+(and the last when `--frames` is at least 3). It prioritizes complete pairs for
+localized changes before whole-scene changes, then fills spare slots for
+coverage. The 8 × 6 tile with strongest mean RGB difference must reach 0.14;
+adjacent hot tiles can form one region. The mode returns at most 12 candidate
+brackets, in timestamp order, with an omitted count. An unpictured bracket
+may have a null frame reference. `--frames` caps full previews; one optional
+crop pair can add two PNGs when exporting. With no `--output`, this writes
+nothing. No higher-resolution re-decode, speech classification, OCR, model
+call, or external communication occurs. Motion and cursor changes can rank
+high; transient, low-contrast, or sub-tile changes may not register.
+
+If the first pass misses a thin label or indicator, narrow the next pass to a
+region while keeping the full-frame PNGs for context:
+
+```sh
+agent-extensions perception watch recording.mkv --start 2 --seconds 2 \
+  --timeline --region 600,500,720,700 --output detail-evidence
+```
+
+Coordinates are left, top, right, bottom in **thousandths of the displayed
+frame**, so the example checks x=60–72% and y=50–70%. Each axis must span at
+least 5%. The selected region fills the probe grid; reported scores and
+`approximate_region_grid` now refer only to that crop. No extra probe buckets
+are added. Full-frame PNGs are still exported, and any `focus_pair` maps back
+to them using `preview_bounds`. This mode is for hypothesis testing, not for
+general full-frame coverage. It does not claim that the rest of the frame
+was unchanged. Zooming can amplify cursor motion as well as useful detail.
+
+The generated CLI regression compares the same 6-second synthetic UI clip
+and same four-frame budget in both modes. Standard watch reports no cut;
+timeline finds the localized button state transition in **(2.00, 2.25]**,
+retains both adjacent samples, and references the measured **[2.00, 2.50)**
+audio block containing the authored cue. Its PNG hashes, bytes and crop
+mapping are checked. That is a controlled diagnostic workflow, not a claim
+about accuracy across applications or any provider vision model.
+
+
+For a more readable fixture, generate both states of a small invoice-note UI
+using the optional Pillow/DejaVu/FFmpeg benchmark script. These are deterministically
+rendered application state snapshots, not a screen recorder or a provider test.
+
+```sh
+python benchmarks/perception_ui_case.py broken-case
+python benchmarks/perception_ui_case.py fixed-case --corrected
+agent-extensions perception watch broken-case/case.mkv --seconds 6 --frames 4 \
+  --timeline --output broken-review
+agent-extensions perception watch fixed-case/case.mkv --seconds 6 --frames 4 \
+  --timeline --region 665,688,825,800 --output fixed-review
+```
+
+The broken version shows a populated memo while its status changes from READY
+to FAILED at 2.25 s. The fixture source writes `memo` but validates `message`;
+the corrected run validates `memo` and displays SAVED. Whole-frame probes
+miss the corrected text-only transition in this control; focused probes track
+it within (2.00, 2.25]. Both synthetic runs contain the same audio cue, so an
+overlapping nonzero block cannot distinguish success from failure.
+
 ## Locate separate screenshot changes
 
 Use two already-rendered screenshots at the same resolution and scale. This does
