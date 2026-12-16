@@ -12,7 +12,7 @@ from pathlib import Path
 from . import __version__
 from ._paths import has_network_path_prefix, valid_windows_spelling, windows_path_ok
 
-_MODULES = ("installer", "perception", "runtime", "memory", "evidence", "briefing", "skill_inspect")
+_MODULES = ("installer", "perception", "runtime", "memory", "evidence", "briefing", "skill_inspect", "host_goal")
 
 
 def _error(message: str, command: str = "") -> int:
@@ -122,7 +122,7 @@ def _dispatch(argv) -> int:
         args.command = args._ae_command
     help_command = f"agent-extensions {args._ae_command}"
     benchmark_preview = args._ae_command == "benchmark-run" and args.preview
-    if not benchmark_preview and args._ae_command not in ("mcp", "capabilities", "inspect-skill", "setup-plan"):
+    if not benchmark_preview and args._ae_command not in ("mcp", "capabilities", "inspect-skill", "setup-plan", "host-goal"):
         try:
             args.state_dir = _state_dir(args.state_dir)
         except (ValueError, OSError, RuntimeError):

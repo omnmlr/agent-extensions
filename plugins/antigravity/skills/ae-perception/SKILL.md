@@ -9,7 +9,7 @@ Only act on an explicit request. Use the trusted installed Agent Extensions exec
 
 In a fresh shell without the console command, reuse the reviewed installed interpreter with '-I -m agent_extensions'.
 
-**Watch or listen.** Start from the question, not from a list of extracts. Confirm trusted FFmpeg/ffprobe and inspect the authorized local file first. Choose a short window likely to answer it; for a long clip with no cue, use the existing resumable navigation index or reviewed captions to shortlist windows. Use the timestamped contact sheet, then inspect the original before/after PNGs with approved vision in the current client. For two edits, compare corresponding windows only after checking their alignment.
+**Watch or listen.** Start from the question, not from a list of extracts. Confirm trusted FFmpeg/ffprobe and inspect the authorized local file first. Choose a short window likely to answer it; for a long clip with no cue, use the existing resumable navigation index or reviewed captions to shortlist windows. Use the timestamped contact sheet, then inspect the original before/after PNGs with approved vision in the current client. If fine text is unresolved, narrow the window and re-decode up to three detail PNGs from the source; inspect those PNGs, not the sheet. For two edits, compare corresponding windows only after checking their alignment.
 
 **Connect what you saw and heard.** Reinspect the same clock with listen for a short audio window. If the client can actually hear the approved clip, identify audible details cautiously; measured levels or onsets alone cannot identify sounds or speech. Use an existing reviewed transcript or explicitly approved local ASR only if helpful. Never automatically upload a frame, excerpt, or source file.
 

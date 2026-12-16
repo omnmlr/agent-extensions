@@ -43,6 +43,8 @@ _MAX_STREAMS = 16
 _MAX_SECONDS = 60
 _MAX_FRAMES = 12
 _PREVIEW_EDGE = 960
+_DETAIL_PREVIEW_EDGE = 1600
+_DETAIL_MAX_FRAMES = 3
 _GRID_WIDTH, _GRID_HEIGHT = 64, 36
 _GRID_BYTES = _GRID_WIDTH * _GRID_HEIGHT * 3
 _TILE_WIDTH, _TILE_HEIGHT = 8, 6
@@ -713,15 +715,15 @@ _PAM = re.compile(
 )
 
 
-def _pictures(source, start, seconds, selection, count, deadline, *, preview):
+def _pictures(source, start, seconds, selection, count, deadline, *, preview, detail=False):
     # The P7 image pipe carries explicit dimensions, including after autorotation.
     filters = selection
     if preview:
-        bound = _PREVIEW_EDGE
+        bound = _DETAIL_PREVIEW_EDGE if detail else _PREVIEW_EDGE
         filters += (f",scale=min({bound}\\,iw):min({bound}\\,ih):"
                     "force_original_aspect_ratio=decrease:flags=area")
     filters += f",format=rgba,{_stamp()}"
-    limit = _PREVIEW_EDGE**2 if preview else _MAX_PIXELS
+    limit = bound**2 if preview else _MAX_PIXELS
     data, times = source.decode(
         "video", start, seconds, filters,
         ["-fps_mode", "passthrough", "-frames:v", str(count), "-c:v", "pam",
@@ -805,11 +807,11 @@ def _focus_pair(timeline, by_index, writer, *, collect=False):
 
 @contextmanager
 def _export(source, start, seconds, hz, frames, destination, requested, parent_identity, deadline, *, timeline=None,
-            review_pack=False):
+            review_pack=False, detail=False):
     indices = "+".join(f"eq(n\\,{f['probe_index']})" for f in frames)
     pictures = _pictures(
         source, start, seconds, f"{_grid(seconds, hz)},select={indices}",
-        len(frames), deadline, preview=True,
+        len(frames), deadline, preview=True, detail=detail,
     )
     if [p[0] for p in pictures] != [f["time_s"] for f in frames]:
         raise MediaError("preview pass timestamps differ from analysis; refusing output")
@@ -1029,7 +1031,8 @@ def _validate_audio_stream_index(index):
 def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
                   hz=4, frames=6, output=None, regions=None, mask_output=None,
                   sampling_gaps=False, audio_stream=None, audio_streams=False, timeline=False,
-                  focus=None, review_pack=False, aligned=False, offset=None, onset_threshold_dbfs=None) -> dict:
+                  focus=None, review_pack=False, aligned=False, offset=None, onset_threshold_dbfs=None,
+                  detail=False) -> dict:
     """Return timestamped JSON-compatible evidence. No processing runs on import."""
     if mode not in ("inspect", "watch", "listen", "compare"):
         raise MediaError("unknown perception mode")
@@ -1043,6 +1046,10 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
         raise MediaError("only watch supports --sampling-gaps")
     if type(timeline) is not bool or (timeline and mode != "watch"):
         raise MediaError("only watch supports --timeline")
+    if type(detail) is not bool or (detail and (
+            mode != "watch" or output is None or type(frames) is not int
+            or not 1 <= frames <= _DETAIL_MAX_FRAMES)):
+        raise MediaError("--detail requires watch with --output and --frames 1..3")
     if type(review_pack) is not bool or (review_pack and (mode != "watch" or output is None)):
         raise MediaError("--review-pack requires watch with a new --output directory")
     if review_pack and not pinned_outputs_supported():
@@ -1140,7 +1147,7 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
             evidence_files = _export(
                 source, start, seconds, hz, result["visual"]["frames"], destination,
                 requested_output, parent_identity, deadline, timeline=result["visual"].get("timeline"),
-                review_pack=review_pack,
+                review_pack=review_pack, detail=detail,
             )
         with evidence_files as (pictures, focus_pictures, writer):
             if timeline:
@@ -1166,6 +1173,7 @@ def _handle(args):
             sampling_gaps=getattr(args, "sampling_gaps", False),
             timeline=getattr(args, "timeline", False), focus=getattr(args, "focus", None),
             review_pack=getattr(args, "review_pack", False),
+            detail=getattr(args, "detail", False),
 
             aligned=getattr(args, "aligned", False), offset=getattr(args, "offset", None),
             audio_stream=getattr(args, "audio_stream", None),
@@ -1220,6 +1228,9 @@ def _commands(parser):
                            help="Export timeline, contact sheet and compact evidence index; requires a new --output directory.")
             p.add_argument("--sampling-gaps", action="store_true",
                            help="Report gaps between actual sample times, not event coverage.")
+            p.add_argument("--detail", action="store_true",
+                           help="Re-decode selected previews at up to 1600 pixels on the long edge; "
+                                "requires --output and --frames 1..3.")
             p.add_argument("--output", help="New directory for timestamp-matched PNGs.")
         if mode in ("watch", "listen"):
             p.add_argument("--onset-threshold-dbfs", type=float,

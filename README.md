@@ -30,8 +30,8 @@ Stay with the agent you love.
 </table>
 
 > **Pre-release:** Agent Extensions is in development. The flagship workflows
-> below describe the product direction; live autonomous execution and audiovisual
-> interpretation still require qualification. See the [current client matrix](docs/adapters.md#flagship-routes-by-client).
+> below combine tested local tools with existing host capabilities. Live continuation
+> and model interpretation are not yet independently qualified. See the [current client matrix](docs/adapters.md#flagship-routes-by-client).
 
 ## Get started
 
@@ -103,13 +103,14 @@ Choose the pace that suits your task:
 
 | Command shorthand | What it means |
 | --- | --- |
-| `/faster` | Speed up eligible work through shorter dispatch delays and greater permitted concurrency. |
-| `/slower` | Spread work over more time at a deliberate pace, with fewer simultaneous jobs and room for careful review. |
-| `/normal` | Return to the balanced execution profile. |
+| `/faster` | Batch related changes, reuse context and parallelize independent work where approved. |
+| `/slower` | Use smaller milestones, review each diff and prefer serial work. |
+| `/normal` | Work one testable milestone at a time and verify at the right boundaries. |
 
 Slower pacing is useful when you want to prioritize thoroughness over urgency.
-These profiles control orchestration, not the model's internal reasoning or
-token generation speed, and do not guarantee higher quality or lower token use.
+Native goal handoffs use these as work strategies; the local dispatcher also
+applies its own pacing and concurrency controls. Neither changes model reasoning
+or token generation speed, and neither guarantees higher quality or lower usage.
 
 ### Try Persistence
 
@@ -121,10 +122,11 @@ These are natural-language command shorthands for the intended workflow, not
 universally registered slash commands. You can ask for the same actions in
 ordinary language; your agent uses the available skills and runtime controls.
 
-Persistence keeps task state outside the conversation so you can pause,
-resume and retain the original objective. Native execution currently has a
-bounded, opt-in Codex route on eligible Linux hosts. Actual model execution
-and extended autonomous work have not yet passed live qualification.
+In Claude Code and Antigravity, use the host’s own goal mode for continued
+work. Agent Extensions supplies a reviewed strategy and local verification; the
+host owns permissions, continuation and stopping. The cutoff in a goal is
+advisory. OpenCode uses a reviewed handoff in an existing session. The
+separate native Codex CLI runner on Linux is **Experimental**.
 
 [Read the Persistence guide →](docs/runtime.md) · [Try offline recovery →](examples/resume.py)
 
@@ -150,8 +152,8 @@ with visual changes.
 > /listen Inspect this audio clip and identify the relevant events using
 > the evidence available to you.
 
-Perception combines frame selection, temporal context, audio measurements
-and aligned media comparisons. Semantic interpretation depends on the
+Perception combines adaptive frame selection, focused detail inspection,
+audio measurements and aligned media comparisons. Semantic interpretation depends on the
 receiving agent's capabilities and approved access to the evidence.
 Processing stays local unless you authorize a transfer.
 
@@ -173,10 +175,10 @@ Processing stays local unless you authorize a transfer.
 
 | Agent | Available route |
 | --- | --- |
-| **Claude Code** | Shared CLI, project skills and explicit local MCP setup. No toolkit-managed native launcher. |
-| **Google Antigravity** | Shared CLI and an [opt-in local skill bundle](plugins/antigravity/README.md). Native discovery is not yet qualified; no toolkit-managed launcher. |
-| **OpenCode** | Shared CLI, project skills for verified reader configurations and local MCP. Toolkit-managed launch is research only, not included. |
-| **Codex** | Shared CLI and project skills; opt-in native runner on eligible Linux hosts. Provider-backed qualification is pending. |
+| **Claude Code** | Project skills, native goal handoff, Perception and optional local MCP. |
+| **Google Antigravity** | Reviewed project skills or optional local bundle, native goal handoff and Perception. |
+| **OpenCode** | Project skills and local MCP for documented readers; reviewed continuation in an existing session. |
+| **Codex** | Project skills and shared CLI where available in Desktop and Cloud. Native Linux CLI runner: **Experimental**. |
 
 A desktop or cloud client can use the shared CLI when its execution environment
 has the tools and access to the relevant files. Local files don't become

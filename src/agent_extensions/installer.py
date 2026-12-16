@@ -29,7 +29,7 @@ from ._skill_templates import EXTENSIONS, render_skill
 class Host:
     binary: str
     skills: str
-    config: str
+    config: str | None
     mention: str
 
 
@@ -37,7 +37,10 @@ HOSTS = {
     "claude-code": Host("claude", ".claude/skills", ".mcp.json", "/"),
     "codex": Host("codex", ".agents/skills", ".codex/config.toml", "$"),
     "opencode": Host("opencode", ".opencode/skills", "opencode.jsonc", "@"),
+    "antigravity": Host("agy", ".agents/skills", None, "/"),
 }
+
+_MCP_HOSTS = tuple(key for key, host in HOSTS.items() if host.config is not None)
 
 _CODEX_POLICY = (
     b"# Managed by Agent Extensions. Explicit mentions only.\n"
@@ -48,13 +51,19 @@ _CODEX_POLICY = (
 _PRIOR_FLAGSHIP_SKILLS = {
     # Exact LF bytes emitted by the shipped template used through the
     # preceding flagship version. No supporting-template bytes changed.
-    "perception": "d22c5d2fd68beba3be512a98e3145aab1691e944f9d53ceac7e374494a010559",
-    "persistence": "24b300262e6be21a4aebcab561b1964a1c089f720909fc7371780c372e6b9f01",
+    "perception": frozenset({
+        "d22c5d2fd68beba3be512a98e3145aab1691e944f9d53ceac7e374494a010559",
+        "1986a36eb50451920c6233e31e053609deac99794a03c6a3f054fe35d8cb9770",
+    }),
+    "persistence": frozenset({
+        "24b300262e6be21a4aebcab561b1964a1c089f720909fc7371780c372e6b9f01",
+        "1ba2a9c802d00cf8cbdd0d62c2ce57750b7c090f47f154423ae8c7657cbff8c9",
+    }),
 }
 _PRIOR_DIGESTS: dict[str, frozenset[str]] = {
-    f"{host.skills}/ae-{extension}/SKILL.md": frozenset({digest})
+    f"{host.skills}/ae-{extension}/SKILL.md": digests
     for host in HOSTS.values()
-    for extension, digest in _PRIOR_FLAGSHIP_SKILLS.items()
+    for extension, digests in _PRIOR_FLAGSHIP_SKILLS.items()
 }
 _MAX_BYTES = 16 * 1024
 _DIR_FD = os.name == "posix" and os.open in os.supports_dir_fd
@@ -100,7 +109,7 @@ def capabilities() -> dict:
 def _files(agent: str, extension: str) -> dict[Path, bytes]:
     folder = Path(HOSTS[agent].skills) / f"ae-{extension}"
     result = {folder / "SKILL.md": render_skill(extension)}
-    if agent == "codex":
+    if agent in ("codex", "antigravity"):
         result[folder / "agents" / "openai.yaml"] = _CODEX_POLICY
     return result
 
@@ -532,9 +541,9 @@ def _manage(args: argparse.Namespace) -> dict:
     operation = args.install_action
     windows = _windows_policy()
     no_readers = getattr(args, "no_opencode_readers", False)
-    if no_readers and (not windows or args.agent not in ("claude-code", "codex")):
+    if no_readers and (not windows or args.agent not in ("claude-code", "codex", "antigravity")):
         return {"exit_code": 2, "error": "Use --no-opencode-readers only on Windows "
-                "with an explicit Claude Code or Codex selection."}
+                "with an explicit Claude Code, Codex or Antigravity selection."}
     fingerprint = getattr(args, "plan_digest", False)
     expected = getattr(args, "expect_plan", None)
     if expected is not None and (not args.apply or re.fullmatch("[0-9a-f]{64}", expected) is None):
@@ -545,6 +554,8 @@ def _manage(args: argparse.Namespace) -> dict:
         root = _root(args.project)
     except (OSError, _Conflict, RuntimeError):
         return {"exit_code": 2, "error": "Choose an existing project directory with an ordinary local path."}
+    if args.apply and args.agent == "antigravity" and expected is None:
+        return {"exit_code": 2, "error": "Antigravity apply requires a reviewed --expect-plan digest."}
     if args.apply and not args.agent:
         return {"exit_code": 2, "error": "Choose an explicit --agent before --apply."}
     if args.apply:
@@ -554,7 +565,7 @@ def _manage(args: argparse.Namespace) -> dict:
             return {"exit_code": 2, "error": "Cannot safely check the local home directory."}
         if protected:
             return {"exit_code": 2, "error": "Choose a project, not home or the filesystem root."}
-    agents = list(HOSTS) if args.agent in (None, "all") else [args.agent]
+    agents = list(_MCP_HOSTS) if args.agent in (None, "all") else [args.agent]
     extensions = [args.extension] if args.extension else list(EXTENSIONS)
     entries, changes = _plan(root, agents, extensions, operation)
     blocked = [entry["path"] for entry in entries if entry["action"] == "blocked"]
@@ -590,6 +601,9 @@ def _manage(args: argparse.Namespace) -> dict:
         "opencode_notice": _OPENCODE_NOTICE,
         "extensions": extensions, "files": entries, "applied": False, "notice": _WARNING,
     }
+    if any(agent in ("codex", "antigravity") for agent in agents):
+        result["notice"] += (" Codex and Antigravity share the .agents skill copy; "
+                             "upgrading or removing it affects both.")
     if args.show_content:
         result["templates"] = {
             c.path.as_posix(): c.after.decode("utf-8") for c in changes
@@ -657,12 +671,11 @@ def _setup_plan(args: argparse.Namespace) -> dict:
             message = "No supported agent found on PATH. Use the CLI, or explicitly select a known host."
         return {**result, "decision": "choose_agent", "message": message}
     if agent == "antigravity":
-        return {**result, "decision": "use_cli", "host_qualification": "not_verified",
-                "notice": ("No Antigravity binary, skill files, client settings, or credentials "
-                           "were inspected. No host starts and this plan never writes files."),
-                "message": ("Use the reviewed installed CLI in your Antigravity session if it has "
-                            "a supported shell and dependencies. Native skills, MCP and launch "
-                            "are not verified or planned for Antigravity.")}
+        result["host_qualification"] = "not_verified"
+        result["notice"] += (
+            " Antigravity and Codex share one project skill copy; removing it affects both."
+            " Antigravity may load the skill automatically; activation grants no permission."
+        )
     if agent == "opencode" and args.readers == "none":
         return {**result, "decision": "reader_conflict", "exit_code": 2,
                 "message": "OpenCode cannot be the selected skill host when declaring no OpenCode readers."}
@@ -704,6 +717,9 @@ def _setup_plan(args: argparse.Namespace) -> dict:
     if agent == "opencode" and args.readers == "unknown":
         return {**result, "decision": "use_cli", "message": reason + (
             " The OpenCode MCP schema also depends on version; use the CLI until you know it.")}
+    if agent == "antigravity":
+        return {**result, "decision": "use_cli",
+                "message": reason + " Antigravity MCP setup is not managed."}
     legacy = agent == "opencode" and args.readers == "v1"
     mcp = _connect(argparse.Namespace(agent=agent, opencode_v1=legacy))
     if mcp.get("exit_code") == 2:
@@ -785,7 +801,7 @@ def register(subparsers) -> None:
             readers.add_argument("--opencode-major", metavar="MAJOR",
                                  help="User-confirmed OpenCode major for project skills (v2 only)")
             readers.add_argument("--no-opencode-readers", action="store_true",
-                                 help="Windows Claude Code or Codex: declare that no OpenCode "
+                                 help="Windows: declare that no OpenCode "
                                       "client will read this project")
             parser.add_argument("--show-content", action="store_true",
                                 help="Include generated text in the plan (not existing contents)")
@@ -798,15 +814,15 @@ def register(subparsers) -> None:
         parser.set_defaults(handler=_manage, install_action=verb)
 
     connect = subparsers.add_parser("connect", help="Print a local MCP configuration snippet only")
-    connect.add_argument("--agent", choices=list(HOSTS), required=True)
+    connect.add_argument("--agent", choices=_MCP_HOSTS, required=True)
     connect.add_argument("--opencode-v1", action="store_true", help="Legacy OpenCode MCP schema")
     connect.set_defaults(handler=_connect)
 
     setup = subparsers.add_parser("setup-plan", help="Guide agent setup without writing or launching clients")
     setup.add_argument("extension", choices=EXTENSIONS)
     setup.add_argument("--project", default=".", metavar="PATH", help="Existing local project directory")
-    setup.add_argument("--agent", choices=[*HOSTS, "antigravity"],
-                       help="Select the intended client; Antigravity has CLI-only planning")
+    setup.add_argument("--agent", choices=list(HOSTS),
+                       help="Select the intended client")
     setup.add_argument("--readers", choices=("unknown", "none", "v1", "v2"), default="unknown",
                        help=("Owner-reviewed OpenCode readers: none, v1 present, all v2, or unknown. "
                              "This is never inferred from PATH."))

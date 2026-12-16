@@ -11,6 +11,8 @@ In a fresh shell without the console command, reuse the reviewed installed inter
 
 **Start and bound the work.** Capture the objective, independent acceptance check, time or turn budget, and stop condition. Save its task ID and a short next action, not a transcript. Use only that authorized task and project. Normal is the default; slower and faster change eligible workload dispatch and pacing, not a model's speed or reasoning.
 
+**Native goal preview.** In Claude Code or Antigravity, confirm /goal in the current client, then use host-goal with the reviewed local coding scope, chosen profile and fixed UTC cutoff. Use the returned strategy and acceptance rules in the separately approved native goal. Recheck the task and goal status before pausing, resuming or changing pace. Never promise a hard cutoff or continuation after closing the client.
+
 **Use the right execution path.** If the current trusted client already supports continuing a goal, use its authorized native workflow with the durable task and an independent Agent Extensions check. On an eligible, separately approved Linux Codex host, use the reviewed bounded agent-run workflow with an independent SHA-256 or acceptance manifest. Never start a provider just because a task was saved, and do not retry around a host or usage refusal. Verify the result against the original requirement; a worker's claim is not completion.
 
 **Pause or continue.** Pause fences work; resume makes it eligible but does not start a process. Inspect status first, then use the current client or repeat the exact approved native invocation to reuse a saved session. Stop and report on an uncertain launch. A scheduled check does not imply a background service; a detached native run needs its own reviewed finite plan.

@@ -8,8 +8,8 @@ with separate authorization; static discovery is not execution support.
 
 Agent Extensions is a local Python CLI with optional project skills and
 stdio MCP. The common CLI can be used by approved agent environments;
-the current installer handles Claude Code, Codex and OpenCode, not Antigravity
-settings. Start with [the architecture](docs/architecture.md) and
+the installer handles project skills for Claude Code, Codex, OpenCode and
+Antigravity. It does not manage Antigravity profile settings or MCP. Start with [the architecture](docs/architecture.md) and
 [contribution checks](CONTRIBUTING.md). Skills explain capabilities and
 do not grant permissions.
 
