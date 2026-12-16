@@ -27,33 +27,41 @@ preview is Linux-only and checks worktree identity with trusted
 push, switch branches or fetch. Older Git clients without the required flag
 are not qualified.
 
-1. Create a queue assignment for a named worker and claim it through
-   `Runtime.claim`. Keep the lease private and out of process arguments.
+1. Create a queue assignment for a named worker and note its exact job ID.
    Create a [reviewed Codex handoff brief](handoff-brief.md) with only the
    selected context the worker needs. Pin that exact brief digest separately
    from the expected worker Git commit. Do not send the source handoff or
    queue objective, notes, prerequisites, state path or lease to the host.
 2. From the coordinator checkout with the same local state selection, run the
-   following in a private terminal. The task and job ID must be known, and a
-   lease must already exist in the private claim JSON. Use a private file
-   created with owner-only permissions, or pipe in the exact claim directly.
+   following in a private terminal. With `--claim-selected`, the command
+   checks the reviewed environment and atomically claims only this named,
+   queued assignment in the same local transaction as admission. It does
+   not read standard input, print a lease, claim a different eligible job,
+   requeue an expired job, or retry an ambiguous launch.
 
    ```sh
    agent-extensions runtime dispatch "$TASK" "$JOB" --worker "$WORKER" \
      --worktree "$WORKTREE" --expect-commit "$COMMIT" --codex "$CODEX" \
      --brief-file "$REVIEWED_BRIEF" --brief-sha256 "$APPROVED_BRIEF_SHA256" \
      --artifact totals.py --max-seconds 60 --allow-agent \
-     --confirm-reviewed-readable-environment < "$PRIVATE_CLAIM_JSON"
+     --confirm-reviewed-readable-environment --claim-selected
    ```
 
-   Choose one flat artifact name and a 1–600 second limit. Keep the claim
-   file private and remove it when no longer needed. The second flag is an
-   explicit declaration that readable data is approved, or that you
+   When using a lease already acquired through `runtime claim`, omit
+   `--claim-selected`. Supply the exact lease or claim JSON on standard
+   input (for example, `< "$PRIVATE_CLAIM_JSON"`); keep the lease out of
+   command arguments and keep the file private.
+
+   Choose one flat artifact name and a 1–600 second limit.
+   `--confirm-reviewed-readable-environment` is an explicit declaration that readable data is approved, or that you
    independently verified OS read isolation; it is not a containment test.
    Use native access only after approving the usage and environment. This
    command does not request credentials or bypass missing
    access. Exit 0 means submitted for review, 1 means no submission after
    attempting the turn, and 2 means invalid inputs or refused launch.
+   A selected-claim refusal reports a local reason, such as an unaccepted
+   prerequisite, schedule, pacing, capacity, or a job that is not queued.
+   It does not change the requested job or any other queue entry.
 3. A completed turn returns `submitted` only when the selected artifact
    changed, the linked-worktree identity still matches and the same lease
    can submit to the queue. The result is a reference with Git base, artifact
@@ -67,7 +75,10 @@ are not qualified.
 
 Dispatch is single admission per assignment attempt, including ambiguous
 failures; the caller must use the supported queue controls to get a fresh
-claim rather than blindly retry the same lease. A pause, stop or expired/revoked
+claim rather than blindly retry the same lease. After an admitted selected
+claim stops without submission, inspect its actual worktree before using the
+ordinary pause/resume or expiry recovery controls. No lease token is returned
+for this mode. A pause, stop or expired/revoked
 lease stops the supervised turn and prevents submission. Scheduling defers
 future admissions; a turn already admitted may finish. To interrupt admitted
 work, pause or stop rather than rescheduling. Interrupted known file changes are **not** reverted: inspect the worker worktree before any

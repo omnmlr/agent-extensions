@@ -18,7 +18,7 @@ from ..evidence._input import ArtifactNotFound, InputError, LABEL, matches, read
 from ._native import _lock
 from ._native_turn import review_workspace, run_turn
 from ._queue import _number, _owned, _worker
-from ._store import LostLease, RuntimeProblem, local_path, record, task, transaction
+from ._store import LostLease, RuntimeProblem, job, local_path, record, task, transaction
 
 
 _GIT = Path("/usr/bin/git")
@@ -90,7 +90,7 @@ def _digest(root, leaf):
 
 def dispatch(runtime, task_id, job_id, lease, *, worker, worktree, expected_commit, executable,
              brief_file, brief_sha256, artifact, max_seconds, allow_agent,
-             confirm_reviewed_readable_environment=False):
+             confirm_reviewed_readable_environment=False, claim_selected=False):
     """Dispatch one specifically assigned job; a receipt is never acceptance.
 
     This Python boundary is opt-in and not an automatic queue drain. The owner
@@ -108,11 +108,29 @@ def dispatch(runtime, task_id, job_id, lease, *, worker, worktree, expected_comm
     worker = _worker(worker)
     if type(job_id) is not int:
         raise RuntimeProblem("expected an assignment job ID")
+    if type(claim_selected) is not bool or (claim_selected and lease is not None):
+        raise RuntimeProblem("choose an existing stdin lease or claim the selected assignment, not both")
+
+    def refusal(reason, **details):
+        return {"task_id": task_id, "job_id": job_id, "worker": worker, "adapter": "codex",
+                "outcome": "claim_refused", "claim_reason": reason, "submitted": False,
+                "verified": False, "exit_code": 2, **details}
+
     with transaction(runtime._path, write=False) as db:
-        task(db, task_id, active=True)
-        current = _owned(db, task_id, job_id, lease, runtime._clock())
-        if current["kind"] != "assignment" or current["assignee"] != worker or current["worker"] != worker:
-            raise RuntimeProblem("only this named assigned worker may dispatch the current lease")
+        initial = task(db, task_id)
+        if claim_selected:
+            if initial["state"] != "active":
+                return refusal("inactive")
+            selected = job(db, task_id, job_id)
+            if selected["kind"] != "assignment" or selected["assignee"] != worker:
+                return refusal("not_named_assignment")
+            if selected["state"] != "queued":
+                return refusal("not_queued")
+        else:
+            task(db, task_id, active=True)
+            current = _owned(db, task_id, job_id, lease, runtime._clock())
+            if current["kind"] != "assignment" or current["assignee"] != worker or current["worker"] != worker:
+                raise RuntimeProblem("only this named assigned worker may dispatch the current lease")
 
     try:
         raw = local_path(worktree)
@@ -152,10 +170,18 @@ def dispatch(runtime, task_id, job_id, lease, *, worker, worktree, expected_comm
             "modify other worktrees or fabricate evidence. Leave the requested work product "
             f"in the worktree as {artifact}; an independent reviewer checks the bytes.\n\n{brief}"
         )
+        if not 1 <= len(text.encode("utf-8")) <= 16384:
+            raise RuntimeProblem("reviewed brief and worker instructions exceed the native prompt limit")
         deadline = time.monotonic() + max_seconds
         with transaction(runtime._path) as db:
-            t = task(db, task_id, active=True)
+            t = task(db, task_id, active=not claim_selected)
             now = runtime._clock()
+            if claim_selected:
+                if t["state"] != "active" or t["epoch"] != initial["epoch"]:
+                    return refusal("task_changed")
+                lease, declined = runtime._claim_selected_assignment(db, t, job_id, worker, now)
+                if declined is not None:
+                    return refusal(**declined)
             current = _owned(db, task_id, job_id, lease, now)
             if t["due"] > now:
                 raise RuntimeProblem("task is scheduled for later")
