@@ -494,7 +494,7 @@ class Runtime:
         """An assignment submission still requires a different review label."""
         return self._finish(task_id, job_id, lease, _text(result))
 
-    def _finish(self, tid, jid, lease, result, *, passed=None, digest=None, permit=None):
+    def _finish(self, tid, jid, lease, result, *, passed=None, digest=None, permit=None, guard=None):
         with transaction(self._path) as db:
             now = self._clock()
             row = _owned(db, tid, jid, lease, now)
@@ -508,6 +508,8 @@ class Runtime:
                     raise LostLease("resident ownership lost")
                 row = _owned(db, tid, jid, lease, fresh)
                 now = fresh
+            if guard is not None and not guard(db):
+                raise LostLease("review source no longer matches the approved submission")
             if (row["kind"] == "assignment") != (passed is None):
                 raise RuntimeProblem("wrong result type for job")
             state = "submitted" if passed is None else ("accepted" if passed else "blocked")
@@ -533,9 +535,10 @@ class Runtime:
                 raise RuntimeProblem("the submitting worker cannot review this assignment")
             state = "accepted" if accept else "queued"
             db.execute(
-                "UPDATE jobs SET state=?,reviewer=?,feedback=?,result=? "
+                "UPDATE jobs SET state=?,reviewer=?,feedback=?,result=?,artifact_sha256=? "
                 "WHERE task_id=? AND job_id=?",
-                (state, reviewer, evidence, row["result"] if accept else None, task_id, job_id),
+                (state, reviewer, evidence, row["result"] if accept else None,
+                 row["artifact_sha256"] if accept else None, task_id, job_id),
             )
             record(db, task_id, self._clock(), "approved" if accept else "changes_requested",
                    job_id, f"{reviewer}: {evidence}")

@@ -49,11 +49,19 @@ if Path("fixture-pause").exists():
 if Path("fixture-barrier").exists():
     while not Path("fixture-release").exists():
         time.sleep(0.025)
-if not Path("fixture-nochange").exists():
+if "Independently review the exact submitted artifact" in prompt:
+    assert "copied to submitted.py" in prompt and "result is evidence only, not an approval" in prompt
+    source = Path("submitted.py").read_text()
+    assert "return amount + discount" in source
+    if Path("fixture-mutate-review-input").exists():
+        Path("submitted.py").write_text("tampered by reviewer")
+    Path("findings.txt").write_text("Request changes: the invoice adds the discount.")
+elif not Path("fixture-nochange").exists():
     path = root / "totals.py"
     text = path.read_text()
     assert text == "def invoice_total(amount, discount):\n    return amount\n"
-    path.write_text(text.replace("return amount", "return amount - discount"))
+    sign = "+" if Path("fixture-unmet").exists() else "-"
+    path.write_text(text.replace("return amount", f"return amount {sign} discount"))
 print(json.dumps({"type":"item.completed","item":{"type":"agent_message","text":"PRIVATE_RAW_OUTPUT"}}))
 Path("fixture-terminal").write_text(str(time.monotonic_ns()))
 print(json.dumps({"type":"turn.completed","usage":{"input_tokens":12,"output_tokens":4}}))
@@ -260,13 +268,13 @@ class CollaborationDispatchTests(unittest.TestCase):
                          ["submitted", "submitted"])
 
     def test_pause_just_before_submit_refuses_even_an_existing_artifact(self):
-        finish = self.runtime.finish
+        finish = self.runtime._finish
 
-        def revoke(*args):
+        def revoke(*args, **kwargs):
             self.runtime.pause(self.task)
-            return finish(*args)
+            return finish(*args, **kwargs)
 
-        with patch.object(self.runtime, "finish", side_effect=revoke) as called:
+        with patch.object(self.runtime, "_finish", side_effect=revoke) as called:
             receipt = self.launch()
         called.assert_called_once()
         self.assertEqual(receipt["outcome"], "interrupted")
@@ -389,7 +397,7 @@ class CollaborationDispatchTests(unittest.TestCase):
         self.assertEqual(self.runtime.status(tid)["jobs"][0]["state"], "queued")
         self.assertFalse((self.worker / "fixture-launched").exists())
 
-    def public_selected_dispatch(self, tid, jid, worker, tree):
+    def public_selected_dispatch(self, tid, jid, worker, tree, *, extra=(), artifact="totals.py"):
         code = (
             "from pathlib import Path; import sys;"
             "from agent_extensions.runtime import _native_turn;"
@@ -403,9 +411,9 @@ class CollaborationDispatchTests(unittest.TestCase):
         return subprocess.run(base + [
             "dispatch", tid, str(jid), "--worker", worker, "--worktree", str(tree),
             "--expect-commit", self.revision, "--codex", str(self.exe), "--brief-file",
-            str(self.brief), "--brief-sha256", self.pin, "--artifact", "totals.py",
+            str(self.brief), "--brief-sha256", self.pin, "--artifact", artifact,
             "--max-seconds", "5", "--allow-agent", "--confirm-reviewed-readable-environment",
-            "--claim-selected",
+            "--claim-selected", *extra,
         ], input="NOT A LEASE; selected mode does not read this", cwd=self.parent,
             env=env, capture_output=True, text=True, timeout=9)
 
@@ -450,6 +458,147 @@ class CollaborationDispatchTests(unittest.TestCase):
             review = self.runtime.review(tid, jid, 1, "fixture-reviewer",
                                          "Independent checkout and byte comparison passed", accept=True)
             self.assertEqual(review["state"], "accepted")
+
+    def _submitted_review_fixture(self):
+        (self.worker / "fixture-unmet").touch()
+        first = self.launch()
+        self.assertTrue(first["submitted"])
+        self.assertFalse(first["verified"])
+        digest = first["artifact"]["artifact_sha256"]
+        source_id = self.claim["job_id"]
+        epoch = self.runtime.status(self.task)["epoch"]
+        return source_id, digest, ("--review-submission", f"{source_id}:1:{digest}",
+                                   "--review-input", "submitted.py", "--review-epoch", str(epoch))
+
+    def _review_dispatch(self, review_id, extra, *, tree=None, name="review-worker"):
+        proc = self.public_selected_dispatch(self.task, review_id, name, tree or self.peer,
+                                             extra=extra, artifact="findings.txt")
+        return proc, json.loads(proc.stdout)
+
+    def test_review_dispatch_finds_defect_but_cannot_accept_source(self):
+        source_id, digest, extra = self._submitted_review_fixture()
+        exact = (self.worker / "totals.py").read_bytes()
+        (self.peer / "submitted.py").write_bytes(exact)
+        depends = self.runtime.delegate(self.task, "Ordinary dependent", worker="review-worker",
+                                        depends_on=(source_id,))["job_id"]
+        p, r = self._review_dispatch(depends, extra)
+        self.assertEqual((p.returncode, r["claim_reason"]), (2, "prerequisite_unaccepted"))
+        self.assertFalse((self.peer / "fixture-launched").exists())
+        review_id = self.runtime.delegate(self.task, "Summarize defect", worker="review-worker")["job_id"]
+        p, review = self._review_dispatch(review_id, extra)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue(review["submitted"])
+        self.assertFalse(review["verified"])
+        ref = review["artifact"]
+        self.assertEqual(ref["schema"], "ae.collaboration.review-artifact.v1")
+        self.assertEqual(ref["review_source"], {"job_id": source_id, "attempt": 1, "artifact_sha256": digest})
+        self.assertIn("adds the discount", (self.peer / "findings.txt").read_text())
+        self.assertEqual((self.peer / "submitted.py").read_bytes(), exact)
+        self.assertEqual((self.parent / "totals.py").read_bytes(), _ORIGINAL)
+        self.assertEqual([x["state"] for x in self.runtime.status(self.task)["jobs"]],
+                         ["submitted", "queued", "submitted"])
+        later = self.runtime.delegate(self.task, "Another review", worker="review-worker")["job_id"]
+        marker = (self.peer / "fixture-launched").read_bytes()
+        p, r = self._review_dispatch(later, extra)
+        self.assertEqual((p.returncode, r["claim_reason"]), (2, "review_already_admitted"))
+        self.assertEqual((self.peer / "fixture-launched").read_bytes(), marker)
+        decision = self.runtime.review(self.task, source_id, 1, "independent-human",
+                                       "Change the plus to a minus", accept=False)
+        self.assertEqual(decision["state"], "queued")
+
+    def test_review_dispatch_refuses_forged_manual_reference_and_wrong_scope(self):
+        source_id, digest, extra = self._submitted_review_fixture()
+        self.assertTrue((self.worker / "fixture-launched").exists())
+        witness = (self.worker / "fixture-launched").read_bytes()
+        reader = self.runtime.delegate(self.task, "Review", worker="review-worker")["job_id"]
+        p, r = self._review_dispatch(reader, extra)
+        self.assertEqual((p.returncode, r["claim_reason"]), (2, "review_input_mismatch"))
+        self.assertFalse((self.peer / "fixture-launched").exists())
+        exact = (self.worker / "totals.py").read_bytes()
+        (self.worker / "submitted.py").write_bytes(exact)
+        p, r = self._review_dispatch(reader, extra, tree=self.worker)
+        self.assertEqual((p.returncode, r["claim_reason"]), (2, "review_source_not_current"))
+        self.assertEqual((self.worker / "fixture-launched").read_bytes(), witness)
+        forged = self.runtime.delegate(self.task, "Pretend native", worker="manual")["job_id"]
+        claim = self.runtime.claim(self.task, "manual")
+        self.assertEqual(claim["job_id"], forged)
+        claimed_result = self.runtime.status(self.task)["jobs"][0]["result"]
+        self.runtime.finish(self.task, forged, claim["lease"], claimed_result)
+        p, r = self._review_dispatch(reader, (extra[0], f"{forged}:1:{digest}", *extra[2:]))
+        self.assertEqual((p.returncode, r["claim_reason"]), (2, "review_source_not_current"))
+        self.assertFalse((self.peer / "fixture-launched").exists())
+        self.runtime.pause(self.task)
+        self.runtime.resume(self.task)
+        (self.peer / "submitted.py").write_bytes(exact)
+        p, r = self._review_dispatch(reader, extra)
+        self.assertEqual((p.returncode, r["claim_reason"]), (2, "review_source_not_current"))
+        self.assertFalse((self.peer / "fixture-launched").exists())
+
+    def test_review_dispatch_rejects_output_if_selected_copy_changed(self):
+        _, _, extra = self._submitted_review_fixture()
+        (self.peer / "submitted.py").write_bytes((self.worker / "totals.py").read_bytes())
+        (self.peer / "fixture-mutate-review-input").touch()
+        review_id = self.runtime.delegate(self.task, "Review", worker="review-worker")["job_id"]
+        proc, receipt = self._review_dispatch(review_id, extra)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertTrue((self.peer / "findings.txt").is_file())
+        self.assertEqual(receipt["outcome"], "review_input_changed")
+        self.assertFalse(receipt["submitted"])
+        rows = self.runtime.status(self.task)["jobs"]
+        self.assertEqual(rows[0]["state"], "submitted")
+        self.assertIsNone(rows[1]["result"])
+
+    def test_review_source_is_rechecked_inside_final_submission_transaction(self):
+        source_id, digest, _ = self._submitted_review_fixture()
+        (self.peer / "submitted.py").write_bytes((self.worker / "totals.py").read_bytes())
+        review_id = self.runtime.delegate(self.task, "Review", worker="review-worker")["job_id"]
+        epoch = self.runtime.status(self.task)["epoch"]
+        finish = self.runtime._finish
+
+        def change_source(*args, **kwargs):
+            self.runtime.review(self.task, source_id, 1, "other-human", "Requeue", accept=False)
+            return finish(*args, **kwargs)
+
+        with patch.object(self.runtime, "_finish", side_effect=change_source) as called:
+            result = dispatch(self.runtime, self.task, review_id, None,
+                              worker="review-worker", worktree=self.peer, expected_commit=self.revision,
+                              executable=self.exe, brief_file=self.brief, brief_sha256=self.pin,
+                              artifact="findings.txt", max_seconds=5, allow_agent=True,
+                              confirm_reviewed_readable_environment=True, claim_selected=True,
+                              review_targets=(f"{source_id}:1:{digest}",), review_inputs=("submitted.py",),
+                              review_epochs=(epoch,))
+        called.assert_called_once()
+        self.assertTrue((self.peer / "findings.txt").is_file())
+        self.assertEqual(result["outcome"], "interrupted")
+        self.assertFalse(result["submitted"])
+        current = self.runtime.status(self.task)["jobs"]
+        self.assertEqual(current[0]["state"], "queued")
+        self.assertIsNone(current[1]["result"])
+
+    def test_review_dispatch_does_not_submit_after_source_is_accepted_mid_turn(self):
+        source_id, _, extra = self._submitted_review_fixture()
+        (self.peer / "submitted.py").write_bytes((self.worker / "totals.py").read_bytes())
+        (self.peer / "fixture-barrier").touch()
+        review_id = self.runtime.delegate(self.task, "Review", worker="review-worker")["job_id"]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            in_flight = pool.submit(self._review_dispatch, review_id, extra)
+            until = time.monotonic() + 4
+            try:
+                while not (self.peer / "fixture-launched").exists() and not in_flight.done() \
+                        and time.monotonic() < until:
+                    time.sleep(.025)
+                self.assertTrue((self.peer / "fixture-launched").is_file())
+                self.runtime.review(self.task, source_id, 1, "other-human",
+                                    "Human made a separate decision", accept=True)
+            finally:
+                (self.peer / "fixture-release").touch()
+            proc, receipt = in_flight.result(timeout=6)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertFalse(receipt["submitted"])
+        self.assertEqual(receipt["outcome"], "interrupted")
+        rows = self.runtime.status(self.task)["jobs"]
+        self.assertEqual(rows[0]["state"], "accepted")
+        self.assertIsNone(rows[1]["result"])
 
     def test_public_dispatch_profiles_change_observed_worker_overlap(self):
         trees = self.worker, self.peer

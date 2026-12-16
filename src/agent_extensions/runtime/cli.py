@@ -76,7 +76,8 @@ def _dispatch(args):
             brief_file=args.brief_file, brief_sha256=args.brief_sha256, artifact=args.artifact,
             max_seconds=args.max_seconds, allow_agent=args.allow_agent,
             confirm_reviewed_readable_environment=args.confirm_reviewed_readable_environment,
-            claim_selected=args.claim_selected,
+            claim_selected=args.claim_selected, review_targets=args.review_submission,
+            review_inputs=args.review_input, review_epochs=args.review_epoch,
         )
         return {**receipt, "exit_code": receipt.get("exit_code", 0 if receipt["submitted"] else 1)}
     if action == "status":
@@ -232,6 +233,12 @@ def register(subparsers):
                        "A successful dispatch only submits an artifact for independent review.")
     dispatch.add_argument("--claim-selected", action="store_true",
                           help="atomically claim this exact named queued job; do not read a stdin lease")
+    dispatch.add_argument("--review-submission", action="append", default=[], metavar="JOB:ATTEMPT:SHA256",
+                          help="bind this reviewer to one current native submission; does not accept it")
+    dispatch.add_argument("--review-input", action="append", default=[], metavar="FLAT_NAME",
+                          help="separately approved, identical copy already staged in the reviewer worktree")
+    dispatch.add_argument("--review-epoch", action="append", type=int, default=[], metavar="EPOCH",
+                          help="the reviewed task epoch, as shown by runtime status")
     dispatch.add_argument("--worker", required=True, metavar="NAME")
     dispatch.add_argument("--worktree", required=True, metavar="PATH")
     dispatch.add_argument("--expect-commit", required=True, metavar="FULL_SHA")
