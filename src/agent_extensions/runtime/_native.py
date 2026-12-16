@@ -116,6 +116,19 @@ def _manifest_scope(project, filename, pin):
     return str(path), prepared
 
 
+def _gate_binding(ids, manifest):
+    # Keep legacy SHA-only bindings exactly as stored before Manifest support.
+    return ids if manifest is None else {"sha256_jobs": ids, **manifest}
+
+
+def _prepare_gates(project, gate_jobs, filename, pin):
+    ids = sorted(set(gate_jobs))
+    if len(ids) > 16 or (not ids and filename is None):
+        raise RuntimeProblem("pin one to sixteen separately trusted SHA-256 jobs or a structured manifest")
+    path, prepared = _manifest_scope(project, filename, pin)
+    return ids, None if path is None else {"manifest_path": path, "manifest_sha256": pin}, prepared
+
+
 def execute(runtime, tid, *, executable, gate_jobs, max_turns, max_seconds, allow_agent,
             admit=None, launched=None, scope_current=None, manifest=None, manifest_sha256=None):
     if not allow_agent:
@@ -128,15 +141,11 @@ def execute(runtime, tid, *, executable, gate_jobs, max_turns, max_seconds, allo
     executable = str(executable)
     if runtime._path.is_relative_to(runtime.project):
         raise RuntimeProblem("native run storage must be outside the agent's writable workspace")
-    ids = sorted(set(gate_jobs))
-    if len(ids) > 16 or (not ids and manifest is None):
-        raise RuntimeProblem("pin one to sixteen separately trusted SHA-256 jobs or a structured manifest")
-    if manifest is not None and any(item is not None for item in (admit, launched, scope_current)):
-        raise RuntimeProblem("structured acceptance is only available for foreground native runs")
-    path, prepared = _manifest_scope(runtime.project, manifest, manifest_sha256)
-    packed = json.dumps(ids if path is None else {
-        "sha256_jobs": ids, "manifest_path": path, "manifest_sha256": manifest_sha256,
-    })
+    callbacks = (admit, launched, scope_current)
+    if manifest is not None and any(f is not None for f in callbacks) and not all(map(callable, callbacks)):
+        raise RuntimeProblem("structured detached acceptance requires the complete reviewed supervisor boundary")
+    ids, manifest_binding, prepared = _prepare_gates(runtime.project, gate_jobs, manifest, manifest_sha256)
+    packed = json.dumps(_gate_binding(ids, manifest_binding))
     with transaction(runtime._path, write=False) as db:
         task(db, tid, active=True)
     with _lock(runtime) as fd:
