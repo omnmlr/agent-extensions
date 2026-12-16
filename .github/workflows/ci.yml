@@ -85,6 +85,8 @@ jobs:
               print("::notice::Optional FFmpeg fixtures may skip; missing: " + ", ".join(missing))
           else:
               print("FFmpeg and ffprobe found on PATH. See test results for fixture coverage.")
+      - name: Check Antigravity plugin scope and shared skills
+        run: python -I -B scripts/check_antigravity_plugin.py
       - name: Check clean build staging and wheel integrity
         run: python -I -m unittest discover -s scripts -p test_check_wheel.py -v
       - name: Check repeatable wheel, real media and ASR fixture process
