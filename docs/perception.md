@@ -404,6 +404,61 @@ This is a small, generated Linux/FFmpeg control, not an accuracy measurement on
 real recordings, a throughput comparison for long high-resolution files, or an
 automatic full-file review. The benchmark generates and removes its own media.
 
+### Build and resume a navigation shortlist
+
+When you know the review interval but not the useful timestamps,
+`index` runs existing bounded timeline inspections in overlapping
+windows. Give it all interval, sampling and budget settings explicitly.
+The first invocation below checks one window of a three-window plan:
+
+```sh
+agent-extensions perception index recording.mkv \
+  --start 0 --end 176 --window 60 --overlap 1 --hz 4 \
+  --max-windows 3 --batch 1 --output scan-first
+```
+
+The result gives a chronological shortlist and each candidate's originating
+window numbers. Exact matches in decoded time, type and region are grouped;
+nearly matching or overlapping candidates are not assumed identical. The
+coverage list separates sampled, failed and pending windows. It exposes
+the first and last observed sample, widest internal gap and the count of
+candidates omitted by the watch budget. A sampled window does not mean all
+events in it were observed. Short flashes and subtle UI details can still
+be missed. Select a candidate or gap and re-run a short `watch --timeline`
+(rechecking the region if useful), `--review-pack`, or targeted
+`listen` on the original recording. No model decides which candidate is a bug.
+
+Use the name and SHA-256 of the latest **reviewed** checkpoint from the first
+result when resuming. Repeat the same plan, with a new output directory and
+any batch size within its cap:
+
+```sh
+agent-extensions perception index recording.mkv \
+  --start 0 --end 176 --window 60 --overlap 1 --hz 4 \
+  --max-windows 3 --batch 3 --output scan-rest \
+  --resume scan-first/checkpoint-01.json --resume-sha256 "$REVIEWED_CHECKPOINT_SHA256"
+```
+
+The command writes only bounded, exclusive JSON checkpoints to each new
+private directory, one after each attempted window. It does not write video
+frames or audio clips. Selected source bytes, suffix, plan and local algorithm
+and decoder executable contents must match; the pins do not cover every
+installed decoder dependency. Use trusted local media, a stable file and
+a trusted output parent. A digest establishes which bytes you reviewed,
+not the truth of a checkpoint from elsewhere. Checked directory descriptor
+support is required (qualified on Linux).
+
+After interruption, keep and review the latest complete checkpoint. A partial
+file or an unreviewed replacement is not a resume receipt. Normal resume
+does not re-run completed windows or retry failed ones; inspect a failed
+window separately. It never edits prior output. A partial scan is
+`pending`, completed requests are `sampled_plan`, and any failed window
+means `partial_failures` (exit 1, checkpoint still returned).
+Interruption during a batch returns the last completed checkpoint with
+exit 130. This is not a power-loss guarantee. The plan caps at 64 windows,
+with up to eight attempted per invocation and the existing decode cap
+per window; there is no implicit full-file scan.
+
 ## Sampling and limits
 
 * `--start`: 0–86,400 seconds. `--seconds`: 0.05–60 seconds (default 20).
