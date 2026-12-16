@@ -221,11 +221,7 @@ def _write(path, payload):
         raise InputError("could not save local benchmark record") from None
 
 
-def run_benchmark(path, run, model, model_version, reasoning, repeats, seconds, *,
-                  allow_native, executable=None, git_exec=None, profile_sha256=None, plan_name="sql", turn=None):
-    """Private test seam: injected turn callback is always labeled fixture."""
-    require(allow_native is True, "native benchmark requires --allow-native")
-    require(_RUN.fullmatch(run), "use a lowercase, portable run name")
+def _normalize(model, model_version, reasoning, repeats, seconds, plan_name):
     require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,95}", model), "invalid model identifier")
     require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/+@-]{0,95}", model_version),
             "invalid model-version label")
@@ -240,6 +236,73 @@ def run_benchmark(path, run, model, model_version, reasoning, repeats, seconds, 
         repeats, seconds = 1 if repeats is None else repeats, 30 if seconds is None else seconds
     require(type(repeats) is int and 1 <= repeats <= 3, "repetitions must be 1–3")
     require(type(seconds) is int and 5 <= seconds <= 120, "turn seconds must be 5–120")
+    return plan, repeats, seconds
+
+
+def _new_report(root, run, model, model_version, reasoning, plan, repeats, seconds,
+                profile_sha256, kind, tools_sha256):
+    return {
+        "schema": "ae.eval.v1", "kind": kind, "run": run,
+        "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "suite_sha256": plan.identity, "repetitions": repeats,
+        "settings": {
+            "agent": "codex", "provider": "openai", "model": model, "model_version": model_version,
+            "reasoning": reasoning, "tools_sha256": tools_sha256,
+            "sampler_sha256": _digest("not-exposed-by-codex"),
+            "harness_sha256": _code_digest(sys.modules[__name__]),
+            "environment_sha256": _digest([platform.system(), platform.release(), platform.machine(),
+                                          platform.python_version(), sqlite3.sqlite_version,
+                                          profile_sha256 or ["unknown-profile", run, str(root.resolve())]]),
+            "limits_sha256": _digest([seconds, repeats, len(plan.tasks)]),
+            "grader_sha256": _code_digest(_sql_suite, plans),
+        },
+        "cases": [{
+            "id": c.name, "prompt_sha256": _digest(c.prompt),
+            "context_sha256": _digest(c.input_text if plan.name == "sql" else [c.input_name, c.input_text]),
+            "trials": [{"status": "unknown", "elapsed_ms": None} for _ in range(repeats)],
+        } for c in plan.tasks],
+    }
+
+
+def benchmark_preflight(path, baseline, run, model, model_version, reasoning, repeats, seconds, *,
+                        profile_sha256=None, plan_name="sql"):
+    """Check a proposed run on this host without starting any subprocess."""
+    require(sys.platform.startswith("linux"), "historical benchmark preflight is Linux-only")
+    require(_RUN.fullmatch(run), "use a lowercase, portable run name")
+    plan, repeats, seconds = _normalize(model, model_version, reasoning, repeats, seconds, plan_name)
+    require(profile_sha256 is None or matches(SHA256, profile_sha256), "invalid profile digest")
+    root = _root(path)
+    previous = _read_run(root, baseline)
+    proposed = _new_report(root, run, model, model_version, reasoning, plan, repeats, seconds,
+                           profile_sha256, "measurement", "0" * 64)
+    reasons = [key for key in matching_differences(previous, proposed) if key != "tools_sha256"]
+    if profile_sha256 is None:
+        reasons = [key for key in reasons if key != "environment_sha256"]
+        reasons.append("missing_profile_sha256")
+    if not _known_inputs_pinned(previous):
+        reasons.append("baseline_unpinned_plan_inputs")
+    if any(t["status"] in {"unknown", "limited"} for c in previous["cases"] for t in c["trials"]):
+        reasons.append("baseline_incomplete_trials")
+    try:
+        (root / run).lstat()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        reasons.append("cannot_inspect_run_destination")
+    else:
+        reasons.append("run_destination_exists")
+    return {"baseline": baseline, "status": "blocked" if reasons else "no_checked_mismatch",
+            "blocked_by": reasons,
+            "not_checked": ["tools_sha256", "effective_native_profile", "provider_model_revision",
+                            "future_launch_environment_and_trial_coverage"]}
+
+
+def run_benchmark(path, run, model, model_version, reasoning, repeats, seconds, *,
+                  allow_native, executable=None, git_exec=None, profile_sha256=None, plan_name="sql", turn=None):
+    """Private test seam: injected turn callback is always labeled fixture."""
+    require(allow_native is True, "native benchmark requires --allow-native")
+    require(_RUN.fullmatch(run), "use a lowercase, portable run name")
+    plan, repeats, seconds = _normalize(model, model_version, reasoning, repeats, seconds, plan_name)
     require(sys.platform.startswith("linux"), "native benchmark execution is currently Linux-only")
     require(profile_sha256 is None or matches(SHA256, profile_sha256), "invalid profile digest")
     git = _trusted_git(git_exec)
@@ -278,27 +341,9 @@ def run_benchmark(path, run, model, model_version, reasoning, repeats, seconds, 
     except OSError:
         raise InputError("run directory already exists or is inaccessible; choose a new name") from None
     suite_hash = plan.identity
-    report = {
-        "schema": "ae.eval.v1", "kind": "fixture" if fixture else "measurement", "run": run,
-        "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "suite_sha256": suite_hash, "repetitions": repeats,
-        "settings": {
-            "agent": "codex", "provider": "openai", "model": model, "model_version": model_version,
-            "reasoning": reasoning, "tools_sha256": _digest([version, native_hash, binary_hash, git_hash]),
-            "sampler_sha256": _digest("not-exposed-by-codex"),
-            "harness_sha256": _code_digest(sys.modules[__name__]),
-            "environment_sha256": _digest([platform.system(), platform.release(), platform.machine(),
-                                          platform.python_version(), sqlite3.sqlite_version,
-                                          profile_sha256 or ["unknown-profile", run, str(root.resolve())]]),
-            "limits_sha256": _digest([seconds, repeats, len(plan.tasks)]),
-            "grader_sha256": _code_digest(_sql_suite, plans),
-        },
-        "cases": [{
-            "id": c.name, "prompt_sha256": _digest(c.prompt),
-            "context_sha256": _digest(c.input_text if plan.name == "sql" else [c.input_name, c.input_text]),
-            "trials": [{"status": "unknown", "elapsed_ms": None} for _ in range(repeats)],
-        } for c in plan.tasks],
-    }
+    report = _new_report(root, run, model, model_version, reasoning, plan, repeats, seconds,
+                         profile_sha256, "fixture" if fixture else "measurement",
+                         _digest([version, native_hash, binary_hash, git_hash]))
     validate_report(report)
     metrics = []
     try:
