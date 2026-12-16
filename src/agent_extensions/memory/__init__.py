@@ -23,6 +23,11 @@ def _handle(args) -> dict:
     memory = Memory(args.state_dir, args.project)
     if action == "remember":
         return memory.remember(_stdin() if args.stdin else args.text, args.kind, args.tag)
+    if action == "revise-decision":
+        return memory.revise_decision(args.id, _stdin() if args.stdin else args.text)
+    if action == "decision-history":
+        return memory.decision_history(args.id, limit=args.limit, max_chars=args.max_chars,
+                                       offset=args.offset)
     if action == "recall":
         return memory.recall(
             args.query, limit=args.limit, max_chars=args.max_chars, offset=args.offset,
@@ -30,6 +35,8 @@ def _handle(args) -> dict:
             include_imported=args.include_imported, handoff=args.handoff, excerpt=args.excerpt,
         )
     if action == "forget":
+        if args.decision_history is not None:
+            return memory.forget_decision_history(args.decision_history)
         if args.handoff is not None:
             return memory.forget_handoff(args.handoff)
         return memory.forget(args.id)
@@ -63,6 +70,18 @@ def register(subparsers):
     remember.add_argument("--tag", action="append", default=[], help="Repeat for up to 8 labels")
     remember.add_argument("--kind", choices=KINDS, default="note")
 
+    revise = command(subparsers, "revise-decision", "Replace the current decision without losing local history")
+    revise.add_argument("id", metavar="CURRENT_ID")
+    edit = revise.add_mutually_exclusive_group(required=True)
+    edit.add_argument("text", nargs="?")
+    edit.add_argument("--stdin", action="store_true", help="Read the new decision text from standard input")
+
+    history = command(subparsers, "decision-history", "Review current and archived versions of one local decision")
+    history.add_argument("id", metavar="RECORD_ID")
+    history.add_argument("--limit", type=int, default=8)
+    history.add_argument("--offset", type=int, default=0)
+    history.add_argument("--max-chars", type=int, default=3000, help="Budget for note bodies")
+
     recall = command(subparsers, "recall", "Find local notes with a text budget")
     recall.add_argument("query", nargs="?", default="", help="All terms must match text or tags")
     recall.add_argument("--kind", choices=ALL_KINDS)
@@ -82,6 +101,8 @@ def register(subparsers):
     target = forget.add_mutually_exclusive_group(required=True)
     target.add_argument("id", nargs="?")
     target.add_argument("--handoff", metavar="SHA256", help="All imports of this exact snapshot")
+    target.add_argument("--decision-history", metavar="RECORD_ID",
+                        help="Delete all versions anchored by this local decision")
 
     handoff = subparsers.add_parser("handoff", help="Transfer a selected task snapshot (local JSON)")
     actions = handoff.add_subparsers(required=True)

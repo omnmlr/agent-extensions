@@ -27,6 +27,22 @@ CREATE TABLE notes(
 )
 """
 
+# Add these only on an explicit successful local decision revision. Version 1
+# notes remain readable and writable without rewriting their schema or bytes.
+_REVISION_SCHEMA = """
+CREATE TABLE decision_revisions(
+    note_id TEXT PRIMARY KEY NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    lineage TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision >= 1),
+    is_current INTEGER NOT NULL CHECK(is_current IN (0,1)),
+    entry_fingerprint TEXT NOT NULL, UNIQUE(lineage, revision)
+)
+"""
+_CURRENT_INDEX = "CREATE UNIQUE INDEX decision_current ON decision_revisions(lineage) WHERE is_current=1"
+_ACTIVE = (
+    "NOT EXISTS (SELECT 1 FROM decision_revisions AS rev "
+    "WHERE rev.note_id=notes.id AND rev.is_current=0)"
+)
+
 
 def _check_private(path: Path, *, directory: bool = False):
     info = path.lstat()
@@ -56,20 +72,63 @@ def _identify(db, *, write: bool) -> bool:
         db.execute(f"PRAGMA application_id = {_APP_ID}")
         return True
 
-    if version != 1 or app_id not in (0, _APP_ID):
+    if not (version == 1 and app_id in (0, _APP_ID) or version == 2 and app_id == _APP_ID):
         raise ValueError("Unsupported memory database identity or version; preserve the original.")
     # Known older development stores had no application ID. Only the exact
     # shipped schema qualifies; ignore SQLite's automatic indexes (NULL sql).
-    definitions = [tuple(row) for row in db.execute(
+    definitions = {tuple(row) for row in db.execute(
         "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL"
-    )]
-    if definitions != [("table", "notes", _SCHEMA.strip())]:
+    )}
+    expected = {("table", "notes", _SCHEMA.strip())}
+    if version == 2:
+        expected.update({
+            ("table", "decision_revisions", _REVISION_SCHEMA.strip()),
+            ("index", "decision_current", _CURRENT_INDEX.strip()),
+        })
+    if definitions != expected:
         raise ValueError("Unknown memory database format; preserve the original.")
     if write and not app_id:
         # Version and data layout are unchanged. Record identity only as part
         # of the caller's normal transaction; read-only access stays read-only.
         db.execute(f"PRAGMA application_id = {_APP_ID}")
     return True
+
+
+def _has_revisions(db) -> bool:
+    return db is not None and db.execute("PRAGMA user_version").fetchone()[0] == 2
+
+
+def _fingerprint(identity) -> str:
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+
+def _matching_decision(db, project, fingerprint, *, active_only=False):
+    # Check both ordinary v1-style and revision-specific fingerprints. Return
+    # an active duplicate first; archived content never becomes current as a
+    # side effect of remember. Explicit revise may return to an older decision.
+    return db.execute(
+        "SELECT notes.id, COALESCE(r.is_current,1) AS live "
+        "FROM notes LEFT JOIN decision_revisions AS r ON r.note_id=notes.id "
+        "WHERE notes.project=? AND notes.source='local' AND notes.kind='decision' "
+        "AND COALESCE(r.entry_fingerprint,notes.fingerprint)=? "
+        + ("AND COALESCE(r.is_current,1)=1 " if active_only else "")
+        + "ORDER BY live DESC, notes.rowid DESC LIMIT 1", (project, fingerprint),
+    ).fetchone()
+
+
+def _decision_lineage(db, project, record_id):
+    if db is None:
+        return None
+    columns = "NULL AS lineage, 1 AS revision, 1 AS is_current"
+    join = ""
+    if _has_revisions(db):
+        columns = "r.lineage, COALESCE(r.revision,1) AS revision, COALESCE(r.is_current,1) AS is_current"
+        join = "LEFT JOIN decision_revisions AS r ON r.note_id=notes.id"
+    return db.execute(
+        f"SELECT notes.*, {columns} FROM notes {join} "
+        "WHERE notes.project=? AND notes.id=? AND notes.source='local' AND notes.kind='decision'",
+        (project, record_id),
+    ).fetchone()
 
 
 def _rank(query: str):
@@ -138,6 +197,58 @@ def _excerpt(text: str, phrase: str, budget: int) -> tuple[str, dict]:
     return result("query_matched", start, start + budget)
 
 
+def _retrieval_bounds(limit, max_chars, offset):
+    if type(limit) is not int or not 1 <= limit <= 50:
+        raise ValueError("Use a limit of 1 to 50 records.")
+    if type(max_chars) is not int or not 1 <= max_chars <= 16384:
+        raise ValueError("Use a text budget of 1 to 16384 characters.")
+    if type(offset) is not int or not 0 <= offset <= 2**31 - 1:
+        raise ValueError("Invalid recall offset.")
+
+
+def _render_records(rows, limit, max_chars, offset, *, excerpt=False, excerpt_phrase="", history=False):
+    records, available = [], max_chars
+    for row in rows[:limit]:
+        if not available:
+            break
+        # Older stores may contain notes from before the marker was reserved.
+        # Keep the safe ID so the user can remove the record without echoing it.
+        withheld = _withhold(row["text"], row["tags"])
+        text = "" if withheld else row["text"]
+        # Never split a later record; offer the next page instead.
+        if records and len(text) > available:
+            break
+        allocated = min(len(text), available)
+        truncated = len(text) > allocated
+        preview, location = (text[:allocated], None)
+        if excerpt and truncated:
+            preview, location = _excerpt(text, excerpt_phrase, allocated)
+        record = {
+            "id": row["id"], "kind": row["kind"], "text": preview,
+            "tags": [] if withheld else json.loads(row["tags"]), "created": row["created"],
+            "truncated": truncated, "origin": "local",
+        }
+        if history:
+            record.update(revision=row["revision"], current=bool(row["is_current"]))
+        if location is not None:
+            record["excerpt"] = location
+        if withheld:
+            record["withheld"] = True
+        if row["source"] != "local":
+            record.update(origin="imported", handoff=row["source"],
+                          position=row["position"], field=row["field"])
+        records.append(record)
+        # Reserve the same prefix budget even if an opt-in preview is
+        # ineligible. It must not pull extra records into this page.
+        available -= allocated
+    result = {"records": records, "shown_chars": sum(len(row["text"]) for row in records),
+              "next_offset": offset + len(records) if len(records) < len(rows) else None,
+              "warning": _handoff.WARNING}
+    if any("excerpt" in row for row in records):
+        result["excerpt_warning"] = _EXCERPT_WARNING
+    return result
+
+
 class Memory:
     """Use only with a trusted local state directory under the caller's control."""
 
@@ -177,9 +288,9 @@ class Memory:
             return False
 
     @contextmanager
-    def _db(self, *, write: bool = False):
+    def _db(self, *, write: bool = False, create: bool | None = None):
         try:
-            if not self._prepare(write):
+            if not self._prepare(write if create is None else create):
                 yield None
                 return
             # Keep explicit BEGIN semantics even when Python changes its default.
@@ -191,34 +302,95 @@ class Memory:
                 db.row_factory = sqlite3.Row
                 db.execute("PRAGMA trusted_schema = OFF")
                 db.execute("PRAGMA secure_delete = ON")
+                db.execute("PRAGMA foreign_keys = ON")
                 db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
                 yield db if _identify(db, write=write) else None
         except (OSError, sqlite3.Error):
             raise ValueError("Could not access memory. Check local permissions, format or locks.") from None
 
-    def _save(self, db, entry: dict, source: str, *, position=None, field=None) -> tuple[str, bool]:
-        # A task can intentionally repeat a step. Deduplicate imports by file and slot.
-        identity = entry if position is None else [position, field, entry]
-        fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-        key = self.project, source, fingerprint
-        row = db.execute(
-            "SELECT id FROM notes WHERE project=? AND source=? AND fingerprint=?", key
-        ).fetchone()
-        if row:
-            return row["id"], False
+    def _insert(self, db, entry, source, fingerprint, *, position=None, field=None):
         record_id = secrets.token_hex(8)
         db.execute(
             "INSERT INTO notes VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (record_id, *key, entry["kind"], entry["text"], json.dumps(entry["tags"]),
-             datetime.now(timezone.utc).isoformat(timespec="seconds"), position, field),
+            (record_id, self.project, source, fingerprint, entry["kind"], entry["text"],
+             json.dumps(entry["tags"]), datetime.now(timezone.utc).isoformat(timespec="seconds"),
+             position, field),
         )
-        return record_id, True
+        return record_id
+
+    def _save(self, db, entry: dict, source: str, *, position=None, field=None) -> tuple[str, bool]:
+        # A task can intentionally repeat a step. Deduplicate imports by file and slot.
+        identity = entry if position is None else [position, field, entry]
+        fingerprint = _fingerprint(identity)
+        row = db.execute(
+            "SELECT id FROM notes WHERE project=? AND source=? AND fingerprint=?",
+            (self.project, source, fingerprint),
+        ).fetchone()
+        if row:
+            return row["id"], False
+        return self._insert(db, entry, source, fingerprint, position=position, field=field), True
 
     def remember(self, text: str, kind: str = "note", tags=()) -> dict:
         entry = note(text, kind, tags)
         with self._db(write=True) as db:
+            if kind == "decision" and _has_revisions(db):
+                row = _matching_decision(db, self.project, _fingerprint(entry))
+                if row is not None:
+                    if not row["live"]:
+                        raise ValueError("This exact decision is archived. Revise the current decision explicitly.")
+                    return {"id": row["id"], "created": False}
             record_id, created = self._save(db, entry, "local")
         return {"id": record_id, "created": created}
+
+    def revise_decision(self, record_id: str, text: str) -> dict:
+        """Preserve a superseded version, but never use it in ordinary context."""
+        record_id = checked_id(record_id)
+        new_text = clean(text)
+        with self._db(write=True, create=False) as db:
+            row = _decision_lineage(db, self.project, record_id)
+            if row is None or not row["is_current"] or _withhold(row["text"], row["tags"]):
+                raise ValueError("Choose the current local decision ID in this project.")
+            entry = note(new_text, "decision", json.loads(row["tags"]))
+            if new_text == row["text"]:
+                raise ValueError("The revision has no change to the decision text.")
+            fingerprint = _fingerprint(entry)
+            if not _has_revisions(db):
+                db.execute(_REVISION_SCHEMA)
+                db.execute(_CURRENT_INDEX)
+                db.execute("PRAGMA user_version = 2")
+            if _matching_decision(db, self.project, fingerprint, active_only=True) is not None:
+                raise ValueError("An active decision already has this text and these tags; resolve it explicitly.")
+            lineage = row["lineage"] or secrets.token_hex(16)
+            if row["lineage"] is None:
+                db.execute("INSERT INTO decision_revisions VALUES(?,?,1,0,?)",
+                           (record_id, lineage, row["fingerprint"]))
+            else:
+                db.execute("UPDATE decision_revisions SET is_current=0 WHERE note_id=?", (record_id,))
+            revision = row["revision"] + 1
+            revised = self._insert(db, entry, "local", _fingerprint([lineage, revision, entry]))
+            db.execute("INSERT INTO decision_revisions VALUES(?,?,?,1,?)",
+                       (revised, lineage, revision, fingerprint))
+        return {"id": revised, "superseded_id": record_id, "revision": revision}
+
+    def decision_history(self, record_id: str, *, limit=8, offset=0, max_chars=3000) -> dict:
+        """Explicit local history, not a source of current context or exports."""
+        record_id = checked_id(record_id)
+        _retrieval_bounds(limit, max_chars, offset)
+        with self._db() as db:
+            anchor = _decision_lineage(db, self.project, record_id)
+            if anchor is None:
+                rows = []
+            elif anchor["lineage"] is None:
+                rows = [anchor] if not offset else []
+            else:
+                rows = db.execute(
+                    "SELECT notes.*, r.revision, r.is_current FROM notes "
+                    "JOIN decision_revisions AS r ON r.note_id=notes.id "
+                    "WHERE notes.project=? AND notes.kind='decision' AND notes.source='local' AND r.lineage=? "
+                    "ORDER BY r.revision DESC LIMIT ? OFFSET ?",
+                    (self.project, anchor["lineage"], limit + 1, offset),
+                ).fetchall()
+        return _render_records(rows, limit, max_chars, offset, history=True)
 
     def recall(self, query: str = "", *, limit: int = 8, max_chars: int = 3000,
                offset: int = 0, kind: str | None = None, tag: str | None = None,
@@ -226,12 +398,7 @@ class Memory:
                handoff: str | None = None, excerpt: bool = False) -> dict:
         if type(excerpt) is not bool or (excerpt and query == ""):
             raise ValueError("--excerpt requires a nonblank query.")
-        if type(limit) is not int or not 1 <= limit <= 50:
-            raise ValueError("Use a limit of 1 to 50 records.")
-        if type(max_chars) is not int or not 1 <= max_chars <= 16384:
-            raise ValueError("Use a text budget of 1 to 16384 characters.")
-        if type(offset) is not int or not 0 <= offset <= 2**31 - 1:
-            raise ValueError("Invalid recall offset.")
+        _retrieval_bounds(limit, max_chars, offset)
         if query != "":
             query = clean(query, 256)
         excerpt_phrase = query.casefold() if excerpt else ""
@@ -256,55 +423,22 @@ class Memory:
 
         # Imported task steps retain source order. Ordinary lists show newest first.
         order = "position ASC" if handoff else "rowid DESC"
-        sql = f"""
-            SELECT *, relevance(text, tags) AS score FROM notes
-             WHERE {' AND '.join(clauses)} AND relevance(text, tags) > 0
-             ORDER BY score DESC, (source = 'local') DESC, {order}
-             LIMIT ? OFFSET ?
-        """
         rows = []
         with self._db() as db:
             if db is not None:
+                if _has_revisions(db):
+                    clauses.append(_ACTIVE)
                 db.create_function("relevance", 2, _rank(query))
+                sql = f"""
+                    SELECT *, relevance(text, tags) AS score FROM notes
+                     WHERE {' AND '.join(clauses)} AND relevance(text, tags) > 0
+                     ORDER BY score DESC, (source = 'local') DESC, {order}
+                     LIMIT ? OFFSET ?
+                """
                 rows = db.execute(sql, (*params, limit + 1, offset)).fetchall()
-        records, available = [], max_chars
-        for row in rows[:limit]:
-            if not available:
-                break
-            # Older stores may contain notes from before the marker was reserved.
-            # Keep the safe ID so the user can remove the record without echoing it.
-            withheld = _withhold(row["text"], row["tags"])
-            text = "" if withheld else row["text"]
-            # Never split a later record; offer the next page instead.
-            if records and len(text) > available:
-                break
-            allocated = min(len(text), available)
-            truncated = len(text) > allocated
-            preview, location = (text[:allocated], None)
-            if excerpt and truncated:
-                preview, location = _excerpt(text, excerpt_phrase, allocated)
-            record = {
-                "id": row["id"], "kind": row["kind"], "text": preview,
-                "tags": [] if withheld else json.loads(row["tags"]), "created": row["created"],
-                "truncated": truncated, "origin": "local",
-            }
-            if location is not None:
-                record["excerpt"] = location
-            if withheld:
-                record["withheld"] = True
-            if row["source"] != "local":
-                record.update(origin="imported", handoff=row["source"],
-                              position=row["position"], field=row["field"])
-            records.append(record)
-            # Reserve the same prefix budget even if an opt-in preview is
-            # ineligible. It must not pull extra records into this page.
-            available -= allocated
-        result = {"records": records, "shown_chars": sum(len(row["text"]) for row in records),
-                  "next_offset": offset + len(records) if len(records) < len(rows) else None,
-                  "warning": _handoff.WARNING}
-        if any("excerpt" in row for row in records):
-            result["excerpt_warning"] = _EXCERPT_WARNING
-        return result
+        return _render_records(rows, limit, max_chars, offset, excerpt=excerpt,
+                               excerpt_phrase=excerpt_phrase)
+
 
     def forget(self, record_id: str) -> dict:
         record_id = checked_id(record_id)
@@ -313,6 +447,22 @@ class Memory:
                 "DELETE FROM notes WHERE id=? AND project=?", (record_id, self.project)
             ).rowcount
         return {"deleted": count == 1}
+
+    def forget_decision_history(self, record_id: str) -> dict:
+        record_id = checked_id(record_id)
+        count = 0
+        with self._db(write=True, create=False) as db:
+            row = _decision_lineage(db, self.project, record_id)
+            if row is not None and row["lineage"] is None:
+                count = db.execute("DELETE FROM notes WHERE id=? AND project=?",
+                                   (record_id, self.project)).rowcount
+            if row is not None and row["lineage"] is not None:
+                count = db.execute(
+                    "DELETE FROM notes WHERE project=? AND kind='decision' AND source='local' "
+                    "AND id IN (SELECT note_id FROM decision_revisions WHERE lineage=?)",
+                    (self.project, row["lineage"]),
+                ).rowcount
+        return {"deleted_count": count}
 
     def forget_handoff(self, digest: str) -> dict:
         digest = checked_id(digest, digest=True)
@@ -329,13 +479,13 @@ class Memory:
         records = []
         if ids:
             with self._db() as db:
+                sql = "SELECT kind, text, tags FROM notes WHERE project=? AND id=? AND source='local'"
+                if _has_revisions(db):
+                    sql += " AND " + _ACTIVE
                 for record_id in ids:
-                    row = db.execute(
-                        "SELECT kind, text, tags FROM notes WHERE project=? AND id=? AND source='local'",
-                        (self.project, record_id),
-                    ).fetchone() if db is not None else None
+                    row = db.execute(sql, (self.project, record_id)).fetchone() if db is not None else None
                     if not row:
-                        raise ValueError("Selected local record unavailable in this project.")
+                        raise ValueError("Selected current local record unavailable in this project.")
                     records.append(note(row["text"], row["kind"], json.loads(row["tags"])))
         data = _handoff.encode(objective=objective, records=records, **fields)
         return _handoff.write(path, data)

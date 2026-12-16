@@ -16,7 +16,8 @@ _ROUTES = {
         ("runtime", "background", "wait"),
     ),
     "memory": (
-        ("remember",), ("recall",), ("forget",), ("handoff", "export"),
+        ("remember",), ("recall",), ("forget",), ("revise-decision",), ("decision-history",),
+        ("handoff", "export"),
         ("handoff", "import"), ("handoff-brief", "prepare"),
     ),
     "collaboration": (
