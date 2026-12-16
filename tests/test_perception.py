@@ -17,6 +17,7 @@ import wave
 import zlib
 
 from agent_extensions import perception as p
+from agent_extensions import _perception_output as out
 
 
 class GuardTests(unittest.TestCase):
@@ -33,6 +34,9 @@ class GuardTests(unittest.TestCase):
                        {"mode": "listen", "sampling_gaps": True}, {"sampling_gaps": "yes"},
                        {"audio_stream": 0}, {"audio_streams": True},
                        {"mode": "listen", "timeline": True}, {"timeline": "yes"},
+                       {"timeline": True, "review_pack": True},
+                       {"review_pack": True, "output": "not-created"},
+                       {"review_pack": "yes"},
                        {"focus": "0,0,100,100"},
                        {"timeline": True, "focus": "0,0,100,100;invalid"},
                        {"timeline": True, "focus": [0, 0, 49, 800]},
@@ -43,6 +47,56 @@ class GuardTests(unittest.TestCase):
                        {"mode": "listen", "audio_stream": 16}):
                 with self.subTest(kw=kw), self.assertRaises(p.MediaError):
                     p.inspect_media("unknown.mp4", **kw)
+
+    def test_review_pack_requires_descriptor_support_before_decoding(self):
+        with tempfile.TemporaryDirectory() as root:
+            target = Path(root) / "not-created"
+            with patch.object(p, "pinned_outputs_supported", return_value=False), patch.object(
+                p.subprocess, "Popen", side_effect=AssertionError
+            ), self.assertRaisesRegex(p.MediaError, "checked directory descriptors"):
+                p.inspect_media("unknown.mp4", timeline=True, review_pack=True, output=target)
+            self.assertFalse(target.exists())
+
+    @unittest.skipUnless(out.pinned_outputs_supported(), "checked directory descriptors required")
+    def test_checked_output_rejects_identity_change_without_redirecting_evidence(self):
+        for last_write in ("frame-001.png", "focus-before.png", "review.json"):
+            with self.subTest(last_write=last_write), tempfile.TemporaryDirectory() as root:
+                target = Path(root).resolve() / "evidence"
+                retained = target.with_name("retained")
+                with self.assertRaisesRegex(OSError, "output identity changed"):
+                    with out.output_directory(target, target, require_pinned=True) as writer:
+                        original = writer._target
+                        def replace_after_check():
+                            original()
+                            target.rename(retained)
+                            target.mkdir(mode=0o700)
+                            target.joinpath("unrelated").write_bytes(b"unchanged")
+                        with patch.object(writer, "_target") as checked:
+                            def once():
+                                checked.side_effect = original
+                                replace_after_check()
+                            checked.side_effect = once
+                            writer.write(last_write, b"synthetic")
+                self.assertEqual([f.name for f in target.iterdir()], ["unrelated"])
+                self.assertEqual(target.joinpath("unrelated").read_bytes(), b"unchanged")
+                if last_write == "review.json":
+                    self.assertFalse(retained.joinpath(last_write).exists())
+                else:
+                    self.assertEqual(retained.joinpath(last_write).read_bytes(), b"synthetic")
+
+    @unittest.skipUnless(out.pinned_outputs_supported(), "checked directory descriptors required")
+    def test_checked_output_refuses_a_different_prevalidated_parent(self):
+        with tempfile.TemporaryDirectory() as root:
+            parent = Path(root).resolve() / "parent"
+            parent.mkdir()
+            expected = parent.lstat()
+            parent.rename(parent.with_name("original-parent"))
+            parent.mkdir()
+            target = parent / "not-created"
+            with self.assertRaisesRegex(OSError, "output identity changed"):
+                with out.output_directory(target, target, require_pinned=True, expected_parent=expected):
+                    self.fail("replacement parent accepted")
+            self.assertFalse(target.exists())
 
     def test_typed_error_is_static_and_regular_value_error_is_not_exposed(self):
         parser = argparse.ArgumentParser()
@@ -325,6 +379,58 @@ class RealMediaTests(unittest.TestCase):
             self.assertEqual((cw, ch), (x1 - x0, y1 - y0))
             offset = (100 - y0) * (cw * 4 + 1) + 1 + (200 - x0) * 4
             self.assertEqual(zlib.decompress(cropped[41:-16])[offset], sample)
+
+        self.assertNotIn("review_pack", result)
+        self.assertFalse((target / "overview.png").exists())
+        if not out.pinned_outputs_supported():
+            return
+        pack = self.base / "button-pack"
+        packed = watch("--timeline", "--output", str(pack), "--review-pack")
+        index_file = (pack / "review.json").read_bytes()
+        self.assertEqual(packed["review_pack"],
+                         {"file": "review.json", "sha256": hashlib.sha256(index_file).hexdigest()})
+        bundle = json.loads(index_file)
+        self.assertEqual(bundle["schema"], "agent-extensions.perception/review-pack/v1")
+        self.assertEqual(bundle["window"]["origin"], "media-start")
+        self.assertEqual(bundle["analysis_grid"], [64, 36])
+        self.assertEqual(bundle["audio"], {"status": "measured", "origin": "media-start",
+                                          "stream_index": 1, "sample_rate_hz": 16000,
+                                          "timing_jumps": 0})
+        recalled = bundle["observations"][0]
+        self.assertEqual((recalled["last_before_s"], recalled["first_observed_s"]), (2, 2.25))
+        self.assertEqual(recalled["overlapping_audio_blocks"], [block])
+        self.assertEqual(recalled["approximate_region_grid"], [x, y, right, bottom])
+        tiles = {tile["id"]: tile for tile in bundle["tiles"]}
+        self.assertEqual(list(tiles), ["F01", "F02", "F03", "F04", "CB", "CA"])
+        self.assertEqual(tiles[recalled["before_tile"]]["time_s"], 2.0)
+        self.assertEqual(tiles[recalled["after_tile"]]["time_s"], 2.25)
+        self.assertEqual(tiles[recalled["focus_tiles"]["before"]]["preview_id"], "F02")
+        self.assertEqual(tiles[recalled["focus_tiles"]["after"]]["preview_id"], "F03")
+        blob = (pack / bundle["overview"]["file"]).read_bytes()
+        self.assertEqual(bundle["overview"]["sha256"], hashlib.sha256(blob).hexdigest())
+        sheet_w, sheet_h = struct.unpack(">II", blob[16:24])
+        self.assertEqual((sheet_w, sheet_h), (960, 448))
+        page = zlib.decompress(blob[41:-16])
+        for side, color in (("before", 0), ("after", 1)):
+            tile = tiles[recalled["focus_tiles"][side]]
+            asset = tile["artifact"]
+            self.assertEqual(asset["sha256"], hashlib.sha256((pack / asset["file"]).read_bytes()).hexdigest())
+            self.assertEqual((pack / asset["file"]).read_bytes(), (target / asset["file"]).read_bytes())
+            xx, yy, _, _ = tile["image_bounds"]
+            x0, y0, _, _ = tile["preview_bounds"]
+            offset = (yy + 100 - y0) * (sheet_w * 4 + 1) + 1 + (xx + 200 - x0) * 4
+            self.assertEqual(page[offset] > 200, bool(color))
+        self.assertNotIn(str(clip), json.dumps(bundle))
+        self.assertEqual(bundle["sampling"]["probe_count"], visual["probe_count"])
+        for call_pack in (False, True):
+            with patch.object(p, "_run", wraps=p._run) as decoder:
+                p.inspect_media(clip, seconds=6, frames=4, timeline=True, review_pack=call_pack,
+                                output=self.base / f"decode-count-{call_pack}")
+            args = [(call.args[0], call.args[1]) for call in decoder.call_args_list]
+            if call_pack:
+                self.assertEqual(args, previous)
+            else:
+                previous = args
 
     def test_focus_revisits_subtile_change_and_preserves_full_frame_context(self):
         clip = self.base / "small-indicator.mkv"

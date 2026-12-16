@@ -142,6 +142,40 @@ miss the corrected text-only transition in this control; focused probes track
 it within (2.00, 2.25]. Both synthetic runs contain the same audio cue, so an
 overlapping nonzero block cannot distinguish success from failure.
 
+## Hand off two overview files instead of a folder of frames
+
+```sh
+agent-extensions perception watch recording.mkv --seconds 12 --frames 6 \
+  --timeline --output next-review --review-pack
+```
+
+Start with **overview.png** and **review.json**. The contact sheet shows
+numbered, timestamped full previews in order and, when available, the focus
+pair below them. The compact index maps those labels to the exact decoded
+frame times, their hashed original files, and the before/after candidate
+brackets. It records crop bounds, probe coverage, omitted candidates and
+overlapping measured audio blocks on the same media clock. A reviewer can
+ask for just one original frame or crop when text is too small in the sheet.
+
+The optional pack reuses the already decoded preview buffers; it does not
+spend the frame budget on a second sampling pass. The sheet can be
+downsampled, the grid region is approximate, and gaps remain unobserved.
+An overlapping audio block does not identify the sound, prove it occurred
+inside the bracket or establish audiovisual synchronization. No audio
+excerpt, transcript, model interpretation or provider request is included.
+
+Keep all generated files local and private unless sharing has been
+authorized. Verify the index SHA-256 against the successful command's
+`review_pack` receipt and the overview against the digest in the index.
+The pack requires checked directory-descriptor support (verified on Linux);
+if unavailable, the command stops before decoding. Use a trusted parent
+folder. Preview, crop and pack writes use exclusive files relative to the
+held output directory. If its visible path stops naming the held directory
+or a written artifact changes during export, the command fails without a
+success receipt. A failed command can leave partial files; do not treat
+them as a complete review. Full previews and crops stay available separately without forcing
+the reviewing agent to consume them all.
+
 ## Locate separate screenshot changes
 
 Use two already-rendered screenshots at the same resolution and scale. This does

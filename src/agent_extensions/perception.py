@@ -18,9 +18,12 @@ import time
 import wave
 import zlib
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
+from ._perception_output import output_directory, pinned_outputs_supported
+from ._perception_pack import make_manifest, make_sheet
 from ._paths import has_network_path_prefix, windows_path_ok
 from ._regions import TILE_SIZES, RegionMap
 
@@ -692,7 +695,7 @@ def _write_file(destination, name, content):
     return {"file": name, "sha256": hashlib.sha256(content).hexdigest()}
 
 
-def _focus_pair(timeline, by_index, destination):
+def _focus_pair(timeline, by_index, writer, *, collect=False):
     requested_focus = timeline.get("probe_focus_per_mille")
     possible = [
         event for event in timeline["candidates"]
@@ -701,7 +704,7 @@ def _focus_pair(timeline, by_index, destination):
         and event["before_probe_index"] in by_index and event["after_probe_index"] in by_index
     ]
     if not possible:
-        return
+        return {}
     focus = max(possible, key=lambda event: event["local_peak_score"] or event["global_score"])
     left, top, right, bottom = focus["approximate_region_grid"] or (0, 0, _GRID_WIDTH, _GRID_HEIGHT)
     left, right = max(0, left - _TILE_WIDTH), min(_GRID_WIDTH, right + _TILE_WIDTH)
@@ -710,7 +713,7 @@ def _focus_pair(timeline, by_index, destination):
 
     def edge(size, start, stop, tick, dimension):
         return size * (start * dimension + (stop - start) * tick) / (1000 * dimension)
-    pair = {}
+    pair, samples = {}, {}
     for side in ("before", "after"):
         stamp, w, h, rgba = by_index[focus[f"{side}_probe_index"]]
         x0 = math.floor(edge(w, u0, u1, left, _GRID_WIDTH))
@@ -721,13 +724,19 @@ def _focus_pair(timeline, by_index, destination):
                           for row in range(y0, y1))
         png = _png(x1 - x0, y1 - y0, pixels)
         pair[side] = {
-            **_write_file(destination, f"focus-{side}.png", png),
+            **writer.write(f"focus-{side}.png", png),
             "time_s": stamp, "preview_bounds": [x0, y0, x1, y1],
         }
+        if collect:
+            samples[side] = (pair[side] | {"probe_index": focus[f"{side}_probe_index"]},
+                             (stamp, x1 - x0, y1 - y0, pixels))
     focus["focus_pair"] = pair
+    return samples
 
 
-def _export(source, start, seconds, hz, frames, destination, deadline, *, timeline=None):
+@contextmanager
+def _export(source, start, seconds, hz, frames, destination, requested, parent_identity, deadline, *, timeline=None,
+            review_pack=False):
     indices = "+".join(f"eq(n\\,{f['probe_index']})" for f in frames)
     pictures = _pictures(
         source, start, seconds, f"{_grid(seconds, hz)},select={indices}",
@@ -736,14 +745,35 @@ def _export(source, start, seconds, hz, frames, destination, deadline, *, timeli
     if [p[0] for p in pictures] != [f["time_s"] for f in frames]:
         raise MediaError("preview pass timestamps differ from analysis; refusing output")
     source.unchanged()
-    destination.mkdir(mode=0o700, exist_ok=False)
-    for i, (frame, (_, w, h, rgba)) in enumerate(zip(frames, pictures), 1):
-        name = f"frame-{i:03d}.png"
-        png = _png(w, h, rgba)
-        frame.update(width=w, height=h, **_write_file(destination, name, png))
-    if timeline is not None:
-        _focus_pair(timeline, {f["probe_index"]: image for f, image in zip(frames, pictures)},
-                    destination)
+    with output_directory(destination, requested, require_pinned=review_pack,
+                          expected_parent=parent_identity) as writer:
+        for i, (frame, (_, w, h, rgba)) in enumerate(zip(frames, pictures), 1):
+            name = f"frame-{i:03d}.png"
+            png = _png(w, h, rgba)
+            frame.update(width=w, height=h, **writer.write(name, png))
+        focus_pictures = {}
+        if timeline is not None:
+            focus_pictures = _focus_pair(
+                timeline, {f["probe_index"]: image for f, image in zip(frames, pictures)},
+                writer, collect=review_pack,
+            )
+        yield pictures, focus_pictures, writer
+
+
+def _export_pack(source, result, pictures, focus_pictures, writer, deadline):
+    def check():
+        if time.monotonic() >= deadline:
+            raise MediaError("media inspection timed out; try a shorter interval")
+
+    sheet, tiles, frame_ids, focus_ids = make_sheet(result["visual"], pictures, focus_pictures, check)
+    width, height, pixels = sheet
+    overview = {"width": width, "height": height,
+                **writer.write("overview.png", _png(width, height, pixels))}
+    manifest = make_manifest(result, overview, tiles, frame_ids, focus_ids)
+    payload = (json.dumps(manifest, indent=2, allow_nan=False) + "\n").encode()
+    check()
+    source.unchanged()
+    return writer.write("review.json", payload)
 
 
 def _compare_pixels(sources, start, seconds, deadline, *, regions, include_mask):
@@ -815,7 +845,7 @@ def _validate_audio_stream_index(index):
 def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
                   hz=4, frames=6, output=None, regions=None, mask_output=None,
                   sampling_gaps=False, audio_stream=None, audio_streams=False, timeline=False,
-                  focus=None) -> dict:
+                  focus=None, review_pack=False) -> dict:
     """Return timestamped JSON-compatible evidence. No processing runs on import."""
     if mode not in ("inspect", "watch", "listen", "compare"):
         raise MediaError("unknown perception mode")
@@ -833,6 +863,11 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
         if not timeline or mode != "watch":
             raise MediaError("--region requires watch --timeline")
         focus = _focus_box(focus)
+    if type(review_pack) is not bool or (review_pack and
+            (mode != "watch" or not timeline or output is None)):
+        raise MediaError("--review-pack requires watch --timeline --output")
+    if review_pack and not pinned_outputs_supported():
+        raise MediaError("--review-pack requires checked directory descriptors on this platform")
     if type(audio_streams) is not bool or (audio_streams and mode != "inspect"):
         raise MediaError("only inspect supports --audio-streams")
     if audio_stream is not None:
@@ -854,6 +889,8 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
         if destination is not None and (destination.exists() or not destination.parent.is_dir()):
             option = "--mask-output" if mode == "compare" else "--output"
             raise MediaError(f"{option} must name a new directory below an existing folder")
+        requested_output = Path(os.fsdecode(output)).absolute() if mode == "watch" and output is not None else None
+        parent_identity = destination.parent.lstat() if requested_output is not None else None
         source = _probe(path, deadline, audio_stream=audio_stream, audio_streams=audio_streams)
         result = {
             "schema": _SCHEMA, "mode": mode, "media": source.info,
@@ -875,7 +912,7 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
             if "video" not in source.info:
                 raise MediaError("no visual stream; use listen for audio")
             result["visual"] = _visual(
-                source, start, seconds, hz, frames, deadline, sampling_gaps=sampling_gaps, timeline=timeline,
+                source, start, seconds, hz, frames, deadline, sampling_gaps=sampling_gaps or review_pack, timeline=timeline,
                 focus=focus,
             )
         if mode == "listen" or (mode == "watch" and "audio" in source.info):
@@ -888,14 +925,21 @@ def inspect_media(path, *, mode="watch", other=None, start=0.0, seconds=20.0,
                 if mode == "listen":
                     raise MediaError("no audio samples in the requested interval")
                 result["signal"]["warning"] = "no audio samples in the requested interval"
+        evidence_files = nullcontext((None, None, None))
         if mode == "watch" and destination is not None:
-            _export(
-                source, start, seconds, hz, result["visual"]["frames"], destination, deadline,
-                timeline=result["visual"].get("timeline"),
+            evidence_files = _export(
+                source, start, seconds, hz, result["visual"]["frames"], destination,
+                requested_output, parent_identity, deadline, timeline=result["visual"].get("timeline"),
+                review_pack=review_pack,
             )
-        if timeline:
-            _connect_timeline(result["visual"]["timeline"], result["visual"], result.get("signal"))
-        source.unchanged()
+        with evidence_files as (pictures, focus_pictures, writer):
+            if timeline:
+                _connect_timeline(result["visual"]["timeline"], result["visual"], result.get("signal"))
+            if review_pack:
+                result["review_pack"] = _export_pack(
+                    source, result, pictures, focus_pictures, writer, deadline,
+                )
+            source.unchanged()
         return result
     except (OSError, RuntimeError) as exc:
         raise MediaError("media file inaccessible or output not writable; check paths and permissions") from exc
@@ -911,6 +955,7 @@ def _handle(args):
             mask_output=getattr(args, "mask_output", None),
             sampling_gaps=getattr(args, "sampling_gaps", False),
             timeline=getattr(args, "timeline", False), focus=getattr(args, "focus", None),
+            review_pack=getattr(args, "review_pack", False),
             audio_stream=getattr(args, "audio_stream", None),
             audio_streams=getattr(args, "audio_streams", False),
         )
@@ -951,6 +996,8 @@ def _commands(parser):
                            help="Prioritize localized UI changes and pair frames with audio blocks.")
             p.add_argument("--region", dest="focus", metavar="LEFT,TOP,RIGHT,BOTTOM",
                            help="Reinspect a display region, in 0..1000 per axis; requires --timeline.")
+            p.add_argument("--review-pack", action="store_true",
+                           help="Export a contact sheet and compact evidence index; requires --timeline --output.")
             p.add_argument("--sampling-gaps", action="store_true",
                            help="Report gaps between actual sample times, not event coverage.")
             p.add_argument("--output", help="New directory for timestamp-matched PNGs.")
