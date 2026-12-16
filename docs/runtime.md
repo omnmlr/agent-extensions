@@ -548,6 +548,33 @@ not raw CLI logs. Native Codex retains its own conversation history.
 This uses [Codex noninteractive execution and resumption](https://developers.openai.com/codex/noninteractive/).
 Native live inference, exact account limits, macOS and Windows support, additional providers and model throughput are not qualified by this foreground path.
 
+### Stop admitting foreground turns on a local usage observation
+
+An optional `rt agent-run ... --observed-token-ceiling 50000` stops **additional**
+turn admissions in the current foreground invocation. The first requested
+turn may run before any usage is known. After a completed fresh-session turn,
+the supervisor checks the CLI's observed input plus output; cached input and
+reasoning output are already subsets and are not added again. At or above the
+ceiling it reports `observed_token_ceiling_reached` if the acceptance criteria
+are still unmet.
+
+Below the ceiling a further turn can start if the ordinary controls allow
+it. After a completed turn with a missing or invalid usage report, or a turn
+that reused a saved session, an unverified run stops with
+`observed_usage_unqualified`. Turn receipts retain normalized CLI-reported
+counters for resumed turns, but never attribute them to this invocation's budget,
+because their baseline is unverified. `observed_token_policy` records the
+local decision, any qualified fresh report, and the reason for withholding
+attribution. The same rule applies when the very first requested turn resumes
+an existing session. A verified artifact remains verified even when the
+observed policy would decline another turn.
+
+This is **not a model limit, billing cap, or stop-before-spend promise**. A turn
+can overshoot before its terminal usage is observed; its CLI report does not
+establish all model or account activity. The ceiling does not accumulate
+across invocations, set model reasoning, or apply to detached background
+plans. Existing default behavior is unchanged when you omit the option.
+
 ### Start one reviewed native run in the background (experimental)
 
 Use the same reviewed Linux worktree and clean local Codex profile as above.

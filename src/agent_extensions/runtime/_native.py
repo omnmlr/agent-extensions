@@ -11,7 +11,7 @@ from ..evidence.verification import prepare_manifest, verify_prepared
 
 from . import _native_evidence
 from ._checks import inspect_file
-from ._native_turn import review_workspace, run_turn
+from ._native_turn import _usage, review_workspace, run_turn
 from ._queue import _number
 from ._store import LostLease, RuntimeProblem, job, record, task, transaction
 
@@ -129,12 +129,41 @@ def _prepare_gates(project, gate_jobs, filename, pin):
     return ids, None if path is None else {"manifest_path": path, "manifest_sha256": pin}, prepared
 
 
+def _observe_completed_usage(policy, turn, *, resumed):
+    """After-turn local decision; never sum a resumed report or guess coverage."""
+    if policy is None or turn.outcome != "completed":
+        return None
+    usage = _usage({"usage": turn.usage})
+    if resumed or usage is None:
+        policy.update(
+            decision="usage_unqualified",
+            unqualified_reason=("resumed_counter_scope_unknown" if resumed else "missing_or_invalid_report"),
+        )
+        return "observed_usage_unqualified"
+    # There can be only one fresh completed turn in an invocation: subsequent
+    # turns always reuse the session ID observed during the first.
+    total = usage["input_tokens"] + usage["output_tokens"]
+    policy["qualified_fresh_reported_tokens"] = total
+    if total >= policy["ceiling"]:
+        policy["decision"] = "ceiling_reached"
+        return "observed_token_ceiling_reached"
+    policy["decision"] = "qualified_usage_below_ceiling"
+    return None
+
+
 def execute(runtime, tid, *, executable, gate_jobs, max_turns, max_seconds, allow_agent,
-            admit=None, launched=None, scope_current=None, manifest=None, manifest_sha256=None):
+            admit=None, launched=None, scope_current=None, manifest=None, manifest_sha256=None,
+            observed_token_ceiling=None):
     if not allow_agent:
         raise RuntimeProblem("native runs can consume model usage; explicitly pass --allow-agent")
     if not isinstance(max_turns, int):
         raise RuntimeProblem("max_turns must be an integer")
+    if observed_token_ceiling is not None:
+        if type(observed_token_ceiling) is not int:
+            raise RuntimeProblem("observed token ceiling must be a positive integer")
+        _number(observed_token_ceiling, 1, 2**53 - 1)
+        if any(item is not None for item in (admit, launched, scope_current)):
+            raise RuntimeProblem("observed token ceiling is only available for reviewed foreground runs")
     _number(max_turns, 1, 16)
     _number(max_seconds, 1, 86400)
     _, executable, env = review_workspace(runtime.project, executable)
@@ -150,11 +179,12 @@ def execute(runtime, tid, *, executable, gate_jobs, max_turns, max_seconds, allo
         task(db, tid, active=True)
     with _lock(runtime) as fd:
         return _run(runtime, tid, executable, env["CODEX_HOME"], ids, max_turns, max_seconds, fd,
-                    packed=packed, prepared=prepared, admit=admit, launched=launched, scope_current=scope_current)
+                    packed=packed, prepared=prepared, admit=admit, launched=launched, scope_current=scope_current,
+                    observed_token_ceiling=observed_token_ceiling)
 
 
 def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, *,
-         packed, prepared, admit=None, launched=None, scope_current=None):
+         packed, prepared, admit=None, launched=None, scope_current=None, observed_token_ceiling=None):
     deadline = time.monotonic() + max_seconds
     with transaction(runtime._path) as db:
         original = task(db, tid, active=True)
@@ -251,6 +281,13 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, 
     result = {"task_id": tid, "provider": "codex", "turns": [], "gates": [],
               "verified": False, "exit_code": 1}
 
+    policy = None
+    if observed_token_ceiling is not None:
+        policy = {"scope": "this_invocation_completed_local_turn_observations", "billing_enforced": False,
+                  "ceiling": observed_token_ceiling, "qualified_fresh_reported_tokens": None,
+                  "decision": "no_completed_turn"}
+        result["observed_token_policy"] = policy
+
     def finish(outcome, *, after_turn=False):
         if outcome == "verified":
             # Final control fence precedes acceptance publication.
@@ -334,6 +371,7 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, 
                 "usage": turn.usage,
             })
             result["outcome"] = turn.outcome if turn.outcome != "completed" else "turn_finished"
+            usage_stop = _observe_completed_usage(policy, turn, resumed=native["session_id"] is not None)
             save_receipt(result, finished_turn=turn)
             if turn.outcome != "completed":
                 return finish(turn.outcome)
@@ -342,6 +380,8 @@ def _run(runtime, tid, executable, codex_home, ids, max_turns, max_seconds, fd, 
                 return finish("verified", after_turn=True)
             with transaction(runtime._path) as db:
                 _native_evidence.gated(db, tid, runtime._clock(), ordinal, False)
+            if usage_stop is not None:
+                return finish(usage_stop)
         return finish("turn_limit")
     except LostLease:
         return finish("timeout" if time.monotonic() >= deadline and not stopped() else "interrupted")
