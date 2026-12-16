@@ -6,7 +6,8 @@ import shutil
 import sys
 import unittest
 
-_MEDIA_PREFIX = ("test_perception.RealMediaTests.", "test_perception_regions.ScreenshotTests.")
+_MEDIA_PREFIX = ("test_perception.RealMediaTests.", "test_perception_regions.ScreenshotTests.",
+                 "test_perception_index.IndexMediaTests.")
 _ASR_PROCESS_PREFIX = "test_transcription.FixtureProcessTests."
 
 
