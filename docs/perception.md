@@ -577,3 +577,23 @@ limits, real-world accuracy, token savings or native model analysis.
   a process fixture, not real weights. Neither CLI nor weights are bundled.
 
 No source from these projects or FFmpeg binaries is bundled.
+
+### Choose visual review windows using existing captions
+
+```sh
+agent-extensions perception cue-review recording.mkv \
+  --captions reviewed.srt --captions-sha256 "$REVIEWED_SHA256" \
+  --phrase 'confirmation received' --offset 0.5
+```
+
+This read-only command matches a literal phrase in an explicitly selected
+plain UTF-8 SRT, then reviews up to three matching cue windows using the
+existing visual timeline sampler. The signed offset is required:
+**media time = caption time + offset**. Check it against the actual recording;
+the tool does not infer synchronization. The output identifies cue numbers,
+their original and mapped clocks, the selected source digest, and sampled
+visual change brackets. It does not echo the caption text. No match means
+no matching text in this sidecar, not silence or missing speech. This is not
+sound identification, transcription, or evidence that a cue caused a change.
+Caption review requires POSIX-style no-follow and nonblocking input flags.
+It refuses unsupported hosts instead of using a weaker file-open path.

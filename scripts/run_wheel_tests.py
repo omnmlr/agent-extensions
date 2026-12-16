@@ -7,7 +7,8 @@ import sys
 import unittest
 
 _MEDIA_PREFIX = ("test_perception.RealMediaTests.", "test_perception_regions.ScreenshotTests.",
-                 "test_perception_index.IndexMediaTests.")
+                 "test_perception_index.IndexMediaTests.",
+                 "test_perception_cues.CueReviewTests.test_correct_offset_isolates_visual_change")
 _ASR_PROCESS_PREFIX = "test_transcription.FixtureProcessTests."
 
 
