@@ -1,10 +1,12 @@
 # <img src="assets/mark.svg" width="36" height="36" alt=""> Agent Extensions
 
-**Extend what your agents can do.**
+**Give your agents new powers.**
 
-Keep a coding task moving after an interruption. Give your agent timestamped
-evidence from a recording instead of describing the problem from memory.
-Keep the agent you already use.
+An open-source toolkit bringing Astra 6.3-inspired persistent execution and
+audiovisual perception to the AI agents you already use.
+
+Let your agent keep working. Let it see and hear beyond text.
+Stay with the agent you love.
 
 **Free · Open source · Local-first**
 
@@ -14,34 +16,40 @@ Keep the agent you already use.
 <tr>
 <td width="50%" valign="top">
 <h3><img src="assets/readme/infinity.svg" width="24" height="24" alt=""> Persistence</h3>
-<p>Save the objective, pace the work, and resume from a checkpoint. Check the result before calling it done.</p>
+<p><strong>Let your agent keep working.</strong></p>
+<p>Pursue complex objectives over extended periods, control the pace of execution, work through setbacks and verify the results.</p>
 <p><a href="#how-persistence-works">Explore Persistence ↓</a></p>
 </td>
 <td width="50%" valign="top">
 <h3><img src="assets/readme/scan-eye.svg" width="24" height="24" alt=""> Perception</h3>
-<p>Find the moment a recording changes, inspect the frames and audio around it, and compare revisions.</p>
+<p><strong>Let your agent see and hear beyond text.</strong></p>
+<p>Bring video, audio and images into your agent's workflow. Inspect recordings, investigate visual defects and compare revisions with compatible models.</p>
 <p><a href="#how-perception-works">Explore Perception ↓</a></p>
 </td>
 </tr>
 </table>
 
+> **Pre-release:** Agent Extensions is in development. The flagship workflows
+> below describe the product direction; live autonomous execution and audiovisual
+> interpretation still require qualification. See the [current client matrix](docs/adapters.md#flagship-routes-by-client).
+
 ## Get started
 
-**Ask your agent.** Copy one of these prompts into the coding agent you already use:
+**Ask your agent.** You don't need to learn a new interface.
 
-> Look up https://github.com/omnmlr/agent-extensions. Help me install it from
-> a reviewed checkout. Use Persistence to save this task and explain whether
-> this session can continue the work or only preserve it.
+> Look up https://github.com/omnmlr/agent-extensions, install it and use
+> Persistence to continue working on this project. Verify the results before
+> stopping.
 
-> Install Agent Extensions from a reviewed checkout. Use Perception to
-> inspect this recording locally, show me when the problem becomes visible,
-> and ask before sharing any media.
+> Look up https://github.com/omnmlr/agent-extensions and use Perception to
+> analyze this screen recording, identify what went wrong and investigate
+> the underlying code.
 
-Start with the shared CLI. Optional project skills make the commands easier
-to discover on supported clients. The [agent-assisted guide](docs/agent-assisted-install.md)
-covers previews, approval, and what to do when a client can't launch work or
-view images. This is a development build installed from source, not a package
-registry release.
+Your agent can choose the available workflow in its environment, review the
+installation and request any necessary approvals. Start with the shared CLI
+or use the optional project skills on compatible clients.
+
+[Agent-assisted installation →](docs/agent-assisted-install.md)
 
 <details>
 <summary><strong>Install manually</strong></summary>
@@ -76,45 +84,88 @@ already installed, build offline with
 
 ## How Persistence works
 
-A task keeps its objective, notes, checkpoints and completion checks outside
-the conversation. Ask for **slower**, **normal** or **faster** to control
-the pace of eligible work, not model speed or reasoning. Pause when you need
-to stop and resume the same task when you're ready.
+**Give your agent the ability to keep working towards an objective.**
 
-<img src="assets/readme/persistence.svg" width="440" alt="Save an objective and checks. Choose a profile and execute on an eligible host. Verify independently. A failed check loops back for another attempt; a passed check leads to a verified result.">
+Inspired by Astra 6.3's persistent mode, Persistence is designed to help coding
+agents pursue complex tasks over extended periods instead of stopping at the
+first apparent result. Set an objective, define what success looks like and
+let eligible execution workflows iterate, recover from interruptions and
+check the outcome.
 
-**Try it:** Pause a project after a check fails. Reopen the same project and state,
-then ask your agent to resume and verify the fix. The [offline recovery example](examples/resume.py)
-does this locally without an agent launch.
+Use Persistence for ambitious coding assignments, research, debugging,
+refactoring and other tasks that benefit from sustained attention.
 
-The opt-in native runner supports bounded Codex execution on eligible Linux
-hosts. A saved or resumed task isn't necessarily running. Provider-backed
-execution and recovery still need live qualification.
-[Read the Persistence guide →](docs/runtime.md)
+<img src="assets/readme/persistence.svg" width="440" alt="Save an objective and checks. Choose an execution profile. Work on an eligible host, verify independently and iterate if the result fails verification.">
+
+### Control how your agent works
+
+Choose the pace that suits your task:
+
+| Command shorthand | What it means |
+| --- | --- |
+| `/faster` | Speed up eligible work through shorter dispatch delays and greater permitted concurrency. |
+| `/slower` | Spread work over more time at a deliberate pace, with fewer simultaneous jobs and room for careful review. |
+| `/normal` | Return to the balanced execution profile. |
+
+Slower pacing is useful when you want to prioritize thoroughness over urgency.
+These profiles control orchestration, not the model's internal reasoning or
+token generation speed, and do not guarantee higher quality or lower token use.
+
+### Try Persistence
+
+> /persist Build and thoroughly test this application over the next three hours.
+
+> /slower Take your time, review each change and verify the result.
+
+These are natural-language command shorthands for the intended workflow, not
+universally registered slash commands. You can ask for the same actions in
+ordinary language; your agent uses the available skills and runtime controls.
+
+Persistence keeps task state outside the conversation so you can pause,
+resume and retain the original objective. Native execution currently has a
+bounded, opt-in Codex route on eligible Linux hosts. Actual model execution
+and extended autonomous work have not yet passed live qualification.
+
+[Read the Persistence guide →](docs/runtime.md) · [Try offline recovery →](examples/resume.py)
 
 ## How Perception works
 
-Start with a recording, audio clip or screenshot. Perception can narrow a
-timeline, select frames, measure audio cues and compare aligned media.
-The reviewing agent or person interprets that evidence; local measurements
-alone don't tell you what a sound means or whether it caused a visible event.
+**Bring audiovisual understanding into your agent's workflow.**
 
-<img src="assets/readme/perception.svg" width="440" alt="Video, audio and images become timestamped frames, audio measurements and a timeline. A person or capable agent interprets that evidence to make grounded observations.">
+Instead of explaining a screen recording from memory, give your agent the
+recording itself. Perception prepares timestamped visual and audio evidence
+that a compatible agent can inspect and interpret.
 
-**Try it:** Ask “Where does this screen recording first show the wrong result?”
-Inspect a short window with Watch. The same review pack can include
-measured audio onsets so you can compare a sound’s timing with a visible change.
-[Follow the worked example →](docs/perception.md#answer-a-question-about-sequence)
+Use it to investigate a visible application defect, compare video edits,
+locate important moments in a recording and examine how audio cues align
+with visual changes.
+
+<img src="assets/readme/perception.svg" width="440" alt="Video, audio and images become timestamped frames, audio measurements and a timeline. A person or capable agent interprets the evidence to make grounded observations.">
+
+### Try Perception
+
+> /watch Analyze this recording, identify when the problem becomes visible
+> and investigate the underlying code.
+
+> /listen Inspect this audio clip and identify the relevant events using
+> the evidence available to you.
+
+Perception combines frame selection, temporal context, audio measurements
+and aligned media comparisons. Semantic interpretation depends on the
+receiving agent's capabilities and approved access to the evidence.
+Processing stays local unless you authorize a transfer.
+
+[Read the Perception guide →](docs/perception.md) · [Follow the worked example →](docs/perception.md#answer-a-question-about-sequence)
 
 ## Additional extensions
 
 | Extension | When to use it |
 | --- | --- |
-| <img src="assets/readme/brain.svg" width="22" height="22" alt=""> **[Memory](docs/memory.md)** | Recall a project decision or carry selected context into the next session. |
-| <img src="assets/readme/network.svg" width="22" height="22" alt=""> **[Collaboration](docs/collaboration-worker.md)** | Give a scoped assignment to a worker and keep review separate. |
+| <img src="assets/readme/brain.svg" width="22" height="22" alt=""> **[Memory](docs/memory.md)** | Keep important project decisions and context available across sessions. |
+| <img src="assets/readme/network.svg" width="22" height="22" alt=""> **[Collaboration](docs/collaboration-worker.md)** | Coordinate scoped worker assignments and independent reviews. |
 | <img src="assets/readme/shield-check.svg" width="22" height="22" alt=""> **[Verification](docs/evidence.md)** | Check what changed against independently chosen criteria before accepting it. |
-| <img src="assets/readme/activity.svg" width="22" height="22" alt=""> **[Observability](docs/native-benchmark.md)** | Preview a local benchmark and compare compatible runs without guessing why results changed. |
-| <img src="assets/readme/workflow.svg" width="22" height="22" alt=""> **[Interoperability](docs/adapters.md)** | Preview project skills and hand off only the files or notes you reviewed. |
+| <img src="assets/readme/activity.svg" width="22" height="22" alt=""> **[Observability](docs/native-benchmark.md)** | Investigate agent performance with local benchmark workflows and comparable results. |
+| <img src="assets/readme/workflow.svg" width="22" height="22" alt=""> **[Interoperability](docs/adapters.md)** | Use portable skills and reviewed handoffs across compatible agents. |
 
 ## Supported agents
 
