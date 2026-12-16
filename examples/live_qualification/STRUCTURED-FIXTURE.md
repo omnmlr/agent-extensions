@@ -23,3 +23,26 @@ omits local paths and task/session IDs.
 This is supplemental fixture evidence, not an amendment to the existing
 live pilot or its receipt sanitizer. Structured checks on report output
 are not proof that the SQL is correct; the independent grader is separate.
+
+## Try the same task through selected worker dispatch
+
+With a build that includes [selected Collaboration dispatch](../../docs/collaboration-worker.md)
+and the current scripts, run the companion from your own Linux shell:
+
+```sh
+/absolute/path/to/venv/bin/python /absolute/path/to/live_qualification/selected_worker_fixture.py
+```
+
+It stages the same SQL task in a disposable coordinator checkout and uses an
+actual linked worker worktree. It exports a handoff, prepares only the
+reviewed objective, and submits the exact requested assignment even though
+an earlier one is eligible. The earlier assignment remains queued and the
+coordinator receives no candidate files. The submission is unverified and
+does not contain a lease. A separate local grade checks the submitted artifact
+digest and read-only SQL behavior before a different reviewer label approves
+the exact attempt. Self-approval is refused.
+
+Both walkthroughs use a local synthetic child, not a live agent. These
+results do not qualify provider/model behavior, billing, cross-provider
+dispatch, background execution, or OS read isolation. Use the documented
+environment and explicit approval checks for any real provider run.
