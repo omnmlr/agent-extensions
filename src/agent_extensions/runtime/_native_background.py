@@ -225,11 +225,34 @@ def _spawn(runtime, rid, env):
     )
 
 
+def _launch_contention(error, receipt_id):
+    # SQLite's outcome is for the failed transaction, not the whole command.
+    # The earlier intent/proof may already exist. Never replay a launch.
+    result = error.receipt()
+    result.update(receipt_id=receipt_id, inspect="receipt", admission="not_observed",
+                  cancellation="not_requested")
+    return result
+
+
 def launch(runtime, args, *, spawn=_spawn):
     _supervisor_install(runtime.project)
-    rid, proof, env = _checked(runtime, args, confirmed=args.confirm_plan)
+    try:
+        rid, proof, env = _checked(runtime, args, confirmed=args.confirm_plan)
+    except StorageContention as error:
+        if error.outcome == "unknown":
+            return _launch_contention(error, args.receipt_id)
+        raise
+    try:
+        return _start_committed(runtime, rid, proof, env, spawn)
+    except StorageContention as error:
+        return _launch_contention(error, rid)
+
+
+def _start_committed(runtime, rid, proof, env, spawn):
     try:
         proc = spawn(runtime, rid, env)
+    except StorageContention:
+        raise
     except (OSError, RuntimeProblem):
         _deny(runtime, rid, "supervisor_spawn_failed")
     else:

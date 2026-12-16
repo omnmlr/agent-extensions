@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import uuid
 
 from agent_extensions.runtime import _native_background
 from agent_extensions.runtime._queue import Runtime
+from agent_extensions.runtime._store import StorageContention
 
 
 _FIXTURE = """#!/usr/bin/env python3
@@ -53,6 +55,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from agent_extensions.runtime import _native_background as bg, _native_turn as adapter
 from agent_extensions.runtime._queue import Runtime
+from agent_extensions.runtime._store import StorageContention
 system, state, project, child, packed = sys.argv[1:]
 adapter._SYSTEM_CODEX_ROOT = Path(system)
 bg._installed_executable = lambda **kw: Path(sys.executable)
@@ -134,14 +137,28 @@ class NativeBackgroundTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         return json.loads(result.stdout)
 
+    def observe(self, read, ready, *, max_seconds=7, clock=time.monotonic, sleep=time.sleep):
+        # Only replay the read callback. The CLI correctly exposes typed
+        # SQLite contention, including read-connection PRAGMA contention.
+        until = clock() + max_seconds
+        latest = None
+        busy = 0
+        while clock() < until:
+            try:
+                latest = read()
+            except StorageContention:
+                busy += 1
+            else:
+                if clock() < until and ready(latest):
+                    return latest
+            remaining = until - clock()
+            if remaining > 0:
+                sleep(min(.03, remaining))
+        self.fail(f"supervisor observation timed out after {busy} busy reads: {latest}")
+
     def wait_for(self, options, phases):
-        until = time.monotonic() + 7
-        while time.monotonic() < until:
-            r = _native_background.receipt(self.runtime, options.receipt_id)
-            if r["phase"] in phases:
-                return r
-            time.sleep(.03)
-        self.fail(f"supervisor never reached {phases}: {r}")
+        return self.observe(lambda: _native_background.receipt(self.runtime, options.receipt_id),
+                            lambda result: result["phase"] in phases)
 
     def trace(self):
         return (self.project / "trace").read_text().splitlines()
@@ -170,13 +187,8 @@ class NativeBackgroundTests(unittest.TestCase):
         self.approve(first)
         result = self.launch(first)  # Launcher exits before fixture is released.
         self.assertTrue(result["supervisor_spawn_observed"])
-        for _ in range(200):
-            status = _native_background._native.status(self.runtime, self.task)
-            if status["native_session_saved"]:
-                break
-            time.sleep(.02)
-        else:
-            self.fail("native fixture never reached durable session checkpoint")
+        self.observe(lambda: _native_background._native.status(self.runtime, self.task),
+                     lambda status: status["native_session_saved"])
         self.assertEqual(self.trace(), ["start"])
         self.assertEqual(_native_background.receipt(self.runtime, first.receipt_id)["phase"], "admitted")
         self.public("pause", self.task)
@@ -224,12 +236,8 @@ class NativeBackgroundTests(unittest.TestCase):
         opts = self.options()
         self.approve(opts)
         self.launch(opts)
-        for _ in range(200):
-            if _native_background._native.status(self.runtime, self.task)["native_session_saved"]:
-                break
-            time.sleep(.02)
-        else:
-            self.fail("fixture never reached its first native turn")
+        self.observe(lambda: _native_background._native.status(self.runtime, self.task),
+                     lambda status: status["native_session_saved"])
         self.public("profile", self.task, "slower")
         finished = self.wait_for(opts, {"finished"})
         self.assertEqual(finished["outcome"], "interrupted")
@@ -289,12 +297,8 @@ class NativeBackgroundTests(unittest.TestCase):
         opts = self.options()
         self.approve(opts)
         self.launch(opts)
-        for _ in range(200):
-            if _native_background._native.status(self.runtime, self.task)["native_session_saved"]:
-                break
-            time.sleep(.02)
-        else:
-            self.fail("fixture never reached its first native turn")
+        self.observe(lambda: _native_background._native.status(self.runtime, self.task),
+                     lambda status: status["native_session_saved"])
         with self.codex.open("a") as fp:
             fp.write("\n# changed during supervised run\n")
         finished = self.wait_for(opts, {"finished"})
@@ -326,13 +330,8 @@ class NativeBackgroundTests(unittest.TestCase):
         opts = self.options()
         self.approve(opts)
         self.launch(opts)
-        for _ in range(200):
-            record = _native_background._native.status(self.runtime, self.task)["last_native_receipt"]
-            if record and record["outcome"] == "turn_finished":
-                break
-            time.sleep(.02)
-        else:
-            self.fail("first native turn did not finish")
+        self.observe(lambda: _native_background._native.status(self.runtime, self.task)["last_native_receipt"],
+                     lambda record: record and record["outcome"] == "turn_finished")
         with self.codex.open("a") as fp:
             fp.write("\n# executable drift before turn 2\n")
         finished = self.wait_for(opts, {"finished"})
@@ -368,3 +367,51 @@ class NativeBackgroundTests(unittest.TestCase):
         self.assertIsNone(gone["outcome"])
         self.assertEqual(gone["current_artifact_verification"], "not_checked")
         self.assertFalse((self.project / "trace").exists())
+
+    def test_read_only_observation_retries_typed_configure_contention_within_bound(self):
+        busy = StorageContention("configure", sqlite3.SQLITE_BUSY, 1000, False)
+        snapshot = {"phase": "finished"}
+        now = [0.0]
+
+        def sleep(delay):
+            now[0] += delay
+
+        with patch.object(_native_background, "receipt", side_effect=[busy, snapshot]) as read:
+            self.assertEqual(self.observe(
+                lambda: read(self.runtime, "fixture-id"), lambda r: r["phase"] == "finished",
+                max_seconds=.05, clock=lambda: now[0], sleep=sleep,
+            ), snapshot)
+            self.assertEqual(read.call_count, 2)
+        now[0] = 0
+        with patch.object(_native_background, "receipt", side_effect=busy) as read:
+            with self.assertRaisesRegex(AssertionError, "2 busy reads"):
+                self.observe(lambda: read(self.runtime, "fixture-id"), lambda _: True,
+                             max_seconds=.05, clock=lambda: now[0], sleep=sleep)
+            self.assertEqual(read.call_count, 2)
+
+    def test_start_read_contention_preserves_receipt_correlation_without_replay(self):
+        opts = self.options()
+        self.approve(opts)
+        busy = StorageContention("configure", sqlite3.SQLITE_BUSY, 1000, False)
+        read_fd, write_fd = os.pipe()
+        child = SimpleNamespace(stdin=os.fdopen(write_fd, "wb", buffering=0))
+        try:
+            with patch.dict(os.environ, self.env, clear=True), patch(
+                "agent_extensions.runtime._native_turn._SYSTEM_CODEX_ROOT", self.system,
+            ), patch.object(_native_background, "_supervisor_install", return_value=Path(sys.executable)), patch.object(
+                _native_background, "receipt", side_effect=busy,
+            ), patch.object(_native_background, "_spawn", return_value=child) as spawn:
+                reply = _native_background.launch(self.runtime, opts, spawn=spawn)
+            self.assertEqual(spawn.call_count, 1)
+            self.assertEqual(len(os.read(read_fd, 64)), 32)
+            self.assertEqual(reply["receipt_id"], opts.receipt_id)
+            self.assertEqual(reply["inspect"], "receipt")
+            self.assertEqual(reply["admission"], "not_observed")
+            self.assertEqual(reply["cancellation"], "not_requested")
+            self.assertEqual(reply["storage_contention"]["transaction_outcome"], "not_started")
+            receipt = _native_background.receipt(self.runtime, opts.receipt_id)
+            self.assertTrue(receipt["supervisor_spawn_observed"])
+            self.assertEqual(receipt["phase"], "issued")
+        finally:
+            child.stdin.close()
+            os.close(read_fd)

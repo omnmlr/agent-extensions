@@ -522,7 +522,10 @@ and workspace identity before each native subprocess. The selected binary,
 interpreter, virtual environment and package must stay outside the worktree;
 this does not protect a trusted installation from a hostile same-user process. Separate receipts distinguish
 supervisor spawn, admission, native subprocess starts and terminal outcome;
-none is evidence that the model provider accepted a request. A missing
+none is evidence that the model provider accepted a request. If a typed
+storage contention error interrupts a start after its intent may be committed,
+inspect the reported receipt ID rather than trying another launch. The
+error's transaction result does not establish whether the worker was admitted. A missing
 launch observation is not proof that a child never started.
 
 A fresh foreground session can use `runtime pause TASK` or `runtime stop TASK`.
