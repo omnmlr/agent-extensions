@@ -33,6 +33,7 @@ def _handle(args) -> dict:
             args.query, limit=args.limit, max_chars=args.max_chars, offset=args.offset,
             kind=args.kind, tag=args.tag, record_id=args.id,
             include_imported=args.include_imported, handoff=args.handoff, excerpt=args.excerpt,
+            context=args.context,
         )
     if action == "forget":
         if args.decision_history is not None:
@@ -83,14 +84,17 @@ def register(subparsers):
     history.add_argument("--max-chars", type=int, default=3000, help="Budget for note bodies")
 
     recall = command(subparsers, "recall", "Find local notes with a text budget")
-    recall.add_argument("query", nargs="?", default="", help="All terms must match text or tags")
+    recall.add_argument("query", nargs="?", default="", help="By default all terms must match text or tags")
     recall.add_argument("--kind", choices=ALL_KINDS)
     recall.add_argument("--tag")
     recall.add_argument("--id")
     recall.add_argument("--limit", type=int, default=8)
     recall.add_argument("--offset", type=int, default=0)
     recall.add_argument("--max-chars", type=int, default=3000, help="Budget for note bodies")
-    recall.add_argument("--excerpt", action="store_true",
+    mode = recall.add_mutually_exclusive_group()
+    mode.add_argument("--context", action="store_true",
+                      help="Rank whole-word overlap for a natural-language resume query")
+    mode.add_argument("--excerpt", action="store_true",
                         help="For a clipped note, show a query-near verbatim preview or just its ID; "
                              "requires a query.")
     source = recall.add_mutually_exclusive_group()
