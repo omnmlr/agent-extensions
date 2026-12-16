@@ -85,6 +85,31 @@ do not upgrade it. Older binaries deliberately refuse version-2 stores. Use an
 updated binary or retain a trusted pre-revision backup if you must keep using
 the old one; never manually change the store's version header.
 
+## Recall likely context from a resume question
+
+Ordinary recall requires every term to match. If a natural-language question
+returns nothing, opt into local whole-word ranking with the same project and
+context budget:
+
+```sh
+agent-extensions recall "Could you tell me what we decided for delivery queue checkpoint deployment?" \
+  --context --project demo --kind decision --limit 3 --max-chars 600
+```
+
+Context mode removes a small fixed list of English question/filler words and
+ranks by the number of **distinct** words found in text or tags, preferring
+body matches when coverage is tied. Multi-word requests need at least two
+distinct matches; one-word requests need that one word. Use a specific service
+name, tag or technical term for better matches. This is not semantic retrieval:
+it can miss synonyms and return partially related notes. It does not ask
+another agent, save anything, transfer data, broaden project scope, include
+archived decisions or change whether opted-in imports are visible.
+
+The body budget still clips the first result when necessary; read a full record
+before acting on a clipped one. Context mode cannot be combined with
+`--excerpt`, which is reserved for exact-query previews. Ordinary recall is
+unchanged.
+
 ## Preview a query match in a clipped note
 
 ```sh
@@ -248,3 +273,13 @@ omissions, unrelated items, duplicate imports and accidental inclusion in ordina
 recall. A Linux run on Python 3.12.16 and SQLite 3.55.0 recovered 4/4 with no
 extras or duplicate inserts. The script reports timing on your machine. This is
 not a claim about provider performance, cost, token savings or native integrations.
+
+A separate constructed resume-question fixture tries 48 prompts such as
+“Could you tell me what we decided for atlas queue recovery?” after explicit
+decision revisions, same-topic notes in another project and newer unrelated
+notes. At one result and 96 body characters, recent-only and ordinary lexical
+recall found the intended current note in 0/48, and opt-in context ranking
+found it in 40/48. All eight misses used the word “checkpoint,” shared by
+several decisions for each service; equal-coverage records were resolved by
+recency. The author used overlapping terminology deliberately; this tests one
+known failure mode, not user intent, paraphrase or model accuracy.
